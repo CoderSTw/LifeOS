@@ -1,0 +1,21 @@
+{
+  // Phase 4.1 恢复验证专用：本地隔离库，与任何生产库无关
+  // 用一个独立 database_id 让 miniflare 派生独立的 SQLite 文件，
+  // 因此不会碰到 wrangler.jsonc 里的本地测试库。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lifeos-restore-verify",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-30",
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lifeos-restore-verify-db",
+      "database_id": "99999999-9999-4999-8999-999999999999"
+    }
+  ],
+
+  "vars": {
+    "ENVIRONMENT": "local"
+  }
+}

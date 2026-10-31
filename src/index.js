@@ -1,0 +1,3371 @@
+// LifeOS Cloud Test - Phase 3C
+// 架构：D1（权威结构化档案）+ KV（高频 AI context / 缓存）+ Worker + REST / MCP + 认证授权
+//       R2 = 可选对象存储，未绑定不影响任何核心能力
+// 所有测试数据均为虚构。本文件不包含任何真实凭据。
+
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+
+const R2_KEY_PREFIX = "phase2d/";
+const KV_KEY_PREFIX = "phase2d:test:";
+const MAX_UPLOAD_BYTES = 1024 * 1024;
+
+// Phase 2E 命名空间
+const REC_KV_PREFIX = "phase2e:record:";
+const REC_R2_PREFIX = "phase2e/records/";
+
+// ---------------------------------------------------------------- 基础工具
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...JSON_HEADERS, ...extraHeaders }
+  });
+}
+
+function err(code, status, extra = {}) {
+  return json({ error: code, ...extra }, status);
+}
+
+function isNonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function isoOrEmpty(v) {
+  if (!v) return "";
+  try {
+    const d = v instanceof Date ? v : new Date(v);
+    return isNaN(d.getTime()) ? "" : d.toISOString();
+  } catch {
+    return "";
+  }
+}
+
+// 日志/响应中的 token 一律掩码，绝不输出完整值
+function maskToken(token) {
+  if (typeof token !== "string" || token.length === 0) return "(none)";
+  if (token.length <= 8) return "****";
+  return token.slice(0, 8) + "****" + token.slice(-4);
+}
+
+async function readJsonBody(request) {
+  try {
+    const text = await request.text();
+    if (!text) return { ok: false };
+    const value = JSON.parse(text);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return { ok: false };
+    return { ok: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// ---------------------------------------------------------------- 认证
+
+const ROLE_RANK = { read: 1, write: 2, admin: 3 };
+const ACTION_RANK = { read: 1, write: 2, admin: 3 };
+
+function authTokenMode(env) {
+  return String(env.AUTH_TOKEN_MODE || "plain").toLowerCase() === "hashed" ? "hashed" : "plain";
+}
+
+function parseTokenTable(env) {
+  try {
+    const raw = env.AUTH_TOKENS;
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((t) => t && typeof t === "object" && (
+      (typeof t.token === "string" && t.token.length > 0) ||
+      (typeof t.token_sha256 === "string" && t.token_sha256.length === 64)
+    ));
+  } catch {
+    return [];
+  }
+}
+
+// SHA-256（十六进制小写）。用于 hashed 模式的凭证比对。
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// 常量时间字符串比较：避免按字符提前返回造成的时序差异。
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const len = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+// ---------------------------------------------------------------- P1 凭证体系
+//
+// AUTH_MODE 选择认证后端：
+//   "static"（默认）：AUTH_TOKENS 环境变量里的静态表 —— Phase 2E/3A 行为，完全保留
+//   "d1"            ：D1 中的 auth_clients + auth_credentials —— 每客户端独立凭证
+//
+// 两种模式共用同一套三级权限模型（read / write / admin）与同一个 guard 入口。
+
+function authBackend(env) {
+  // 生产环境强制 d1，不允许回退到 static。
+  // 原因：static 模式的凭证是写在环境变量里的长期 Token，无法按客户端吊销/轮换。
+  // 一旦生产环境因 AUTH_MODE 缺失或误配而走 static，P1 的全部能力会静默失效。
+  // 与故障注入的处理一致：生产环境由代码兜底，不依赖运维记得配某个变量。
+  if (isProduction(env)) return "d1";
+  return String(env.AUTH_MODE || "static").toLowerCase() === "d1" ? "d1" : "static";
+}
+
+// 32 字节安全随机 → base64url，前缀 lc_ 便于运维识别
+function generateCredentialSecret() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return "lc_" + b64;
+}
+
+function credentialPrefix(secret) {
+  return secret.slice(0, 12);
+}
+
+function randomId(prefix) {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return prefix + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// 客户端 ID 允许的字符集（同时用于路由参数校验，防止注入到日志/路径）
+const CLIENT_ID_RE = /^[a-z0-9][a-z0-9_-]{2,40}$/;
+
+// 返回 { ok, role, clientId, credentialId, tokenId, mask, code }
+async function authenticateD1(env, token, mask) {
+  let row;
+  try {
+    const hash = await sha256Hex(token);
+    row = await env.DB.prepare(
+      "SELECT c.client_id, c.role, c.status AS client_status, " +
+      "       k.credential_id, k.status AS cred_status, k.expires_at, k.generation " +
+      "  FROM auth_credentials k " +
+      "  JOIN auth_clients c ON c.client_id = k.client_id " +
+      " WHERE k.key_hash = ?"
+    ).bind(hash).first();
+  } catch {
+    return { ok: false, code: "auth_backend_error", mask };
+  }
+
+  if (!row) return { ok: false, code: "invalid_token", mask };
+
+  if (row.client_status !== "active") {
+    return { ok: false, code: "client_revoked", mask, clientId: row.client_id };
+  }
+  if (row.cred_status !== "active") {
+    return {
+      ok: false,
+      code: row.cred_status === "rotated" ? "credential_rotated" : "credential_revoked",
+      mask, clientId: row.client_id
+    };
+  }
+  if (!Object.prototype.hasOwnProperty.call(ROLE_RANK, row.role)) {
+    return { ok: false, code: "invalid_role", mask, clientId: row.client_id };
+  }
+  if (row.expires_at) {
+    const exp = Date.parse(row.expires_at);
+    if (!Number.isFinite(exp)) return { ok: false, code: "invalid_token_config", mask };
+    if (Date.now() > exp) {
+      return { ok: false, code: "token_expired", mask, clientId: row.client_id };
+    }
+  }
+
+  return {
+    ok: true,
+    role: row.role,
+    clientId: row.client_id,
+    credentialId: row.credential_id,
+    tokenId: row.client_id,
+    mask
+  };
+}
+
+// static 模式：AUTH_TOKENS 环境变量（Phase 2E/3A 原逻辑）
+async function authenticateStatic(env, token, mask) {
+  const table = parseTokenTable(env);
+  const mode = authTokenMode(env);
+  const presentedHash = mode === "hashed" ? await sha256Hex(token) : "";
+
+  // 遍历整张表而不提前 break，进一步降低时序侧信道
+  let entry = null;
+  for (const t of table) {
+    const hit = mode === "hashed"
+      ? (typeof t.token_sha256 === "string" && constantTimeEqual(presentedHash, t.token_sha256.toLowerCase()))
+      : (typeof t.token === "string" && constantTimeEqual(token, t.token));
+    if (hit && entry === null) entry = t;
+  }
+  if (!entry) return { ok: false, code: "invalid_token", mask };
+
+  if (!Object.prototype.hasOwnProperty.call(ROLE_RANK, entry.role)) {
+    return { ok: false, code: "invalid_role", mask, role: entry.role };
+  }
+
+  const exp = Date.parse(entry.expires_at || "");
+  if (!Number.isFinite(exp)) return { ok: false, code: "invalid_token_config", mask };
+  if (Date.now() > exp) return { ok: false, code: "token_expired", mask, role: entry.role };
+
+  return { ok: true, role: entry.role, tokenId: entry.id || "unknown", mask };
+}
+
+// 统一认证入口：解析 Bearer → 按模式分派
+async function authenticate(env, request) {
+  const header = request.headers.get("authorization") || "";
+  if (!header) return { ok: false, code: "missing_token", mask: "(none)" };
+  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (!m) return { ok: false, code: "missing_token", mask: "(none)" };
+
+  const token = m[1].trim();
+  const mask = maskToken(token);
+  if (!token) return { ok: false, code: "missing_token", mask };
+
+  if (authBackend(env) === "d1") return authenticateD1(env, token, mask);
+  return authenticateStatic(env, token, mask);
+}
+
+// 由 HTTP 方法与路径推导所需权限等级
+function requiredAction(method, path) {
+  if (path.startsWith("/api/admin")) return "admin";
+  // 读语义的 POST 端点：只读客户端也应能用（不能仅按方法判定）
+  if (path === "/api/kv-batch/read") return "read";
+  // Phase 6：/api/ask 是只读检索，只读客户端也应能用
+  if (path === "/api/ask") return "read";
+  if (method === "DELETE") return "admin";
+  if (method === "GET" || method === "HEAD") return "read";
+  return "write";
+}
+
+function hasPermission(role, action) {
+  const r = ROLE_RANK[role];
+  const a = ACTION_RANK[action];
+  if (!r || !a) return false;
+  return r >= a;
+}
+
+// 审计日志：只记掩码与客户端/凭证标识，绝不记录凭证材料，失败不阻塞主流程
+async function audit(env, { mask, role, action, path, method, result, clientId, credentialId }) {
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO test_auth_log (token_mask, role, action, path, method, result, created_at, client_id, credential_id) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind(
+        mask, role || null, action, path, method, result, nowIso(),
+        clientId || null, credentialId || null
+      )
+      .run();
+  } catch {
+    /* 审计失败不影响业务响应 */
+  }
+}
+
+// 统一鉴权入口：返回 null 表示通过，否则返回 Response
+// preAuth 由 handleRequest 传入，避免同一请求重复认证（d1 模式下每次认证 = 1 次 D1 读）
+async function guard(env, request, path, preAuth) {
+  const auth = preAuth || await authenticate(env, request);
+  const action = requiredAction(request.method, path);
+  const ids = { clientId: auth.clientId, credentialId: auth.credentialId };
+
+  if (!auth.ok) {
+    await audit(env, {
+      mask: auth.mask, role: auth.role, action,
+      path, method: request.method, result: auth.code, ...ids
+    });
+    return err(auth.code, 401, { action });
+  }
+
+  if (!hasPermission(auth.role, action)) {
+    await audit(env, {
+      mask: auth.mask, role: auth.role, action,
+      path, method: request.method, result: "forbidden", ...ids
+    });
+    return err("forbidden", 403, { role: auth.role, required: action });
+  }
+
+  if (action !== "read") {
+    await audit(env, {
+      mask: auth.mask, role: auth.role, action,
+      path, method: request.method, result: "allowed", ...ids
+    });
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------- 统一数据模型
+
+const RECORD_FIELDS = ["id", "name", "note", "created_at", "updated_at"];
+
+// 规范化规则：
+//  - 只保留 5 个固定字段，未知字段丢弃
+//  - id / name 必填非空；note 缺省为 ""（永不为 null）
+//  - 时间统一为 ISO 8601 UTC（毫秒精度，Z 结尾）
+function normalizeRecord(input, { createdAtFallback } = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const rec = {
+    id: typeof src.id === "string" ? src.id.trim() : "",
+    name: typeof src.name === "string" ? src.name : "",
+    note: typeof src.note === "string" ? src.note : "",
+    created_at: isoOrEmpty(src.created_at) || isoOrEmpty(createdAtFallback) || nowIso(),
+    updated_at: isoOrEmpty(src.updated_at) || nowIso()
+  };
+  return rec;
+}
+
+function validateRecordInput(input, { requireId = true } = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  if (requireId) {
+    if (!isNonEmptyString(src.id)) return { ok: false, code: "missing_field", field: "id" };
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(src.id.trim())) return { ok: false, code: "invalid_field", field: "id" };
+  }
+  if (!isNonEmptyString(src.name)) return { ok: false, code: "missing_field", field: "name" };
+  if (src.name.length > 200) return { ok: false, code: "invalid_field", field: "name" };
+  if (src.note !== undefined && src.note !== null && typeof src.note !== "string") {
+    return { ok: false, code: "invalid_field", field: "note" };
+  }
+  if (typeof src.note === "string" && src.note.length > 4000) {
+    return { ok: false, code: "invalid_field", field: "note" };
+  }
+  return { ok: true };
+}
+
+// 逐字段比较两份规范化记录
+function compareRecords(a, b) {
+  const fields = RECORD_FIELDS.map((f) => ({
+    field: f,
+    a: a ? a[f] : null,
+    b: b ? b[f] : null,
+    equal: !!a && !!b && a[f] === b[f]
+  }));
+  return {
+    fields,
+    all_equal: fields.every((x) => x.equal),
+    mismatched: fields.filter((x) => !x.equal).map((x) => x.field)
+  };
+}
+
+// 三存储之间的三方比较（D1 为基准）
+function compareThree(d1, kv, r2) {
+  const pair = (x, y) => compareRecords(x, y);
+  const dkv = pair(d1, kv);
+  const dr2 = pair(d1, r2);
+  const kvr2 = pair(kv, r2);
+  return {
+    d1_vs_kv: dkv,
+    d1_vs_r2: dr2,
+    kv_vs_r2: kvr2,
+    all_three_equal: dkv.all_equal && dr2.all_equal && kvr2.all_equal,
+    // Phase 3C：R2 可选。all_active_equal 表示"当前实际启用的存储之间一致"：
+    //   - R2 可用时，等价于三存储全等（保持旧语义）
+    //   - R2 缺失时，只看 D1 与 KV（核心路径的一致性）
+    all_active_equal: r2 === null ? dkv.all_equal : (dkv.all_equal && dr2.all_equal && kvr2.all_equal),
+    per_field: RECORD_FIELDS.map((f) => ({
+      field: f,
+      d1: d1 ? d1[f] : null,
+      kv: kv ? kv[f] : null,
+      r2: r2 ? r2[f] : null,
+      equal: !!d1 && !!kv && !!r2 && d1[f] === kv[f] && d1[f] === r2[f]
+    }))
+  };
+}
+
+// ---------------------------------------------------------------- 存储读写
+
+function kvKeyForRecord(id) { return REC_KV_PREFIX + id; }
+function r2KeyForRecord(id) { return REC_R2_PREFIX + id + ".json"; }
+
+async function d1GetRecord(env, id) {
+  const row = await env.DB
+    .prepare("SELECT id, name, note, created_at, updated_at FROM test_records WHERE id = ?")
+    .bind(id)
+    .first();
+  return row || null;
+}
+
+async function d1ListRecords(env, limit = 100) {
+  const { results } = await env.DB
+    .prepare("SELECT id, name, note, created_at, updated_at FROM test_records ORDER BY id ASC LIMIT ?")
+    .bind(limit)
+    .all();
+  return results || [];
+}
+
+async function d1PutRecord(env, rec) {
+  await env.DB
+    .prepare(
+      "INSERT INTO test_records (id, name, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?) " +
+      "ON CONFLICT(id) DO UPDATE SET name = excluded.name, note = excluded.note, updated_at = excluded.updated_at"
+    )
+    .bind(rec.id, rec.name, rec.note, rec.created_at, rec.updated_at)
+    .run();
+}
+
+// 严格插入：并发创建同一 id 时只有一个能成功（依赖主键唯一性），避免交错写入导致三存储不一致
+// 用 INSERT OR IGNORE 让冲突返回 changes=0 而不是抛异常，便于区分 409 与真正的内部错误
+async function d1InsertRecord(env, rec) {
+  const res = await env.DB
+    .prepare("INSERT OR IGNORE INTO test_records (id, name, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(rec.id, rec.name, rec.note, rec.created_at, rec.updated_at)
+    .run();
+  return res.meta.changes > 0;
+}
+
+// 以 D1 为准修复 KV / R2 投影（D1 是唯一事实源）
+// Phase 3C：R2 缺失时跳过 R2 投影修复，不视为异常。
+async function repairProjections(env, id) {
+  const d1 = await d1GetRecord(env, id);
+  if (!d1) return { repaired: false, reason: "d1_missing" };
+  const canonical = normalizeRecord(d1);
+  const fixed = [];
+  const skipped = [];
+  try {
+    const kv = await kvGetRecord(env, id);
+    if (!kv || compareRecords(canonical, kv).all_equal === false) {
+      await kvPutRecord(env, canonical);
+      fixed.push("kv");
+    }
+  } catch { fixed.push("kv_error"); }
+  if (r2Available(env)) {
+    try {
+      const r2 = await r2GetRecord(env, id);
+      if (!r2 || compareRecords(canonical, r2).all_equal === false) {
+        await r2PutRecord(env, canonical);
+        fixed.push("r2");
+      }
+    } catch { fixed.push("r2_error"); }
+  } else {
+    skipped.push("r2_optional_unavailable");
+  }
+  return { repaired: fixed.length > 0, fixed, skipped };
+}
+
+async function kvGetRecord(env, id) {
+  const raw = await env.KV.get(kvKeyForRecord(id));
+  if (raw === null) return null;
+  try {
+    return normalizeRecord(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+async function kvPutRecord(env, rec) {
+  await env.KV.put(kvKeyForRecord(rec.id), JSON.stringify(rec));
+}
+
+async function r2GetRecord(env, id) {
+  // R2 可选：未绑定 BUCKET 时直接视为"无该投影"，不抛异常
+  if (!r2Available(env)) return null;
+  const obj = await env.BUCKET.get(r2KeyForRecord(id));
+  if (!obj) return null;
+  try {
+    const text = await obj.text();
+    return normalizeRecord(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+async function r2PutRecord(env, rec) {
+  if (!r2Available(env)) throw new Error("r2_unavailable");
+  await env.BUCKET.put(r2KeyForRecord(rec.id), JSON.stringify(rec), {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+    customMetadata: { "test-phase": "phase2e" }
+  });
+}
+
+// 可选写入：核心路径（record create/update、MCP 写工具）用这个。
+// 返回 skipped=true 表示 R2 未启用（正常状态），调用方不得因此判定失败或回滚 D1。
+async function r2PutRecordOptional(env, rec) {
+  if (!r2Available(env)) return { ok: false, skipped: true, reason: "r2_optional_unavailable" };
+  try {
+    await r2PutRecord(env, rec);
+    return { ok: true, skipped: false };
+  } catch {
+    return { ok: false, skipped: false, reason: "r2_write_failed" };
+  }
+}
+
+// 读取三存储并做逐字段比较
+// Phase 3C：R2 未启用时 r2 恒为 null，并显式记录 r2_optional_unavailable（不算错误）
+async function readRecordFromAll(env, id) {
+  const out = { d1: null, kv: null, r2: null, errors: [] };
+  const caps = storageCapabilities(env);
+  try { out.d1 = await d1GetRecord(env, id); } catch { out.errors.push("d1_read"); }
+  try { out.kv = await kvGetRecord(env, id); } catch { out.errors.push("kv_read"); }
+  if (caps.r2) {
+    try { out.r2 = await r2GetRecord(env, id); } catch { out.errors.push("r2_read"); }
+  } else {
+    out.errors.push("r2_optional_unavailable");
+  }
+
+  const d1n = out.d1 ? normalizeRecord(out.d1) : null;
+  const kvt = out.kv;
+  const r2t = out.r2;
+
+  return {
+    id,
+    present: { d1: !!d1n, kv: !!kvt, r2: !!r2t },
+    stores: caps,
+    r2_optional: !caps.r2,
+    records: { d1: d1n, kv: kvt, r2: r2t },
+    comparison: compareThree(d1n, kvt, r2t),
+    errors: out.errors
+  };
+}
+
+// ---------------------------------------------------------------- 故障注入
+
+function injectionEnabled(env) {
+  // 生产环境强制关闭（Phase 3 审计 B4）：
+  // 即使有人误配 ALLOW_FAULT_INJECTION=true，production 下也必须失效。
+  if (String(env.ENVIRONMENT || "").toLowerCase() === "production") return false;
+  return String(env.ALLOW_FAULT_INJECTION || "").toLowerCase() === "true";
+}
+
+function isProduction(env) {
+  return String(env.ENVIRONMENT || "").toLowerCase() === "production";
+}
+
+// ---------------------------------------------------------------- 存储能力探测（Phase 3C）
+//
+// 存储职责（最终架构，不再变更）：
+//   D1  = 权威、完整的结构化个人档案（source of truth，支持 SQL / 关系查询）
+//   KV  = 高频 AI context / 缓存 / 索引，只负责"快"，不是 D1 的缩水替代品
+//   R2  = 可选对象存储，仅在需要在线保存不可替代的大文件时按需接入
+//
+// 因此：R2 binding 缺失属于**正常状态**，不是故障。
+// 所有依赖 R2 的能力必须在缺失时降级（明确报告 optional/unavailable），
+// 绝不允许因为 R2 缺失让 Worker 启动、health、REST、MCP、认证或 record 核心路径失败。
+function r2Available(env) {
+  return !!env && !!env.BUCKET && typeof env.BUCKET.put === "function";
+}
+
+// 供 /health 与 MCP 如实上报真实资源状态（不得伪造 r2=true）
+function storageCapabilities(env) {
+  return {
+    d1: !!env && !!env.DB,
+    kv: !!env && !!env.KV,
+    r2: r2Available(env)
+  };
+}
+
+// ---------------------------------------------------------------- 限流
+
+// 使用 Cloudflare 原生 Rate Limiting 绑定（env.RATE_LIMITER）。
+// 边界说明（不可含糊）：
+//  - 这是 Cloudflare 边缘的分布式限流，不是"单实例内存计数"。
+//  - 它是"近似"限流：官方明确说明在时间窗边界与跨机房并发下允许少量超额，
+//    因此不能用于计费或严格配额，只用于防滥用/防刷。
+//  - 未配置该绑定时自动跳过，不影响功能（fail-open，便于本地无绑定场景）。
+async function checkRateLimit(env, request, key) {
+  if (!env.RATE_LIMITER || typeof env.RATE_LIMITER.limit !== "function") {
+    return { allowed: true, limited: false, reason: "no_binding" };
+  }
+  try {
+    const outcome = await env.RATE_LIMITER.limit({ key });
+    return { allowed: !!outcome.success, limited: true, key };
+  } catch {
+    // 限流器异常不应导致业务不可用
+    return { allowed: true, limited: false, reason: "limiter_error" };
+  }
+}
+
+// 限流 key 优先用已认证身份，其次退化为来源 IP。
+// 注意：这里复用 handleRequest 中已算好的 auth，避免在 d1 模式下对同一请求重复查 D1。
+function rateLimitKey(request, auth) {
+  if (auth && auth.ok && auth.tokenId) return "tok:" + auth.tokenId;
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  return "ip:" + ip;
+}
+
+// ---------------------------------------------------------------- 认证日志保留
+
+const AUTH_LOG_RETENTION_DAYS = 30;
+
+// 清理超过保留期的认证日志。供 Cron Trigger 与 admin 端点共用。
+async function purgeAuthLog(env, days = AUTH_LOG_RETENTION_DAYS) {
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const res = await env.DB
+    .prepare("DELETE FROM test_auth_log WHERE created_at < ?")
+    .bind(cutoff)
+    .run();
+  return { deleted: res.meta ? res.meta.changes : 0, cutoff, retention_days: days };
+}
+
+// ---------------------------------------------------------------- 路由
+
+// ================================================================
+// Phase 6 · 日常使用闭环：Inbox 记录入口 + 云端整理 + 查询网关
+//
+// 设计原则：
+//   * 原始内容永不覆盖；整理结果只写派生字段
+//   * 没有 AI 配置时不伪造整理结果，条目保持 pending
+//   * 幂等键唯一，重复提交返回原记录
+//   * 查询采用"按问题检索、按需读取"，不整库塞进上下文
+// ================================================================
+
+const INBOX_MAX_CONTENT = 100000;
+const INBOX_MAX_ATTEMPTS = 3;
+const INBOX_RETRY_GAP_MS = 10 * 60 * 1000;
+
+function inboxNow() {
+  return new Date().toISOString();
+}
+
+function newInboxId() {
+  const b = crypto.getRandomValues(new Uint8Array(8));
+  return "INB-" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+// ---- AI Provider（兼容 OpenAI Chat Completions 格式）----
+// 只从 Secrets 读取，绝不写入 D1 / KV / 日志 / 响应
+function aiConfig(env) {
+  const base = String(env.AI_API_BASE || "").trim().replace(/\/+$/, "");
+  const key = String(env.AI_API_KEY || "").trim();
+  const model = String(env.AI_MODEL || "").trim();
+  if (!base || !key || !model) return null;
+  return { base, key, model };
+}
+
+async function aiChatJson(env, system, user, maxTokens = 1500) {
+  const cfg = aiConfig(env);
+  if (!cfg) return { ok: false, code: "ai_not_configured" };
+  try {
+    const r = await fetch(cfg.base + "/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + cfg.key },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        temperature: 0.2,
+        max_tokens: maxTokens,
+        response_format: { type: "json_object" }
+      })
+    });
+    if (!r.ok) {
+      const t = await r.text();
+      return { ok: false, code: "ai_http_" + r.status, detail: t.slice(0, 200) };
+    }
+    const data = await r.json();
+    const text = (data && data.choices && data.choices[0] && data.choices[0].message
+      && data.choices[0].message.content) || "";
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    return { ok: true, text, json: parsed };
+  } catch (e) {
+    return { ok: false, code: "ai_fetch_error", detail: String(e).slice(0, 200) };
+  }
+}
+
+// ---- Inbox：写入 ----
+async function inboxCreate(request, env, auth) {
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const content = typeof body.content === "string" ? body.content.trim() : "";
+  if (!content) return err("missing_field", 400, { field: "content" });
+  if (content.length > INBOX_MAX_CONTENT) {
+    return err("content_too_large", 413, { max_chars: INBOX_MAX_CONTENT });
+  }
+  const source = (typeof body.source === "string" && body.source.trim()
+    ? body.source.trim() : "unknown").slice(0, 64);
+  const clientCreated = typeof body.created_at === "string" && body.created_at.trim()
+    ? body.created_at.trim().slice(0, 40) : null;
+  const aiSummary = typeof body.ai_summary === "string" && body.ai_summary.trim()
+    ? body.ai_summary.trim().slice(0, INBOX_MAX_CONTENT) : null;
+  const clientIdem = typeof body.idempotency_key === "string" && body.idempotency_key.trim()
+    ? body.idempotency_key.trim().slice(0, 200) : null;
+
+  const contentHash = await sha256Hex(content);
+  const idemKey = clientIdem || await sha256Hex([content, source, clientCreated || ""].join("\u0001"));
+
+  const dup = await env.DB
+    .prepare("SELECT inbox_id, status, received_at FROM lifeos_inbox WHERE idempotency_key = ?1")
+    .bind(idemKey).first();
+  if (dup) {
+    return json({
+      ok: true, duplicate: true,
+      inbox_id: dup.inbox_id, status: dup.status, received_at: dup.received_at,
+      note: "同一内容已提交过，未重复记录"
+    }, 200);
+  }
+
+  const id = newInboxId();
+  const now = inboxNow();
+  await env.DB.prepare(
+    "INSERT INTO lifeos_inbox (inbox_id, content, ai_summary, source_platform, client_created_at, " +
+    "received_at, status, idempotency_key, content_hash) VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)"
+  ).bind(id, content, aiSummary, source, clientCreated, now, idemKey, contentHash).run();
+
+  return json({
+    ok: true, duplicate: false, inbox_id: id, status: "pending",
+    received_at: now, source, ai_ready: !!aiConfig(env)
+  }, 201);
+}
+
+// ---- Inbox：读取 ----
+const INBOX_LIST_COLS =
+  "inbox_id, source_platform, client_created_at, received_at, status, attempts, " +
+  "last_attempt_at, processed_at, linked_entity_type, linked_entity_id, error, " +
+  "substr(content, 1, 160) AS preview";
+
+async function inboxList(env, url) {
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 100);
+  const status = url.searchParams.get("status");
+  const st = status
+    ? env.DB.prepare("SELECT " + INBOX_LIST_COLS + " FROM lifeos_inbox WHERE status = ?1 " +
+        "ORDER BY received_at DESC LIMIT ?2").bind(status, limit)
+    : env.DB.prepare("SELECT " + INBOX_LIST_COLS + " FROM lifeos_inbox " +
+        "ORDER BY received_at DESC LIMIT ?1").bind(limit);
+  const r = await st.all();
+  return json({ count: (r.results || []).length, items: r.results || [] });
+}
+
+async function inboxGet(env, id) {
+  const row = await env.DB.prepare("SELECT * FROM lifeos_inbox WHERE inbox_id = ?1").bind(id).first();
+  if (!row) return err("not_found", 404, { inbox_id: id });
+  return json({ ok: true, item: row });
+}
+
+async function inboxRetry(env, id) {
+  const row = await env.DB.prepare("SELECT inbox_id, status FROM lifeos_inbox WHERE inbox_id = ?1")
+    .bind(id).first();
+  if (!row) return err("not_found", 404, { inbox_id: id });
+  await env.DB.prepare(
+    "UPDATE lifeos_inbox SET status='pending', attempts=0, error=NULL, last_attempt_at=NULL " +
+    "WHERE inbox_id = ?1").bind(id).run();
+  return json({ ok: true, inbox_id: id, status: "pending", note: "已重置为待处理" });
+}
+
+async function inboxStats(env) {
+  const r = await env.DB.prepare(
+    "SELECT status, COUNT(*) AS n FROM lifeos_inbox GROUP BY status").all();
+  const byStatus = {};
+  let total = 0;
+  for (const x of (r.results || [])) { byStatus[x.status] = x.n; total += x.n; }
+  const last = await env.DB.prepare(
+    "SELECT MAX(processed_at) AS last_processed, MAX(received_at) AS last_received FROM lifeos_inbox").first();
+  const recent = await env.DB.prepare(
+    "SELECT " + INBOX_LIST_COLS + " FROM lifeos_inbox ORDER BY received_at DESC LIMIT 5").all();
+  let heartbeat = null;
+  try {
+    const hb = await env.KV.get("meta:inbox_worker");
+    if (hb) heartbeat = JSON.parse(hb);
+  } catch { /* ignore */ }
+  return json({
+    ok: true,
+    total,
+    by_status: byStatus,
+    pending: byStatus.pending || 0,
+    awaiting_ai: byStatus.awaiting_ai || 0,
+    organized: byStatus.organized || 0,
+    needs_review: byStatus.needs_review || 0,
+    failed: byStatus.failed || 0,
+    last_processed_at: last ? last.last_processed : null,
+    last_received_at: last ? last.last_received : null,
+    ai_configured: !!aiConfig(env),
+    worker_heartbeat: heartbeat,
+    recent: recent.results || []
+  });
+}
+
+// ---- 云端整理 ----
+// Phase 8：云端新建记录使用独立命名空间，与 V4 的 EVT-YYYY-NNNN 永不相撞
+//   V4 侧：EVT-2024-0007（本地建档时分配）
+//   云端侧：EVT-CLOUD-000001（AI 整理时分配）
+async function nextCloudId(env, table, col, kind) {
+  const prefix = kind + "-CLOUD-";
+  const row = await env.DB
+    .prepare("SELECT " + col + " AS id FROM " + table + " WHERE " + col + " LIKE ?1 ORDER BY " + col + " DESC LIMIT 1")
+    .bind(prefix + "%").first();
+  let n = 1;
+  if (row && row.id) {
+    const tail = String(row.id).slice(prefix.length);
+    const v = parseInt(tail, 10);
+    if (!isNaN(v)) n = v + 1;
+  }
+  return prefix + String(n).padStart(6, "0");
+}
+
+const ORGANIZE_SYSTEM = [
+  "你是 LifeOS 的档案整理助手。用户会给你一段他自己写的经历/想法。",
+  "你的任务是判断它属于什么，并抽取结构化信息。",
+  "严格遵守：",
+  "1. 只抽取用户明确说出的内容，绝不补全、绝不推测。",
+  "2. 时间不确定就把 date 留空、date_precision 设为 unknown 或 approximate，不要编造精确日期。",
+  "3. 不确定人物是谁时，不要硬匹配到已有 PER，把 people 留空并设 needs_review=true。",
+  "4. 纯想法、反思、计划、待办，不要强行当成人生事件。",
+  "5. 只输出 JSON，不要任何解释文字。",
+  "输出格式：",
+  '{"kind":"event|person|place|reflection|todo|other",',
+  ' "confidence":"high|medium|low","needs_review":true,',
+  ' "event":{"title":"","date":"","date_precision":"day|month|year|approximate|stage|unknown",',
+  '          "life_stage":"","category":"","summary":"","people":["PER-0001"],"place":""},',
+  ' "person":{"name":"","relation":""},"place":{"name":"","place_type":""},',
+  ' "reason":"为什么这样判断"}'
+].join("\n");
+
+async function organizeInboxItem(env, item) {
+  // 已有上下文：仅给少量，避免把整库塞进提示词
+  // 单表查询失败（例如库里还没有档案表）不应让整条记录失败
+  let persons = { results: [] }, recent = { results: [] };
+  try {
+    persons = await env.DB
+      .prepare("SELECT per_id, canonical_name FROM lifeos_person ORDER BY per_id LIMIT 60").all();
+  } catch { /* 无档案表时降级为无上下文 */ }
+  try {
+    recent = await env.DB
+      .prepare("SELECT event_id, title, date FROM lifeos_event ORDER BY date DESC LIMIT 15").all();
+  } catch { /* 同上 */ }
+  const ctx = [
+    "【已有重要人物（可引用 ID）】",
+    (persons.results || []).map((p) => p.per_id + " " + p.canonical_name).join("；"),
+    "【最近事件（仅作时间参照，不要重复创建）】",
+    (recent.results || []).map((e) => e.event_id + " " + (e.date || "") + " " + e.title).join("；")
+  ].join("\n");
+
+  const user = [
+    "【来源】" + (item.source_platform || "unknown"),
+    "【提交时间】" + (item.client_created_at || item.received_at || ""),
+    "【用户原文】",
+    item.content,
+    "",
+    ctx
+  ].join("\n");
+
+  const ai = await aiChatJson(env, ORGANIZE_SYSTEM, user, 1200);
+  if (!ai.ok) return { ok: false, code: ai.code, detail: ai.detail };
+  const j = ai.json;
+  if (!j || !j.kind) return { ok: false, code: "ai_bad_json" };
+
+  const kind = String(j.kind);
+  const needsReview = j.needs_review !== false || j.confidence === "low";
+  const now = inboxNow();
+
+  // 只有"事件"且 AI 认为可归档、且不需要复核时，才写入 draft 事件
+  if (kind === "event" && !needsReview && j.event && j.event.title) {
+    const ev = j.event;
+    const eid = await nextCloudId(env, "lifeos_event", "event_id", "EVT");
+    const precision = ["day", "month", "year", "range", "approximate", "stage", "unknown"]
+      .includes(String(ev.date_precision)) ? ev.date_precision : "unknown";
+    await env.DB.prepare(
+      "INSERT INTO lifeos_event (event_id, title, date, date_precision, life_stage, category, notes, " +
+      "status, provenance, source_ref, sensitive, sync_level, review_status, v4_path, v4_anchor, " +
+      "content_hash, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'draft',?8,?9,0,1,'pending',?10,'cloud_inbox',?11,?12,?12)"
+    ).bind(
+      eid, String(ev.title).slice(0, 200),
+      ev.date || null, precision, ev.life_stage || null, ev.category || null,
+      ev.summary || null,
+      "云端整理（AI）", "INBOX:" + item.inbox_id,
+      "inbox:" + item.inbox_id,
+      await sha256Hex(JSON.stringify(ev)), now
+    ).run();
+    return { ok: true, status: "organized", entity_type: "event", entity_id: eid, payload: j };
+  }
+
+  // 其余一律进待确认，不自动建实体
+  return {
+    ok: true,
+    status: "needs_review",
+    entity_type: null, entity_id: null,
+    payload: j,
+    reason: j.reason || ("kind=" + kind + "，需要人工确认后再入档")
+  };
+}
+
+// ---- Agent 任务追溯 ----
+// 每次真实整理都留一条 task 记录；成功/待审/失败都可查。
+function makeTaskId(inboxId, nowIso) {
+  const stamp = nowIso.replace(/[-:TZ.]/g, "").slice(0, 14);
+  return "TASK-" + stamp + "-" + String(inboxId).slice(-6);
+}
+
+async function taskStart(env, taskId, item, model, now) {
+  try {
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO lifeos_task (task_id, name, goal, source, client, agent, model, " +
+      "started_at, status, scope, task_type, source_inbox_id, input_reference, created_at) " +
+      "VALUES (?1, ?2, ?3, 'cron', 'cloud-cron', 'cloud-agent', ?4, ?5, 'running', ?6, " +
+      "'inbox_organize', ?7, ?8, ?5)"
+    ).bind(
+      taskId,
+      "Inbox 整理：" + String(item.content || "").slice(0, 30),
+      "把一条 Inbox 原始记录整理成结构化草稿",
+      model || null,
+      now,
+      "inbox:" + item.inbox_id,
+      item.inbox_id,
+      "INBOX:" + item.inbox_id
+    ).run();
+  } catch (e) { /* 任务记录失败不阻断整理 */ }
+}
+
+async function taskFinish(env, taskId, status, { summary, outputRef, error, needsReview } = {}) {
+  try {
+    await env.DB.prepare(
+      "UPDATE lifeos_task SET status=?1, finished_at=?2, result_summary=?3, " +
+      "output_reference=?4, error=?5, needs_review=?6, result=?7 WHERE task_id=?8"
+    ).bind(
+      status, inboxNow(), summary || null, outputRef || null,
+      error || null, needsReview ? 1 : 0, summary || null, taskId
+    ).run();
+  } catch (e) { /* ignore */ }
+}
+
+async function taskChange(env, taskId, entityType, entityId, action, detail, beforeVer, afterVer) {
+  try {
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO lifeos_task_change (change_id, task_id, entity_type, entity_id, " +
+      "action, before_version, after_version, detail, change_summary, created_at) " +
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)"
+    ).bind(
+      "CHG-" + taskId + "-" + String(entityId).slice(-10),
+      taskId, entityType, entityId, action, beforeVer || null, afterVer || null,
+      detail || null, inboxNow()
+    ).run();
+  } catch (e) { /* ignore */ }
+}
+
+async function inboxProcess(env, limit = 5) {
+  const cfg = aiConfig(env);
+  const now = inboxNow();
+  if (!cfg) {
+    // 不伪造整理结果：只写心跳，条目保持 pending
+    try {
+      await env.KV.put("meta:inbox_worker", JSON.stringify({
+        at: now, ai: "not_configured",
+        note: "缺少 AI_API_BASE / AI_API_KEY / AI_MODEL，Inbox 已接收但暂不整理"
+      }));
+    } catch { /* KV 失败不影响接收 */ }
+    return { ok: true, ai: false, processed: 0, note: "ai_not_configured" };
+  }
+
+  const cutoff = new Date(Date.now() - INBOX_RETRY_GAP_MS).toISOString();
+  const r = await env.DB.prepare(
+    "SELECT inbox_id, content, source_platform, client_created_at, received_at FROM lifeos_inbox " +
+    "WHERE status IN ('pending','awaiting_ai') AND attempts < ?1 " +
+    "AND (last_attempt_at IS NULL OR last_attempt_at < ?2) " +
+    "ORDER BY received_at LIMIT ?3"
+  ).bind(INBOX_MAX_ATTEMPTS, cutoff, limit).all();
+
+  const items = r.results || [];
+  let organized = 0, review = 0, failed = 0;
+  for (const it of items) {
+    const taskId = makeTaskId(it.inbox_id, now);
+    await taskStart(env, taskId, it, cfg.model, now);
+    await env.DB.prepare(
+      "UPDATE lifeos_inbox SET status='processing', attempts=attempts+1, last_attempt_at=?1 " +
+      "WHERE inbox_id=?2").bind(now, it.inbox_id).run();
+    try {
+      const out = await organizeInboxItem(env, it);
+      if (out.ok) {
+        await env.DB.prepare(
+          "UPDATE lifeos_inbox SET status=?1, processed_at=?2, linked_entity_type=?3, " +
+          "linked_entity_id=?4, organized_json=?5, error=NULL WHERE inbox_id=?6"
+        ).bind(out.status, inboxNow(), out.entity_type, out.entity_id,
+               JSON.stringify(out.payload || {}), it.inbox_id).run();
+
+        if (out.status === "organized") {
+          organized++;
+          // 真实写入了一条草稿 → 记一条变更，可双向追溯
+          await taskChange(env, taskId, out.entity_type || "event", out.entity_id, "create",
+            "由 Inbox " + it.inbox_id + " 整理生成草稿", null, "v1");
+          // 输入侧也留痕：这条 Inbox 自身从 pending 变为 organized
+          await taskChange(env, taskId, "inbox", it.inbox_id, "update",
+            "整理结果：已生成草稿 " + (out.entity_id || ""), "pending", "organized");
+          await taskFinish(env, taskId, "completed", {
+            summary: "生成草稿 " + (out.entity_id || ""),
+            outputRef: out.entity_type + ":" + out.entity_id,
+            needsReview: true
+          });
+        } else {
+          review++;
+          // 没有建实体也要留痕：这条 Inbox 被哪个任务处理过、结论是什么
+          await taskChange(env, taskId, "inbox", it.inbox_id, "update",
+            "整理结果：需要人工确认（kind=" + ((out.payload && out.payload.kind) || "unknown") + "）",
+            "pending", out.status);
+          await taskFinish(env, taskId, "needs_review", {
+            summary: (out.reason || out.payload && out.payload.reason || "需要人工确认").slice(0, 200),
+            outputRef: null,
+            needsReview: true
+          });
+        }
+      } else {
+        const st = out.code === "ai_not_configured" ? "awaiting_ai" : "failed";
+        const msg = (out.code + (out.detail ? ": " + out.detail : "")).slice(0, 300);
+        await env.DB.prepare(
+          "UPDATE lifeos_inbox SET status=?1, error=?2 WHERE inbox_id=?3"
+        ).bind(st, msg, it.inbox_id).run();
+        await taskFinish(env, taskId, st === "awaiting_ai" ? "needs_review" : "failed", {
+          summary: st === "awaiting_ai" ? "AI 未配置，未整理" : "整理失败",
+          error: msg, needsReview: st === "awaiting_ai"
+        });
+        await taskChange(env, taskId, "inbox", it.inbox_id, "skip",
+          "未整理：" + msg, "pending", st);
+        failed++;
+      }
+    } catch (e) {
+      const msg = String(e).slice(0, 300);
+      await env.DB.prepare(
+        "UPDATE lifeos_inbox SET status='failed', error=?1 WHERE inbox_id=?2"
+      ).bind(msg, it.inbox_id).run();
+      await taskFinish(env, taskId, "failed", { summary: "异常中止", error: msg });
+      failed++;
+    }
+  }
+
+  try {
+    await env.KV.put("meta:inbox_worker", JSON.stringify({
+      at: inboxNow(), ai: "configured", picked: items.length,
+      organized, needs_review: review, failed
+    }));
+  } catch { /* ignore */ }
+
+  return { ok: true, ai: true, picked: items.length, organized, needs_review: review, failed };
+}
+
+// ---- /api/ask：检索网关 ----
+const ASK_STOP_CHARS = new Set(("我你他她它的了吗呢是在和有什时候怎么为何如哪多少请帮能可以关于一下介绍说说讲讲"
+  + "最早开始以及还就把被让给对从到向往这那些个一不也都很更最会要想做去过来说看听觉得因为所以但是如果").split(""));
+
+// 关键词抽取：先剥掉停用字，剩下的连续片段就是内容词；再补 2-gram 兜底
+function askTerms(q) {
+  const cleaned = String(q).replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ");
+  const out = new Set();
+  for (const seg of cleaned.split(/\s+/)) {
+    if (!seg) continue;
+    if (/^[A-Za-z0-9]+$/.test(seg)) { if (seg.length >= 2) out.add(seg); continue; }
+    const runs = [];
+    let run = "";
+    for (const ch of seg) {
+      if (ASK_STOP_CHARS.has(ch)) { if (run) { runs.push(run); run = ""; } }
+      else run += ch;
+    }
+    if (run) runs.push(run);
+    for (const r of runs) {
+      if (r.length >= 2) out.add(r);
+      if (r.length > 2) {
+        for (let i = 0; i + 2 <= r.length; i++) out.add(r.slice(i, i + 2));
+      }
+    }
+  }
+  return Array.from(out).slice(0, 8);
+}
+
+function scoreRow(row, terms) {
+  const blob = [row.title, row.notes, row.name, row.relation, row.path, row.body_md]
+    .filter(Boolean).join(" ");
+  let n = 0;
+  for (const t of terms) if (blob.includes(t)) n++;
+  return n;
+}
+
+async function askHandler(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (!question) return err("missing_field", 400, { field: "question" });
+  const mode = ["factual", "analysis", "advice"].includes(String(body.mode))
+    ? String(body.mode) : "factual";
+
+  const terms = askTerms(question);
+  const sources = [];
+  const conflicts = [];
+  const missing = [];
+
+  const like = (t) => "%" + t + "%";
+  // 每个词一个独立占位符（原先误用同一个 ?n，导致只搜到最后一个词）
+  const buildOr = (cols, ts) => {
+    const parts = [];
+    for (let i = 0; i < ts.length; i++) {
+      for (const c of cols) parts.push(c + " LIKE ?" + (i + 1));
+    }
+    return { sql: parts.join(" OR "), binds: ts.map(like) };
+  };
+
+  // 事件
+  let events = [];
+  if (terms.length) {
+    const bo = buildOr(["title", "notes", "category"], terms);
+    const sql = "SELECT event_id, title, date, date_precision, life_stage, category, status, " +
+      "notes, v4_path FROM lifeos_event WHERE " + bo.sql + " LIMIT 40";
+    const r = await env.DB.prepare(sql).bind(...bo.binds).all();
+    events = (r.results || []).map((x) => ({ ...x, _score: scoreRow(x, terms) }))
+      .filter((x) => x._score > 0).sort((a, b) => b._score - a._score).slice(0, 8);
+  }
+
+  // 人物
+  let persons = [];
+  if (terms.length) {
+    const bo = buildOr(["canonical_name", "relation", "aliases_json"], terms);
+    const sql = "SELECT per_id, canonical_name, relation, status, v4_path FROM lifeos_person WHERE " +
+      bo.sql + " LIMIT 30";
+    const r = await env.DB.prepare(sql).bind(...bo.binds).all();
+    persons = (r.results || []).map((x) => ({ ...x, _score: scoreRow(x, terms) }))
+      .filter((x) => x._score > 0).sort((a, b) => b._score - a._score).slice(0, 5);
+  }
+
+  // 文档（标题优先，正文次之）
+  let docs = [];
+  if (terms.length) {
+    const bo = buildOr(["title", "path"], terms);
+    const sql = "SELECT doc_id, path, title, category, body_included, " +
+      "substr(body_md, 1, 600) AS snippet FROM lifeos_document " +
+      "WHERE entity_type IS NULL AND (" + bo.sql + ") LIMIT 30";
+    const r = await env.DB.prepare(sql).bind(...bo.binds).all();
+    docs = (r.results || []).map((x) => ({ ...x, _score: scoreRow(x, terms) + 1 }))
+      .sort((a, b) => b._score - a._score).slice(0, 6);
+    if (docs.length < 3) {
+      const sql2 = "SELECT doc_id, path, title, category, body_included, " +
+        "substr(body_md, 1, 400) AS snippet FROM lifeos_document " +
+        "WHERE entity_type IS NULL AND body_md LIKE ?1 LIMIT 6";
+      const r2 = await env.DB.prepare(sql2).bind(like(terms[0])).all();
+      for (const x of (r2.results || [])) {
+        if (!docs.find((d) => d.doc_id === x.doc_id)) docs.push(x);
+      }
+      docs = docs.slice(0, 6);
+    }
+  }
+
+  // 冲突
+  for (const e of events) {
+    const c = await env.DB.prepare(
+      "SELECT conflict_key, previous_claim, current_claim, correction_source " +
+      "FROM lifeos_conflict WHERE entity_id = ?1 AND resolution_status='open'").bind(e.event_id).all();
+    for (const x of (c.results || [])) conflicts.push({ event_id: e.event_id, ...x });
+  }
+
+  // 组装上下文
+  const lines = [];
+  for (const e of events) {
+    lines.push("【事件】" + e.event_id + "｜" + (e.date || "时间未定") +
+      (e.date_precision ? "（" + e.date_precision + "）" : "") + "｜" + e.title +
+      (e.status ? "｜状态:" + e.status : "") +
+      (e.notes ? "\n" + String(e.notes).slice(0, 300) : ""));
+    sources.push({ type: "event", id: e.event_id, title: e.title, source_path: e.v4_path });
+  }
+  for (const p of persons) {
+    lines.push("【人物】" + p.per_id + "｜" + p.canonical_name + "｜" + (p.relation || ""));
+    sources.push({ type: "person", id: p.per_id, title: p.canonical_name, source_path: p.v4_path });
+  }
+  for (const d of docs) {
+    lines.push("【文档】" + (d.title || d.path) + "\n" + String(d.snippet || "").slice(0, 300));
+    sources.push({ type: "document", id: d.doc_id, title: d.title || d.path, source_path: d.path });
+  }
+
+  if (!lines.length) {
+    missing.push("按当前关键词未检索到相关档案（V4 中可能确实没有，或表述与档案用词不同）");
+  }
+
+  let cov = null;
+  try {
+    cov = await env.DB.prepare("SELECT * FROM lifeos_coverage_all").first();
+  } catch { /* view 可能不存在 */ }
+
+  const coverageNote = cov
+    ? "云端档案覆盖率 " + cov.coverage_pct + "%（V4 共 " + cov.v4_total + " 条，已同步 " +
+      cov.synced + " 条，排除 " + cov.excluded + " 条）。未同步部分不在本次检索范围内。"
+    : "覆盖率信息不可用。";
+
+  const context = lines.length
+    ? lines.join("\n\n")
+    : "（无匹配档案）";
+
+  // 可选：服务端 AI 归纳（仅在配置了 AI 且模式不是 factual 时）
+  let synthesis = null;
+  if (aiConfig(env) && mode !== "factual" && lines.length) {
+    const sys = "你是 LifeOS 的档案分析助手。只能基于用户提供的档案片段作答；" +
+      "必须区分事实、归纳和推测；资料不足要直说；不要编造用户经历。输出 JSON：" +
+      '{"answer":"","evidence":["档案ID"],"uncertainty":"","confidence":"high|medium|low"}';
+    const ai = await aiChatJson(env, sys,
+      "问题：" + question + "\n模式：" + mode + "\n\n档案片段：\n" + context.slice(0, 12000), 1200);
+    if (ai.ok) synthesis = ai.json;
+  }
+
+  return json({
+    question,
+    mode,
+    context,
+    sources,
+    conflicts,
+    missing_information: missing,
+    coverage_note: coverageNote,
+    terms_used: terms,
+    synthesis,
+    synthesis_note: synthesis
+      ? "由服务端模型基于上述档案片段归纳，仅供参考"
+      : (aiConfig(env)
+          ? "factual 模式不调用模型；如需归纳请用 analysis/advice 或把 context 交给你的 AI"
+          : "服务端未配置 AI，本接口只返回检索到的档案上下文；请把 context 交给你的 AI 做分析"),
+    generated_at: inboxNow()
+  });
+}
+
+
+// ================================================================
+// 文档读写 + 乐观锁（并发安全）
+//
+// 规则：
+//   * GET 返回 current_version
+//   * PUT 必须带 expected_version，缺省直接 400（不允许盲写）
+//   * 更新用 D1 batch（单事务）：条件更新 + 版本快照 + 新版本快照
+//   * 版本不匹配 → 409，且事务内三条语句全部为空操作，不会留下半成品
+// ================================================================
+async function documentGet(env, id, url) {
+  const withBody = url.searchParams.get("body") !== "0";
+  const maxChars = Math.min(Math.max(Number(url.searchParams.get("max_chars")) || 4000, 200), 20000);
+  const d = await env.DB.prepare(
+    "SELECT doc_id, path, category, doc_kind, title, bytes, sha256, body_included, " +
+    "current_version, review_status, storage_location, updated_at " +
+    "FROM lifeos_document WHERE doc_id = ?1 OR path = ?1 LIMIT 1").bind(id).first();
+  if (!d) return err("not_found", 404, { id });
+  let body = null, total = 0, truncated = false;
+  if (withBody && d.body_included) {
+    const b = await env.DB.prepare(
+      "SELECT body_md FROM lifeos_document WHERE doc_id = ?1").bind(d.doc_id).first();
+    const full = (b && b.body_md) || "";
+    total = full.length;
+    body = full.slice(0, maxChars);
+    truncated = total > maxChars;
+  }
+  return json({ ok: true, document: d, body, body_chars_total: total, truncated });
+}
+
+// 版本列表：GET /api/documents/:id/versions
+async function documentVersions(env, id) {
+  const d = await env.DB.prepare(
+    "SELECT doc_id, path, title, current_version, bytes, body_included " +
+    "FROM lifeos_document WHERE doc_id = ?1 OR path = ?1 LIMIT 1").bind(id).first();
+  if (!d) return err("not_found", 404, { id });
+  const list = await env.DB.prepare(
+    "SELECT version, sha256, bytes, change_type, change_reason, changed_by, task_id, created_at " +
+    "FROM lifeos_document_version WHERE doc_id = ?1 ORDER BY version DESC").bind(d.doc_id).all();
+  return json({ ok: true, document: d, count: (list.results || []).length, versions: list.results || [] });
+}
+
+// 指定版本正文：GET /api/documents/:id/versions/:n
+async function documentVersionGet(env, id, ver, url) {
+  const n = Number(ver);
+  if (!Number.isInteger(n) || n < 1) return err("invalid_version", 400, { version: ver });
+  const d = await env.DB.prepare(
+    "SELECT doc_id, path, title, current_version FROM lifeos_document " +
+    "WHERE doc_id = ?1 OR path = ?1 LIMIT 1").bind(id).first();
+  if (!d) return err("not_found", 404, { id });
+  const v = await env.DB.prepare(
+    "SELECT version, path, title, body_md, sha256, bytes, change_type, change_reason, " +
+    "changed_by, task_id, created_at FROM lifeos_document_version " +
+    "WHERE doc_id = ?1 AND version = ?2").bind(d.doc_id, n).first();
+  if (!v) return err("version_not_found", 404, { doc_id: d.doc_id, version: n });
+  const withBody = url.searchParams.get("body") !== "0";
+  const maxChars = Math.min(Math.max(Number(url.searchParams.get("max_chars")) || 20000, 200), 200000);
+  const full = v.body_md || "";
+  const meta = { ...v };
+  delete meta.body_md;
+  return json({
+    ok: true, document: d, version: meta,
+    body: withBody ? full.slice(0, maxChars) : null,
+    body_chars_total: full.length,
+    truncated: full.length > maxChars
+  });
+}
+
+async function documentUpdate(request, env, auth, id) {
+  let payload;
+  try { payload = await request.json(); } catch { return err("invalid_json", 400); }
+
+  // 恢复模式：body 取自历史版本，而不是请求体
+  const restoreFrom = Number(payload.restore_from_version);
+  const isRestore = Number.isInteger(restoreFrom) && restoreFrom > 0;
+
+  let text = typeof payload.body === "string" ? payload.body : null;
+  if (!isRestore && text === null) return err("missing_field", 400, { field: "body" });
+
+  const expected = Number(payload.expected_version);
+  if (!Number.isInteger(expected) || expected < 1) {
+    return err("missing_expected_version", 400, {
+      field: "expected_version",
+      message: "必须提交 expected_version（乐观锁）；不支持无版本号的盲写"
+    });
+  }
+  // 注意：恢复模式下正文尚未取出，此处必须判空
+  if (text !== null && text.length > 200000) return err("body_too_large", 413, { max_chars: 200000 });
+
+  const reason = (typeof payload.change_reason === "string" && payload.change_reason.trim())
+    ? payload.change_reason.trim().slice(0, 200) : "未填写原因";
+  const actor = (typeof payload.actor === "string" && payload.actor.trim())
+    ? payload.actor.trim().slice(0, 64) : ((auth && auth.clientId) || "unknown");
+  const taskId = (typeof payload.task_id === "string" && payload.task_id.trim())
+    ? payload.task_id.trim().slice(0, 64) : null;
+
+  const d = await env.DB.prepare(
+    "SELECT doc_id, path, title, current_version FROM lifeos_document " +
+    "WHERE doc_id = ?1 OR path = ?1 LIMIT 1").bind(id).first();
+  if (!d) return err("not_found", 404, { id });
+
+  // 恢复：从历史版本取正文，并校验该版本确实存在
+  if (isRestore) {
+    if (restoreFrom > expected) {
+      return err("restore_version_ahead", 400, {
+        restore_from_version: restoreFrom, expected_version: expected,
+        message: "要恢复的历史版本不能高于当前版本"
+      });
+    }
+    const v = await env.DB.prepare(
+      "SELECT body_md FROM lifeos_document_version WHERE doc_id = ?1 AND version = ?2")
+      .bind(d.doc_id, restoreFrom).first();
+    if (!v) return err("version_not_found", 404, { doc_id: d.doc_id, version: restoreFrom });
+    text = v.body_md || "";
+    if (text.length > 200000) return err("body_too_large", 413, { max_chars: 200000 });
+  }
+  const changeType = isRestore ? "restore" : "update";
+
+  const now = new Date().toISOString();
+  const h = await sha256Hex(text);
+  const bytes = new TextEncoder().encode(text).length;
+  const newVer = expected + 1;
+  const oldVid = d.doc_id + ":v" + expected;
+  const newVid = d.doc_id + ":v" + newVer;
+
+  let results;
+  try {
+    results = await env.DB.batch([
+      // 1) 旧版本快照（若缺失则补），只在版本匹配时插入
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO lifeos_document_version (version_id, doc_id, version, path, title, " +
+        "body_md, sha256, bytes, change_type, change_reason, changed_by, task_id, created_at) " +
+        "SELECT ?1, doc_id, current_version, path, title, body_md, sha256, bytes, " +
+        "'create', '更新前自动补快照', ?2, ?3, ?4 " +
+        "FROM lifeos_document WHERE doc_id = ?5 AND current_version = ?6"
+      ).bind(oldVid, actor, taskId, now, d.doc_id, expected),
+      // 2) 条件更新：只有当前版本等于 expected 才生效
+      env.DB.prepare(
+        "UPDATE lifeos_document SET body_md = ?1, sha256 = ?2, bytes = ?3, " +
+        "current_version = current_version + 1, updated_at = ?4, body_included = 1 " +
+        "WHERE doc_id = ?5 AND current_version = ?6"
+      ).bind(text, h, bytes, now, d.doc_id, expected),
+      // 3) 新版本快照：必须以"本次更新确实生效"为前提（updated_at 被本请求改写），
+      //    否则在并发冲突下 expected+1 可能恰好等于实际版本号，导致撞上已有 version_id 而整批回滚。
+      //    正文/sha/bytes 直接取自刚更新过的行，避免与请求体漂移。
+      env.DB.prepare(
+        "INSERT INTO lifeos_document_version (version_id, doc_id, version, path, title, body_md, " +
+        "sha256, bytes, change_type, change_reason, changed_by, task_id, created_at) " +
+        "SELECT ?1, doc_id, current_version, path, title, body_md, sha256, bytes, ?2, ?3, ?4, ?5, ?6 " +
+        "FROM lifeos_document WHERE doc_id = ?7 AND current_version = ?8 AND updated_at = ?6"
+      ).bind(newVid, changeType, reason, actor, taskId, now, d.doc_id, newVer)
+    ]);
+  } catch (e) {
+    return err("update_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+
+  const changed = (results && results[1] && results[1].meta) ? Number(results[1].meta.changes) : 0;
+  if (changed !== 1) {
+    const cur = await env.DB.prepare(
+      "SELECT current_version, sha256, updated_at FROM lifeos_document WHERE doc_id = ?1")
+      .bind(d.doc_id).first();
+    return err("version_conflict", 409, {
+      doc_id: d.doc_id,
+      expected_version: expected,
+      current_version: cur ? cur.current_version : null,
+      current_sha256: cur ? cur.sha256 : null,
+      current_updated_at: cur ? cur.updated_at : null,
+      message: "版本不匹配：文档已被其他客户端修改。请重新读取后合并；本次未写入任何内容。"
+    });
+  }
+
+  return json({
+    ok: true, doc_id: d.doc_id, path: d.path,
+    previous_version: expected, version: newVer,
+    change_type: changeType,
+    restored_from: isRestore ? restoreFrom : null,
+    sha256: h, bytes, updated_at: now,
+    version_id: newVid
+  });
+}
+
+export default {
+  // 全局异常兜底（Phase 3 审计 B14）：
+  // 任何未捕获异常都转成统一 500，带 request_id 便于排查，且绝不泄露堆栈/密钥。
+  async fetch(request, env, ctx) {
+    const requestId = crypto.randomUUID();
+    try {
+      return await handleRequest(request, env, requestId);
+    } catch {
+      return json({ error: "internal_error", request_id: requestId }, 500);
+    }
+  },
+
+  // Cron Trigger：认证日志清理（Phase 3 审计 B13）
+  async scheduled(event, env, ctx) {
+    try {
+      await purgeAuthLog(env);
+    } catch {
+      // 定时任务失败不向运行时抛出，避免产生告警风暴
+    }
+    // Phase 6：每轮 cron 处理一小批 Inbox（无 AI 配置时只写心跳，不伪造结果）
+    try {
+      const r = await inboxProcess(env, 5);
+      if (r && r.picked) console.log("inbox_process", JSON.stringify(r));
+    } catch (e) {
+      console.log("inbox_process_error", String(e).slice(0, 200));
+    }
+  }
+};
+
+async function handleRequest(request, env, requestId) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    // ---- 公开端点：健康检查（保持 Phase 2B/2C/2D 行为） ----
+    if (path === "/health") {
+      const caps = storageCapabilities(env);
+      return json({
+        status: "ok",
+        service: "lifeos-cloud-test",
+        version: "0.5.0-cloud-mvp",
+        // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）
+        environment: env.ENVIRONMENT || "unknown",
+        // 暴露生效中的认证后端，便于部署后立刻确认"生产是否真的走 d1"。
+        // 只暴露模式名（static/d1），不涉及任何凭证材料。
+        auth_mode: authBackend(env),
+        // Phase 3C：如实反映真实绑定状态。R2 缺失是正常状态，不是错误。
+        stores: caps,
+        r2_optional: true,
+        r2_status: caps.r2 ? "available" : "unavailable_optional",
+        storage_roles: { d1: "authoritative", kv: "cache_and_ai_context", r2: "optional_objects" },
+        request_id: requestId
+      });
+    }
+
+    // ---- 认证：每个请求只做一次（d1 模式下即 1 次 D1 读） ----
+    const auth = await authenticate(env, request);
+
+    // ---- 限流：作用于 /api/* 与 /mcp，不限制 /health（避免影响监控探活） ----
+    const rlKey = rateLimitKey(request, auth);
+    const rl = await checkRateLimit(env, request, rlKey);
+    if (!rl.allowed) {
+      return json(
+        { error: "rate_limited", request_id: requestId, retry_after_seconds: 60 },
+        429,
+        { "retry-after": "60" }
+      );
+    }
+
+    // ---- MCP 端点（需要认证） ----
+    if (path === "/mcp") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return handleMcp(request, env, auth);
+    }
+
+    // ---- 其余 /api/* 一律先鉴权 ----
+    if (path.startsWith("/api/")) {
+      const denied = await guard(env, request, path, auth);
+      if (denied) return denied;
+    } else {
+      return err("not_found", 404);
+    }
+
+    // ================= 身份信息 =================
+    if (path === "/api/whoami") {
+      return json({
+        role: auth.role,
+        token_id: auth.tokenId,
+        token_mask: auth.mask,
+        auth_mode: authBackend(env),
+        client_id: auth.clientId || null,
+        credential_id: auth.credentialId || null
+      });
+    }
+
+    // ================= 凭证管理（admin only，P1） =================
+    if (path === "/api/admin/clients") {
+      if (method === "GET") return listClients(env);
+      if (method === "POST") return createClient(request, env);
+      return err("method_not_allowed", 405);
+    }
+    const rotateMatch = /^\/api\/admin\/clients\/([a-z0-9_-]{3,40})\/rotate$/.exec(path);
+    if (rotateMatch) {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return rotateClient(request, env, rotateMatch[1]);
+    }
+    const credRevokeMatch = /^\/api\/admin\/clients\/([a-z0-9_-]{3,40})\/credentials\/(cred_[a-z0-9]{6,32})$/.exec(path);
+    if (credRevokeMatch) {
+      if (method !== "DELETE") return err("method_not_allowed", 405);
+      return revokeCredential(env, credRevokeMatch[1], credRevokeMatch[2]);
+    }
+    const clientMatch = /^\/api\/admin\/clients\/([a-z0-9_-]{3,40})$/.exec(path);
+    if (clientMatch) {
+      if (method === "GET") return getClient(env, clientMatch[1]);
+      if (method === "DELETE") return revokeClient(env, request, clientMatch[1]);
+      return err("method_not_allowed", 405);
+    }
+
+    // ================= 管理端点（admin only） =================
+    if (path === "/api/admin/stats") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return adminStats(env);
+    }
+    if (path === "/api/admin/auth-log") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return authLog(env);
+    }
+    // 手动触发认证日志清理（便于本地验证 Cron 逻辑；生产由 Cron Trigger 调用同一函数）
+    if (path === "/api/admin/purge-auth-log") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      try {
+        const parsed = await readJsonBody(request);
+        const days = parsed.ok && Number.isFinite(parsed.value.days)
+          ? Math.max(1, Math.min(365, Math.trunc(parsed.value.days)))
+          : AUTH_LOG_RETENTION_DAYS;
+        const r = await purgeAuthLog(env, days);
+        return json({ purged: true, ...r });
+      } catch {
+        return err("internal_error", 500);
+      }
+    }
+
+    // 故意抛异常，用于验证全局兜底（仅本地开关开启时可用，生产强制关闭）
+    if (path === "/api/debug/throw") {
+      if (!injectionEnabled(env)) return err("fault_injection_disabled", 400);
+      throw new Error("intentional_failure_for_global_handler_test");
+    }
+
+    // ================= Phase 2C：test_people（保留） =================
+    if (path === "/api/test-people") {
+      if (method === "GET") return listPeople(env);
+      if (method === "POST") return createPerson(request, env);
+      return err("method_not_allowed", 405);
+    }
+    const personMatch = /^\/api\/test-people\/(\d+)$/.exec(path);
+    if (personMatch) {
+      const id = Number(personMatch[1]);
+      if (!Number.isSafeInteger(id) || id <= 0) return err("not_found", 404);
+      if (method === "GET") return getPerson(env, id);
+      if (method === "PUT") return updatePerson(request, env, id);
+      if (method === "DELETE") return deletePerson(env, id);
+      return err("method_not_allowed", 405);
+    }
+
+    // ================= Phase 2D：KV 批量 =================
+    if (path === "/api/kv-batch/write") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return kvBatchWrite(request, env);
+    }
+    if (path === "/api/kv-batch/read") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return kvBatchRead(request, env);
+    }
+
+    // ================= Phase 2D：D1 test_events =================
+    if (path === "/api/d1/test-events") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return listEvents(env);
+    }
+    if (path === "/api/d1/test-events/batch") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return eventsBatch(request, env);
+    }
+    if (path === "/api/d1/test-events/batch-fail") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return eventsBatchFail(request, env);
+    }
+
+    // ================= Phase 2E：统一记录（模块 C） =================
+    // ================= Phase 6：Inbox 记录入口 =================
+    if (path === "/api/inbox/stats") {
+      if (method === "GET") return inboxStats(env);
+      return err("method_not_allowed", 405);
+    }
+    if (path === "/api/inbox") {
+      if (method === "POST") return inboxCreate(request, env, auth);
+      if (method === "GET") return inboxList(env, url);
+      return err("method_not_allowed", 405);
+    }
+    if (path.startsWith("/api/inbox/")) {
+      const rest = path.slice("/api/inbox/".length);
+      // 手动触发一次整理：与 cron 走完全相同的 inboxProcess，便于客户端"立即整理"
+      if (rest === "process") {
+        if (method !== "POST") return err("method_not_allowed", 405);
+        const lim = Math.min(Math.max(Number(url.searchParams.get("limit")) || 5, 1), 20);
+        const r = await inboxProcess(env, lim);
+        return json(r);
+      }
+      const retryMatch = rest.match(/^([A-Za-z0-9_-]{1,64})\/retry$/);
+      if (retryMatch) {
+        if (method !== "POST") return err("method_not_allowed", 405);
+        return inboxRetry(env, retryMatch[1]);
+      }
+      const idMatch = rest.match(/^([A-Za-z0-9_-]{1,64})$/);
+      if (idMatch) {
+        if (method !== "GET") return err("method_not_allowed", 405);
+        return inboxGet(env, idMatch[1]);
+      }
+      return err("not_found", 404);
+    }
+
+    // ================= 文档读写（乐观锁） =================
+    if (path.startsWith("/api/documents/")) {
+      const rest = path.slice("/api/documents/".length);
+      const vm = rest.match(/^(.+?)\/versions(?:\/(\d+))?$/);
+      if (vm) {
+        if (method !== "GET") return err("method_not_allowed", 405);
+        const did = decodeURIComponent(vm[1]);
+        return vm[2]
+          ? documentVersionGet(env, did, vm[2], url)
+          : documentVersions(env, did);
+      }
+      const did = decodeURIComponent(rest);
+      if (!did) return err("not_found", 404);
+      if (method === "GET") return documentGet(env, did, url);
+      if (method === "PUT") return documentUpdate(request, env, auth, did);
+      return err("method_not_allowed", 405);
+    }
+
+    // ================= Phase 6：查询网关 =================
+    if (path === "/api/ask") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return askHandler(request, env);
+    }
+
+    if (path === "/api/records") {
+      if (method === "GET") return listRecords(env);
+      if (method === "POST") return createRecord(request, env);
+      return err("method_not_allowed", 405);
+    }
+    const recMatch = /^\/api\/records\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+    if (recMatch) {
+      const id = recMatch[1];
+      if (method === "GET") return readRecordRoute(env, id);
+      if (method === "PUT") return updateRecordRoute(request, env, id);
+      if (method === "DELETE") return deleteRecordRoute(env, id);
+      return err("method_not_allowed", 405);
+    }
+    const consMatch = /^\/api\/records\/([A-Za-z0-9_-]{1,64})\/consistency$/.exec(path);
+    if (consMatch) {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return consistencyRoute(env, consMatch[1]);
+    }
+
+    // ================= Phase 2E：跨存储操作（模块 D） =================
+    if (path === "/api/integration/ops") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return createOp(request, env);
+    }
+    const opMatch = /^\/api\/integration\/ops\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+    if (opMatch) {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return getOp(env, opMatch[1]);
+    }
+    if (path === "/api/integration/ops-list") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return listOps(env);
+    }
+
+    // 旧版联合接口（Phase 2D 保留）
+    if (path === "/api/integration/test-record") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return integrationWrite(request, env);
+    }
+    const intMatch = /^\/api\/integration\/test-record\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+    if (intMatch) {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return integrationRead(env, intMatch[1]);
+    }
+
+    // ================= R2（可选能力，Phase 3C） =================
+    if (path.startsWith("/api/r2/")) {
+      // R2 未启用时明确返回"可选能力不可用"，而不是 500 或伪造成功
+      if (!r2Available(env)) {
+        return err("r2_unavailable", 503, {
+          optional: true,
+          message: "R2 为可选组件，当前未启用。核心档案数据仍在 D1/KV 中完整可用。"
+        });
+      }
+      const key = path.slice("/api/r2/".length);
+      if (!key.startsWith(R2_KEY_PREFIX)) return err("key_out_of_scope", 400);
+      if (key.length > 512) return err("key_too_long", 400);
+      if (method === "PUT") return r2Put(request, env, key);
+      if (method === "GET") {
+        if (url.searchParams.get("meta") === "1") return r2Meta(env, key);
+        return r2Get(env, key);
+      }
+      if (method === "HEAD") return r2Head(env, key);
+      if (method === "DELETE") return r2Delete(env, key);
+      return err("method_not_allowed", 405);
+    }
+
+    // ================= KV 单 key =================
+    if (path.startsWith("/api/kv/")) {
+      let key = path.slice("/api/kv/".length);
+      try { key = decodeURIComponent(key); } catch { /* 保留原样 */ }
+      // Phase 5：允许读取 AI 上下文层（profile/timeline/people/projects/ai/index/meta）
+      const KV_ARCHIVE_PREFIXES = ["profile:", "timeline:", "people:", "projects:",
+                                   "ai:", "index:", "meta:"];
+      const inScope = key.startsWith(KV_KEY_PREFIX) ||
+        KV_ARCHIVE_PREFIXES.some((p) => key.startsWith(p));
+      if (!inScope) return err("key_out_of_scope", 400);
+      if (key.length > 512) return err("key_too_long", 400);
+      if (method === "PUT") return kvPut(request, env, key);
+      if (method === "GET") return kvGet(env, key);
+      if (method === "DELETE") return kvDelete(env, key);
+      return err("method_not_allowed", 405);
+    }
+
+    return err("not_found", 404);
+}
+
+// ================================================================ 管理端点
+
+async function adminStats(env) {
+  try {
+    const people = await env.DB.prepare("SELECT COUNT(*) AS c FROM test_people").first();
+    const events = await env.DB.prepare("SELECT COUNT(*) AS c FROM test_events").first();
+    const records = await env.DB.prepare("SELECT COUNT(*) AS c FROM test_records").first();
+    const ops = await env.DB.prepare("SELECT COUNT(*) AS c FROM test_operations").first();
+    const authFails = await env.DB
+      .prepare("SELECT COUNT(*) AS c FROM test_auth_log WHERE result NOT IN ('allowed')")
+      .first();
+    return json({
+      counts: {
+        test_people: people.c,
+        test_events: events.c,
+        test_records: records.c,
+        test_operations: ops.c,
+        auth_denied: authFails.c
+      }
+    });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+async function authLog(env) {
+  try {
+    const { results } = await env.DB
+      .prepare(
+        "SELECT id, token_mask, role, action, path, method, result, created_at, client_id, credential_id " +
+        "FROM test_auth_log ORDER BY id DESC LIMIT 50"
+      )
+      .all();
+    return json({ count: results.length, items: results });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+// ---------------------------------------------------------------- P1 凭证管理
+//
+// 安全约定：
+//   - 任何响应都不返回 key_hash
+//   - 明文 secret 只在创建/轮换的响应里出现一次，之后无法取回
+//   - 列表/详情只暴露 key_prefix（前 12 字符）
+
+const CREDENTIAL_DEFAULT_DAYS = 90;
+
+function clampDays(v) {
+  return Number.isFinite(v) ? Math.max(1, Math.min(365, Math.trunc(v))) : CREDENTIAL_DEFAULT_DAYS;
+}
+
+async function listClients(env) {
+  try {
+    const { results } = await env.DB
+      .prepare(
+        "SELECT c.client_id, c.name, c.role, c.status, c.created_at, c.updated_at, c.revoked_at, " +
+        "       (SELECT COUNT(*) FROM auth_credentials k WHERE k.client_id = c.client_id AND k.status = 'active') AS active_credentials " +
+        "  FROM auth_clients c ORDER BY c.client_id ASC"
+      )
+      .all();
+    return json({ count: results.length, items: results });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+async function getClient(env, clientId) {
+  try {
+    const c = await env.DB
+      .prepare(
+        "SELECT client_id, name, role, status, created_at, updated_at, revoked_at " +
+        "FROM auth_clients WHERE client_id = ?"
+      )
+      .bind(clientId)
+      .first();
+    if (!c) return err("not_found", 404, { client_id: clientId });
+
+    const { results } = await env.DB
+      .prepare(
+        "SELECT credential_id, key_prefix, generation, status, created_at, expires_at, revoked_at, rotated_at " +
+        "FROM auth_credentials WHERE client_id = ? ORDER BY generation DESC"
+      )
+      .bind(clientId)
+      .all();
+
+    return json({ client: c, count: results.length, credentials: results });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+async function createClient(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const b = parsed.value;
+
+  const clientId = typeof b.client_id === "string" ? b.client_id.trim() : "";
+  const name = typeof b.name === "string" ? b.name.trim() : "";
+  const role = typeof b.role === "string" ? b.role : "";
+
+  if (!CLIENT_ID_RE.test(clientId)) return err("invalid_field", 400, { field: "client_id" });
+  if (!name) return err("missing_field", 400, { field: "name" });
+  if (!Object.prototype.hasOwnProperty.call(ROLE_RANK, role)) {
+    return err("invalid_field", 400, { field: "role" });
+  }
+
+  const days = clampDays(b.expires_days);
+  const secret = generateCredentialSecret();
+  const hash = await sha256Hex(secret);
+  const credentialId = randomId("cred_");
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+
+  try {
+    await env.DB.batch([
+      env.DB
+        .prepare(
+          "INSERT INTO auth_clients (client_id, name, role, status, created_at, updated_at) " +
+          "VALUES (?, ?, ?, 'active', ?, ?)"
+        )
+        .bind(clientId, name, role, now, now),
+      env.DB
+        .prepare(
+          "INSERT INTO auth_credentials (credential_id, client_id, key_hash, key_prefix, generation, status, created_at, expires_at) " +
+          "VALUES (?, ?, ?, ?, 1, 'active', ?, ?)"
+        )
+        .bind(credentialId, clientId, hash, credentialPrefix(secret), now, expiresAt)
+    ]);
+  } catch {
+    const exists = await env.DB
+      .prepare("SELECT client_id FROM auth_clients WHERE client_id = ?")
+      .bind(clientId)
+      .first();
+    if (exists) return err("already_exists", 409, { client_id: clientId });
+    return err("internal_error", 500);
+  }
+
+  return json(
+    {
+      created: true,
+      client_id: clientId,
+      credential_id: credentialId,
+      role,
+      expires_at: expiresAt,
+      secret,
+      warning: "secret_shown_once"
+    },
+    201
+  );
+}
+
+async function rotateClient(request, env, clientId) {
+  const parsed = await readJsonBody(request);
+  const body = parsed.ok ? parsed.value : {};
+  const days = clampDays(body.expires_days);
+
+  let client;
+  try {
+    client = await env.DB
+      .prepare("SELECT client_id, status FROM auth_clients WHERE client_id = ?")
+      .bind(clientId)
+      .first();
+  } catch {
+    return err("internal_error", 500);
+  }
+  if (!client) return err("not_found", 404, { client_id: clientId });
+  if (client.status !== "active") return err("client_revoked", 409, { client_id: clientId });
+
+  const secret = generateCredentialSecret();
+  const hash = await sha256Hex(secret);
+  const credentialId = randomId("cred_");
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+
+  // 两条语句在同一事务内执行：先插入新代（仅当存在 active 凭证），再把旧代标记为 rotated。
+  // 若插入 0 行说明该客户端没有可轮换的 active 凭证，整个操作不产生副作用。
+  let results;
+  try {
+    results = await env.DB.batch([
+      env.DB
+        .prepare(
+          "INSERT INTO auth_credentials (credential_id, client_id, key_hash, key_prefix, generation, status, created_at, expires_at) " +
+          "SELECT ?, ?, ?, ?, (SELECT COALESCE(MAX(generation), 0) + 1 FROM auth_credentials WHERE client_id = ?), 'active', ?, ? " +
+          "WHERE EXISTS (SELECT 1 FROM auth_credentials WHERE client_id = ? AND status = 'active')"
+        )
+        .bind(credentialId, clientId, hash, credentialPrefix(secret), clientId, now, expiresAt, clientId),
+      env.DB
+        .prepare(
+          "UPDATE auth_credentials SET status = 'rotated', rotated_at = ? " +
+          "WHERE client_id = ? AND status = 'active' AND credential_id <> ?"
+        )
+        .bind(now, clientId, credentialId)
+    ]);
+  } catch {
+    return err("internal_error", 500);
+  }
+
+  const inserted = results && results[0] && results[0].meta ? results[0].meta.changes : 0;
+  if (!inserted) return err("no_active_credential", 409, { client_id: clientId });
+
+  return json({
+    rotated: true,
+    client_id: clientId,
+    credential_id: credentialId,
+    expires_at: expiresAt,
+    secret,
+    warning: "secret_shown_once"
+  });
+}
+
+async function revokeClient(env, request, clientId) {
+  const auth = await authenticate(env, request);
+  if (auth.clientId && auth.clientId === clientId) {
+    return err("self_revoke_forbidden", 400, { client_id: clientId });
+  }
+
+  const now = nowIso();
+  try {
+    const results = await env.DB.batch([
+      env.DB
+        .prepare(
+          "UPDATE auth_clients SET status = 'revoked', updated_at = ?, revoked_at = ? " +
+          "WHERE client_id = ? AND status = 'active'"
+        )
+        .bind(now, now, clientId),
+      env.DB
+        .prepare(
+          "UPDATE auth_credentials SET status = 'revoked', revoked_at = ? " +
+          "WHERE client_id = ? AND status <> 'revoked'"
+        )
+        .bind(now, clientId)
+    ]);
+
+    const changed = results && results[0] && results[0].meta ? results[0].meta.changes : 0;
+    if (!changed) {
+      const c = await env.DB
+        .prepare("SELECT status FROM auth_clients WHERE client_id = ?")
+        .bind(clientId)
+        .first();
+      if (!c) return err("not_found", 404, { client_id: clientId });
+      return json({ revoked: false, client_id: clientId, already: c.status });
+    }
+    return json({ revoked: true, client_id: clientId });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+async function revokeCredential(env, clientId, credentialId) {
+  const now = nowIso();
+  try {
+    const r = await env.DB
+      .prepare(
+        "UPDATE auth_credentials SET status = 'revoked', revoked_at = ? " +
+        "WHERE credential_id = ? AND client_id = ? AND status = 'active'"
+      )
+      .bind(now, credentialId, clientId)
+      .run();
+
+    if (!r.meta.changes) {
+      const c = await env.DB
+        .prepare("SELECT status FROM auth_credentials WHERE credential_id = ? AND client_id = ?")
+        .bind(credentialId, clientId)
+        .first();
+      if (!c) return err("not_found", 404, { credential_id: credentialId });
+      return json({ revoked: false, credential_id: credentialId, already: c.status });
+    }
+    return json({ revoked: true, credential_id: credentialId });
+  } catch {
+    return err("internal_error", 500);
+  }
+}
+
+// ================================================================ Phase 2C
+
+const SELECT_COLUMNS = "id, name, occupation, note, created_at";
+
+async function listPeople(env) {
+  try {
+    const { results } = await env.DB
+      .prepare(`SELECT ${SELECT_COLUMNS} FROM test_people ORDER BY id ASC`)
+      .all();
+    return json({ count: results.length, items: results });
+  } catch { return err("internal_error", 500); }
+}
+
+async function getPerson(env, id) {
+  try {
+    const row = await env.DB
+      .prepare(`SELECT ${SELECT_COLUMNS} FROM test_people WHERE id = ?`)
+      .bind(id).first();
+    if (!row) return err("not_found", 404);
+    return json(row);
+  } catch { return err("internal_error", 500); }
+}
+
+async function createPerson(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const { name, occupation, note } = parsed.value;
+  if (!isNonEmptyString(name)) return err("missing_field", 400, { field: "name" });
+  try {
+    const result = await env.DB
+      .prepare("INSERT INTO test_people (name, occupation, note) VALUES (?, ?, ?)")
+      .bind(name.trim(), occupation ?? null, note ?? null).run();
+    const row = await env.DB
+      .prepare(`SELECT ${SELECT_COLUMNS} FROM test_people WHERE id = ?`)
+      .bind(result.meta.last_row_id).first();
+    return json({ created: true, item: row }, 201);
+  } catch { return err("internal_error", 500); }
+}
+
+async function updatePerson(request, env, id) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const { note } = parsed.value;
+  if (typeof note !== "string") return err("missing_field", 400, { field: "note" });
+  try {
+    const result = await env.DB
+      .prepare("UPDATE test_people SET note = ? WHERE id = ?").bind(note, id).run();
+    if (result.meta.changes === 0) return err("not_found", 404);
+    const row = await env.DB
+      .prepare(`SELECT ${SELECT_COLUMNS} FROM test_people WHERE id = ?`).bind(id).first();
+    return json({ updated: true, item: row });
+  } catch { return err("internal_error", 500); }
+}
+
+async function deletePerson(env, id) {
+  try {
+    const result = await env.DB
+      .prepare("DELETE FROM test_people WHERE id = ?").bind(id).run();
+    if (result.meta.changes === 0) return err("not_found", 404);
+    return json({ deleted: true, id });
+  } catch { return err("internal_error", 500); }
+}
+
+// ================================================================ Phase 2D D1
+
+async function listEvents(env) {
+  try {
+    const { results } = await env.DB
+      .prepare("SELECT id, event_name, event_type, created_at FROM test_events ORDER BY id ASC")
+      .all();
+    return json({ count: results.length, items: results });
+  } catch { return err("internal_error", 500); }
+}
+
+async function eventsBatch(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const items = parsed.value.items;
+  if (!Array.isArray(items) || items.length === 0) return err("missing_field", 400, { field: "items" });
+  if (items.length > 50) return err("too_many_items", 400);
+
+  const statements = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it || typeof it !== "object") return err("invalid_item", 400, { index: i });
+    if (!isNonEmptyString(it.event_name)) return err("missing_field", 400, { field: "event_name", index: i });
+    statements.push(
+      env.DB.prepare("INSERT INTO test_events (event_name, event_type) VALUES (?, ?)")
+        .bind(it.event_name.trim(), it.event_type ?? null)
+    );
+  }
+  try {
+    const results = await env.DB.batch(statements);
+    const ids = results.map((r) => r.meta && r.meta.last_row_id).filter((v) => v != null);
+    return json({ batched: true, requested: statements.length, inserted: results.length, ids }, 201);
+  } catch { return err("batch_failed", 500); }
+}
+
+async function eventsBatchFail(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const marker = parsed.value.marker;
+  if (!isNonEmptyString(marker)) return err("missing_field", 400, { field: "marker" });
+  if (marker.length > 60) return err("invalid_field", 400, { field: "marker" });
+
+  const statements = [
+    env.DB.prepare("INSERT INTO test_events (event_name, event_type) VALUES (?, ?)").bind(`${marker}-before`, "probe"),
+    env.DB.prepare("INSERT INTO test_events_table_that_does_not_exist (event_name) VALUES (?)").bind(marker),
+    env.DB.prepare("INSERT INTO test_events (event_name, event_type) VALUES (?, ?)").bind(`${marker}-after`, "probe")
+  ];
+  try {
+    await env.DB.batch(statements);
+    return json({ batch_committed: true, note: "unexpected_success" }, 200);
+  } catch {
+    return err("batch_failed", 500, { statements: 3 });
+  }
+}
+
+// ================================================================ Phase 2E 记录
+
+async function listRecords(env) {
+  try {
+    const rows = await d1ListRecords(env);
+    return json({ count: rows.length, items: rows.map((r) => normalizeRecord(r)) });
+  } catch { return err("internal_error", 500); }
+}
+
+async function readRecordRoute(env, id) {
+  try {
+    const res = await readRecordFromAll(env, id);
+    const any = res.present.d1 || res.present.kv || res.present.r2;
+    if (!any) return err("not_found", 404, { id });
+    return json(res);
+  } catch { return err("internal_error", 500); }
+}
+
+async function consistencyRoute(env, id) {
+  try {
+    const res = await readRecordFromAll(env, id);
+    const any = res.present.d1 || res.present.kv || res.present.r2;
+    if (!any) return err("not_found", 404, { id });
+    return json({
+      id,
+      present: res.present,
+      stores: res.stores,
+      r2_optional: res.r2_optional,
+      all_three_equal: res.comparison.all_three_equal,
+      all_active_equal: res.comparison.all_active_equal,
+      mismatched_fields: res.comparison.per_field.filter((f) => !f.equal).map((f) => f.field),
+      per_field: res.comparison.per_field
+    });
+  } catch { return err("internal_error", 500); }
+}
+
+async function createRecord(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const v = validateRecordInput(parsed.value, { requireId: true });
+  if (!v.ok) return err(v.code, 400, { field: v.field });
+
+  const rec = normalizeRecord(parsed.value);
+
+  const steps = [];
+  // D1 严格插入：并发同 id 只有一个成功，从根上消除交错写入
+  let won = false;
+  try {
+    won = await d1InsertRecord(env, rec);
+    steps.push({ store: "d1", ok: won });
+  } catch {
+    steps.push({ store: "d1", ok: false, error: "internal_error" });
+    return json({ created: false, steps, failed_at: "d1" }, 500);
+  }
+  if (!won) return err("already_exists", 409, { id: rec.id });
+
+  try {
+    await kvPutRecord(env, rec); steps.push({ store: "kv", ok: true });
+  } catch {
+    steps.push({ store: "kv", ok: false });
+    await safeDelete(env, rec.id, ["d1"]);
+    return json({ created: false, steps, failed_at: "kv", compensated: ["d1"] }, 500);
+  }
+
+  // R2 可选（Phase 3C）：
+  //   - 未绑定 → 跳过，记录 skipped，不影响创建结果
+  //   - 绑定了但写入失败 → 记录失败，**不回滚 D1**（D1 是权威存储，R2 只是可选副本）
+  const r2r = await r2PutRecordOptional(env, rec);
+  steps.push({ store: "r2", ok: r2r.ok, skipped: !!r2r.skipped, optional: true, reason: r2r.reason || null });
+
+  const repair = await repairProjections(env, rec.id);
+  const res = await readRecordFromAll(env, rec.id);
+  return json({
+    created: true, record: rec, steps, repair,
+    r2: r2r.skipped ? "optional_unavailable" : (r2r.ok ? "written" : "write_failed_d1_kept"),
+    comparison: res.comparison
+  }, 201);
+}
+
+async function updateRecordRoute(request, env, id) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const v = validateRecordInput({ ...parsed.value, id }, { requireId: true });
+  if (!v.ok) return err(v.code, 400, { field: v.field });
+
+  const existing = await d1GetRecord(env, id);
+  if (!existing) return err("not_found", 404, { id });
+
+  const base = normalizeRecord(existing);
+  const updated = normalizeRecord({
+    id,
+    name: parsed.value.name ?? base.name,
+    note: parsed.value.note ?? base.note,
+    created_at: base.created_at,
+    updated_at: nowIso()
+  });
+
+  const steps = [];
+  try { await d1PutRecord(env, updated); steps.push({ store: "d1", ok: true }); }
+  catch { steps.push({ store: "d1", ok: false }); return json({ updated: false, steps, failed_at: "d1" }, 500); }
+  try { await kvPutRecord(env, updated); steps.push({ store: "kv", ok: true }); }
+  catch { steps.push({ store: "kv", ok: false }); return json({ updated: false, steps, failed_at: "kv" }, 500); }
+
+  // R2 可选：缺失或失败都不影响 D1/KV 的更新结果
+  const r2r = await r2PutRecordOptional(env, updated);
+  steps.push({ store: "r2", ok: r2r.ok, skipped: !!r2r.skipped, optional: true, reason: r2r.reason || null });
+
+  const repair = await repairProjections(env, id);
+  const res = await readRecordFromAll(env, id);
+  return json({
+    updated: true, record: updated, steps, repair,
+    r2: r2r.skipped ? "optional_unavailable" : (r2r.ok ? "written" : "write_failed_d1_kept"),
+    comparison: res.comparison
+  });
+}
+
+async function deleteRecordRoute(env, id) {
+  // 注意：不能只以 D1 为准。补偿失败时可能出现"仅残留在 KV / R2"的记录，
+  // 这类记录必须仍能被删除，否则人工介入无从下手。
+  const st = await actualStoreState(env, id);
+  if (!st.d1 && !st.kv && !st.r2) return err("not_found", 404, { id });
+  const results = await safeDelete(env, id, ["d1", "kv", "r2"]);
+  const after = await actualStoreState(env, id);
+  return json({ deleted: true, id, presence_before: st, results, presence_after: after });
+}
+
+async function safeDelete(env, id, stores) {
+  const out = [];
+  for (const s of stores) {
+    // R2 可选：未启用时明确标记为 skipped，而不是伪装成"删除成功/失败"
+    if (s === "r2" && !r2Available(env)) {
+      out.push({ store: s, ok: false, skipped: true, reason: "r2_optional_unavailable" });
+      continue;
+    }
+    try {
+      if (s === "d1") {
+        await env.DB.prepare("DELETE FROM test_records WHERE id = ?").bind(id).run();
+      } else if (s === "kv") {
+        await env.KV.delete(kvKeyForRecord(id));
+      } else if (s === "r2") {
+        await env.BUCKET.delete(r2KeyForRecord(id));
+      }
+      out.push({ store: s, ok: true });
+    } catch {
+      out.push({ store: s, ok: false });
+    }
+  }
+  return out;
+}
+
+// ================================================================ Phase 2E 跨存储操作
+
+async function getOpRow(env, opId) {
+  return await env.DB
+    .prepare("SELECT operation_id, record_id, status, d1_state, kv_state, r2_state, detail, created_at, updated_at FROM test_operations WHERE operation_id = ?")
+    .bind(opId).first();
+}
+
+async function upsertOp(env, op) {
+  await env.DB
+    .prepare(
+      "INSERT INTO test_operations (operation_id, record_id, status, d1_state, kv_state, r2_state, detail, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(operation_id) DO UPDATE SET status=excluded.status, d1_state=excluded.d1_state, " +
+      "kv_state=excluded.kv_state, r2_state=excluded.r2_state, detail=excluded.detail, updated_at=excluded.updated_at"
+    )
+    .bind(op.operation_id, op.record_id, op.status, op.d1_state, op.kv_state, op.r2_state, op.detail || null, op.created_at, op.updated_at)
+    .run();
+}
+
+async function createOp(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const body = parsed.value;
+
+  const opId = typeof body.operation_id === "string" ? body.operation_id.trim() : "";
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(opId)) return err("invalid_field", 400, { field: "operation_id" });
+
+  const v = validateRecordInput(body.record, { requireId: true });
+  if (!v.ok) return err(v.code, 400, { field: v.field });
+
+  const inject = typeof body._inject === "string" ? body._inject : "";
+  if (inject) {
+    if (!injectionEnabled(env)) return err("fault_injection_disabled", 400);
+    if (!["kv_fail", "r2_fail", "compensate_fail"].includes(inject)) {
+      return err("invalid_field", 400, { field: "_inject" });
+    }
+  }
+
+  const rec = normalizeRecord(body.record);
+
+  // 幂等：同一 operation_id 只允许提交一次
+  const prior = await getOpRow(env, opId);
+  if (prior) {
+    if (prior.record_id !== rec.id) {
+      return err("operation_conflict", 409, { existing_record_id: prior.record_id });
+    }
+    if (prior.status === "committed") {
+      return json({
+        idempotent: true,
+        operation: prior,
+        note: "同一 operation_id 已提交成功，本次未产生任何写入"
+      }, 200);
+    }
+    return json({
+      idempotent: true,
+      operation: prior,
+      note: "同一 operation_id 已存在但未提交成功，需要人工介入或使用新的 operation_id"
+    }, 409);
+  }
+
+  const t0 = nowIso();
+  let op = {
+    operation_id: opId, record_id: rec.id, status: "pending",
+    d1_state: "none", kv_state: "none", r2_state: "none",
+    detail: null, created_at: t0, updated_at: t0
+  };
+  await upsertOp(env, op);
+
+  // 步骤 1：D1
+  try {
+    await d1PutRecord(env, rec);
+    op.d1_state = "ok"; op.status = "d1_ok"; op.updated_at = nowIso();
+    await upsertOp(env, op);
+  } catch {
+    op.d1_state = "failed"; op.status = "aborted"; op.detail = "d1_write_failed"; op.updated_at = nowIso();
+    await upsertOp(env, op);
+    return json({ committed: false, operation: op, failed_at: "d1", compensated: [] }, 500);
+  }
+
+  // 步骤 2：KV（可注入失败）
+  const failKv = inject === "kv_fail";
+  if (failKv) {
+    op.kv_state = "failed_injected"; op.status = "compensating"; op.detail = "injected_kv_failure"; op.updated_at = nowIso();
+    await upsertOp(env, op);
+  } else {
+    try {
+      await kvPutRecord(env, rec);
+      op.kv_state = "ok"; op.status = "d1kv_ok"; op.updated_at = nowIso();
+      await upsertOp(env, op);
+    } catch {
+      op.kv_state = "failed"; op.status = "compensating"; op.detail = "kv_write_failed"; op.updated_at = nowIso();
+      await upsertOp(env, op);
+    }
+  }
+
+  if (op.status === "compensating") {
+    const comp = await compensateOp(env, op, rec.id, inject);
+    op.status = comp.needsManual ? "needs_manual" : "compensated";
+    op.detail = (op.detail || "") + "|compensation:" + comp.summary;
+    op.updated_at = nowIso();
+    await upsertOp(env, op);
+    return json({
+      committed: false, operation: op, failed_at: "kv",
+      compensation: comp,
+      actual_state: await actualStoreState(env, rec.id)
+    }, 500);
+  }
+
+  // 步骤 3：R2（可注入失败；compensate_fail 表示"R2 失败 + 后续 KV 补偿也失败"）
+  // Phase 3C：R2 未绑定时跳过该步骤并直接 committed —— D1+KV 即核心事务。
+  if (!r2Available(env)) {
+    op.r2_state = "skipped_optional";
+    op.status = "committed";
+    op.detail = (op.detail || "") + "|r2_optional_unavailable";
+    op.updated_at = nowIso();
+    await upsertOp(env, op);
+  } else {
+    const failR2 = inject === "r2_fail" || inject === "compensate_fail";
+    if (failR2) {
+      op.r2_state = "failed_injected"; op.status = "compensating"; op.detail = "injected_r2_failure"; op.updated_at = nowIso();
+      await upsertOp(env, op);
+    } else {
+      try {
+        await r2PutRecord(env, rec);
+        op.r2_state = "ok"; op.status = "committed"; op.updated_at = nowIso();
+        await upsertOp(env, op);
+      } catch {
+        op.r2_state = "failed"; op.status = "compensating"; op.detail = "r2_write_failed"; op.updated_at = nowIso();
+        await upsertOp(env, op);
+      }
+    }
+  }
+
+  if (op.status === "compensating") {
+    const comp = await compensateOp(env, op, rec.id, inject);
+    op.status = comp.needsManual ? "needs_manual" : "compensated";
+    op.detail = (op.detail || "") + "|compensation:" + comp.summary;
+    op.updated_at = nowIso();
+    await upsertOp(env, op);
+    return json({
+      committed: false, operation: op, failed_at: "r2",
+      compensation: comp,
+      actual_state: await actualStoreState(env, rec.id)
+    }, 500);
+  }
+
+  const res = await readRecordFromAll(env, rec.id);
+  return json({
+    committed: true, operation: op, record: rec,
+    comparison: res.comparison,
+    actual_state: await actualStoreState(env, rec.id)
+  }, 201);
+}
+
+// 补偿：只清理本记录专属的三处数据
+async function compensateOp(env, op, recordId, inject) {
+  const steps = [];
+  let needsManual = false;
+
+  // D1 回滚
+  try {
+    await env.DB.prepare("DELETE FROM test_records WHERE id = ?").bind(recordId).run();
+    steps.push({ store: "d1", ok: true });
+    op.d1_state = "rolled_back";
+  } catch {
+    steps.push({ store: "d1", ok: false });
+    needsManual = true;
+  }
+
+  // KV 回滚（可注入"补偿再失败"）
+  if (inject === "compensate_fail") {
+    steps.push({ store: "kv", ok: false, injected: true });
+    needsManual = true;
+  } else {
+    try {
+      await env.KV.delete(kvKeyForRecord(recordId));
+      steps.push({ store: "kv", ok: true });
+      if (op.kv_state === "ok") op.kv_state = "rolled_back";
+    } catch {
+      steps.push({ store: "kv", ok: false });
+      needsManual = true;
+    }
+  }
+
+  // R2 回滚（若曾写入；未绑定时无对象可回滚）
+  if (op.r2_state === "ok" && r2Available(env)) {
+    try {
+      await env.BUCKET.delete(r2KeyForRecord(recordId));
+      steps.push({ store: "r2", ok: true });
+      op.r2_state = "rolled_back";
+    } catch {
+      steps.push({ store: "r2", ok: false });
+      needsManual = true;
+    }
+  }
+
+  const summary = steps.map((s) => `${s.store}:${s.ok ? "ok" : "fail"}`).join(",");
+  return { steps, needsManual, summary };
+}
+
+async function actualStoreState(env, recordId) {
+  const st = { d1: false, kv: false, r2: false };
+  const caps = storageCapabilities(env);
+  try { st.d1 = !!(await d1GetRecord(env, recordId)); } catch { st.d1 = null; }
+  try { st.kv = (await env.KV.get(kvKeyForRecord(recordId))) !== null; } catch { st.kv = null; }
+  if (caps.r2) {
+    try { st.r2 = !!(await env.BUCKET.head(r2KeyForRecord(recordId))); } catch { st.r2 = null; }
+  } else {
+    // null = 无法判定（未绑定），与 false（已绑定但对象不存在）严格区分
+    st.r2 = null;
+  }
+  st.r2_available = caps.r2;
+  st.r2_status = caps.r2 ? "available" : "unavailable_optional";
+  return st;
+}
+
+async function getOp(env, opId) {
+  const row = await getOpRow(env, opId);
+  if (!row) return err("not_found", 404, { operation_id: opId });
+  return json({ operation: row, actual_state: await actualStoreState(env, row.record_id) });
+}
+
+async function listOps(env) {
+  const { results } = await env.DB
+    .prepare("SELECT operation_id, record_id, status, d1_state, kv_state, r2_state, detail, created_at, updated_at FROM test_operations ORDER BY created_at DESC LIMIT 50")
+    .all();
+  return json({ count: results.length, items: results });
+}
+
+// ================================================================ Phase 2D 保留：旧联合接口
+
+async function integrationWrite(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const { id, name, note } = parsed.value;
+  if (!isNonEmptyString(id)) return err("missing_field", 400, { field: "id" });
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return err("invalid_field", 400, { field: "id" });
+  if (!isNonEmptyString(name)) return err("missing_field", 400, { field: "name" });
+
+  const kvKey = `${KV_KEY_PREFIX}integration:${id}`;
+  const r2Key = `${R2_KEY_PREFIX}integration/${id}.json`;
+  const steps = [];
+  let d1RowId = null;
+
+  try {
+    const r = await env.DB
+      .prepare("INSERT INTO test_events (event_name, event_type) VALUES (?, ?)")
+      .bind(`integration:${id}`, "integration").run();
+    d1RowId = r.meta.last_row_id;
+    steps.push({ step: 1, store: "d1", action: "insert", ok: true, row_id: d1RowId });
+  } catch {
+    steps.push({ step: 1, store: "d1", action: "insert", ok: false });
+    return json({ completed: false, steps, failed_at: "d1" }, 500);
+  }
+
+  try {
+    await env.KV.put(kvKey, JSON.stringify({ id, name, note: note ?? null, status: "written" }));
+    steps.push({ step: 2, store: "kv", action: "put", ok: true, key: kvKey });
+  } catch {
+    steps.push({ step: 2, store: "kv", action: "put", ok: false });
+    try { await env.DB.prepare("DELETE FROM test_events WHERE id = ?").bind(d1RowId).run(); } catch {}
+    return json({ completed: false, steps, failed_at: "kv", compensated: ["d1"] }, 500);
+  }
+
+  // 步骤 3：R2（可选）。Phase 3C 起 R2 缺失/失败都不再回滚 D1+KV。
+  let r2State = "skipped_optional";
+  if (r2Available(env)) {
+    try {
+      const payload = JSON.stringify({ id, name, note: note ?? null, phase: "phase2d", source: "integration" });
+      await env.BUCKET.put(r2Key, payload, {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+        customMetadata: { "test-phase": "phase2d" }
+      });
+      steps.push({ step: 3, store: "r2", action: "put", ok: true, key: r2Key, optional: true });
+      r2State = "written";
+    } catch {
+      steps.push({ step: 3, store: "r2", action: "put", ok: false, optional: true });
+      r2State = "write_failed_d1_kept";
+    }
+  } else {
+    steps.push({ step: 3, store: "r2", action: "put", ok: false, skipped: true, optional: true, reason: "r2_optional_unavailable" });
+  }
+
+  return json({
+    completed: true, atomic: false,
+    atomicity_note: "D1 / KV / R2 之间不存在跨服务事务，本接口只做了按序写入 + 失败补偿",
+    id, keys: { d1_row_id: d1RowId, kv: kvKey, r2: r2State === "written" ? r2Key : null }, steps,
+    r2: r2State
+  }, 201);
+}
+
+async function integrationRead(env, id) {
+  const kvKey = `${KV_KEY_PREFIX}integration:${id}`;
+  const r2Key = `${R2_KEY_PREFIX}integration/${id}.json`;
+
+  const d1 = { ok: false, found: false, row: null };
+  try {
+    const row = await env.DB
+      .prepare("SELECT id, event_name, event_type, created_at FROM test_events WHERE event_name = ? ORDER BY id DESC LIMIT 1")
+      .bind(`integration:${id}`).first();
+    d1.ok = true; d1.found = !!row; d1.row = row;
+  } catch { d1.error = "internal_error"; }
+
+  const kv = { ok: false, found: false, value: null };
+  try {
+    const v = await env.KV.get(kvKey);
+    kv.ok = true; kv.found = v !== null; kv.value = v;
+  } catch { kv.error = "internal_error"; }
+
+  const caps = storageCapabilities(env);
+  const r2 = { ok: false, found: false, body: null, optional: true };
+  if (caps.r2) {
+    try {
+      const obj = await env.BUCKET.get(r2Key);
+      r2.ok = true; r2.found = !!obj;
+      if (obj) r2.body = await obj.text();
+    } catch { r2.error = "internal_error"; }
+  } else {
+    r2.skipped = true; r2.reason = "r2_optional_unavailable";
+  }
+
+  let consistent = false;
+  if (d1.found && kv.found && r2.found) {
+    try {
+      const kvObj = JSON.parse(kv.value);
+      const r2Obj = JSON.parse(r2.body);
+      consistent = kvObj.id === id && r2Obj.id === id && kvObj.name === r2Obj.name;
+    } catch { consistent = false; }
+  }
+
+  return json({
+    id,
+    d1: { ok: d1.ok, found: d1.found, row: d1.row, error: d1.error },
+    kv: { ok: kv.ok, found: kv.found, value: kv.value, error: kv.error },
+    r2: { ok: r2.ok, found: r2.found, body: r2.body, error: r2.error, optional: true, skipped: !!r2.skipped, reason: r2.reason || null },
+    stores: caps,
+    all_present: d1.found && kv.found && r2.found,
+    // R2 可选：核心一致性只看 D1 与 KV
+    core_present: d1.found && kv.found,
+    consistent_across_stores: consistent
+  });
+}
+
+// ================================================================ R2
+
+async function r2Put(request, env, key) {
+  const contentType = request.headers.get("content-type") || "application/octet-stream";
+  let buf;
+  try { buf = await request.arrayBuffer(); } catch { return err("invalid_body", 400); }
+  if (buf.byteLength === 0) return err("empty_body", 400);
+  if (buf.byteLength > MAX_UPLOAD_BYTES) return err("payload_too_large", 413, { max_bytes: MAX_UPLOAD_BYTES });
+
+  try {
+    await env.BUCKET.put(key, buf, {
+      httpMetadata: { contentType },
+      customMetadata: { "test-phase": "phase2d" }
+    });
+    const head = await env.BUCKET.head(key);
+    return json({
+      written: true, key, size: head ? head.size : buf.byteLength,
+      contentType: head && head.httpMetadata ? head.httpMetadata.contentType : contentType,
+      customMetadata: head ? head.customMetadata : null
+    }, 201);
+  } catch { return err("internal_error", 500); }
+}
+
+async function r2Get(env, key) {
+  try {
+    const obj = await env.BUCKET.get(key);
+    if (!obj) return err("not_found", 404, { key });
+    const ct = obj.httpMetadata && obj.httpMetadata.contentType ? obj.httpMetadata.contentType : "application/octet-stream";
+    return new Response(obj.body, {
+      status: 200,
+      headers: {
+        "content-type": ct,
+        "content-length": String(obj.size),
+        "x-r2-key": key,
+        "x-r2-test-phase": (obj.customMetadata && obj.customMetadata["test-phase"]) || ""
+      }
+    });
+  } catch { return err("internal_error", 500); }
+}
+
+async function r2Head(env, key) {
+  try {
+    const obj = await env.BUCKET.head(key);
+    if (!obj) return err("not_found", 404, { key });
+    const h = new Headers();
+    h.set("x-r2-key", key);
+    h.set("x-r2-size", String(obj.size));
+    h.set("x-r2-etag", obj.etag ? String(obj.etag) : "");
+    h.set("x-r2-uploaded", isoOrEmpty(obj.uploaded));
+    h.set("x-r2-content-type", obj.httpMetadata && obj.httpMetadata.contentType ? obj.httpMetadata.contentType : "");
+    h.set("x-r2-test-phase", (obj.customMetadata && obj.customMetadata["test-phase"]) || "");
+    return new Response(null, { status: 200, headers: h });
+  } catch { return err("internal_error", 500); }
+}
+
+async function r2Meta(env, key) {
+  try {
+    const obj = await env.BUCKET.head(key);
+    if (!obj) return err("not_found", 404, { key });
+    return json({
+      key, size: obj.size,
+      etag: obj.etag ? String(obj.etag) : null,
+      uploaded: isoOrEmpty(obj.uploaded) || null,
+      contentType: obj.httpMetadata ? obj.httpMetadata.contentType : null,
+      customMetadata: obj.customMetadata || null
+    });
+  } catch { return err("internal_error", 500); }
+}
+
+async function r2Delete(env, key) {
+  try {
+    const existing = await env.BUCKET.head(key);
+    if (!existing) return err("not_found", 404, { key });
+    await env.BUCKET.delete(key);
+    const after = await env.BUCKET.head(key);
+    return json({ deleted: true, key, still_exists: after !== null });
+  } catch { return err("internal_error", 500); }
+}
+
+// ================================================================ KV
+
+async function kvPut(request, env, key) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const value = parsed.value.value;
+  if (typeof value !== "string") return err("missing_field", 400, { field: "value" });
+  if (value.length > 25 * 1024) return err("value_too_large", 413);
+  try {
+    await env.KV.put(key, value);
+    const readBack = await env.KV.get(key);
+    return json({ written: true, key, value: readBack });
+  } catch { return err("internal_error", 500); }
+}
+
+async function kvGet(env, key) {
+  try {
+    const value = await env.KV.get(key);
+    if (value === null) return err("not_found", 404, { key });
+    return json({ key, value });
+  } catch { return err("internal_error", 500); }
+}
+
+async function kvDelete(env, key) {
+  try {
+    const existing = await env.KV.get(key);
+    if (existing === null) return err("not_found", 404, { key });
+    await env.KV.delete(key);
+    const after = await env.KV.get(key);
+    return json({ deleted: true, key, still_exists: after !== null });
+  } catch { return err("internal_error", 500); }
+}
+
+async function kvBatchWrite(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const items = parsed.value.items;
+  if (!Array.isArray(items) || items.length === 0) return err("missing_field", 400, { field: "items" });
+  if (items.length > 25) return err("too_many_items", 400);
+
+  const written = [], failed = [];
+  for (const it of items) {
+    if (!it || typeof it !== "object" || !isNonEmptyString(it.key)) { failed.push({ key: it && it.key, error: "invalid_item" }); continue; }
+    if (!it.key.startsWith(KV_KEY_PREFIX)) { failed.push({ key: it.key, error: "key_out_of_scope" }); continue; }
+    if (typeof it.value !== "string") { failed.push({ key: it.key, error: "invalid_value" }); continue; }
+    try { await env.KV.put(it.key, it.value); written.push(it.key); }
+    catch { failed.push({ key: it.key, error: "internal_error" }); }
+  }
+  return json({
+    batch: true, atomic: false,
+    atomicity_note: "KV 无事务保证：逐条 put，部分成功是可能的",
+    written_count: written.length, failed_count: failed.length, written, failed
+  });
+}
+
+async function kvBatchRead(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const keys = parsed.value.keys;
+  if (!Array.isArray(keys) || keys.length === 0) return err("missing_field", 400, { field: "keys" });
+  if (keys.length > 25) return err("too_many_items", 400);
+
+  const items = [];
+  for (const k of keys) {
+    if (typeof k !== "string" || !k.startsWith(KV_KEY_PREFIX)) { items.push({ key: k, found: false, error: "key_out_of_scope" }); continue; }
+    try {
+      const v = await env.KV.get(k);
+      items.push({ key: k, found: v !== null, value: v });
+    } catch { items.push({ key: k, found: false, error: "internal_error" }); }
+  }
+  return json({ batch: true, atomic: false, count: items.length, items });
+}
+
+// ================================================================ MCP（模块 G）
+
+// 支持的协议版本：legacy 握手模型（initialize）与 modern（server/discover）
+const MCP_LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
+const MCP_MODERN_VERSIONS = ["2026-07-28"];
+const MCP_DEFAULT_VERSION = "2025-11-25";
+
+function rpcResult(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+
+function rpcError(id, code, message, data) {
+  const e = { code, message };
+  if (data !== undefined) e.data = data;
+  return { jsonrpc: "2.0", id: id === undefined ? null : id, error: e };
+}
+
+const MCP_TOOLS = [
+  {
+    name: "lifeos_health",
+    description: "检查 LifeOS Cloud 服务与存储状态（只读）。返回 D1/KV/R2 的真实绑定情况，R2 为可选组件。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    permission: "read"
+  },
+  {
+    name: "lifeos_search_test",
+    description: "在虚构测试记录中按关键字搜索 name / note（只读）。",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", description: "关键字，可为空字符串表示全部" } },
+      required: ["query"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_get_test_record",
+    description: "按 id 读取一条虚构测试记录，并返回 D1/KV（以及可选的 R2）逐字段一致性（只读）。",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "记录 id" } },
+      required: ["id"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_create_test_record",
+    description: "创建一条虚构测试记录：写入 D1（权威）与 KV（缓存）；R2 若已启用则同步副本（需要 write 权限）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "记录 id（字母数字下划线短横线，1-64）" },
+        name: { type: "string", description: "名称" },
+        note: { type: "string", description: "备注，可为空" }
+      },
+      required: ["id", "name"],
+      additionalProperties: false
+    },
+    permission: "write"
+  },
+  // ===== Phase 5：真实档案查询工具（只读，全部走 D1）=====
+  {
+    name: "lifeos_archive_stats",
+    description: "查询云端档案覆盖率：每类实体 V4 总数 / 已同步 / 待审 / 排除 / 覆盖率。任何查询前应先看这个，避免把不完整的云端档案当成全集。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    permission: "read"
+  },
+  {
+    name: "lifeos_search",
+    description: "全库关键字搜索（人物 / 事件 / 文档标题与正文），返回命中条目及其 V4 来源路径。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "关键字" },
+        limit: { type: "integer", description: "每类最多返回条数，默认 10，最大 50" }
+      },
+      required: ["query"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_get_person",
+    description: "按 PER id 或姓名读取人物档案（含关系、来源、相关事件与地点）。",
+    inputSchema: {
+      type: "object",
+      properties: { id_or_name: { type: "string", description: "PER-NNNN 或姓名" } },
+      required: ["id_or_name"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_query_events",
+    description: "按年份/类别/人物/地点/关键字查询事件，返回事件及其冲突状态（open_conflicts>0 表示多版本未裁决）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        year: { type: "string", description: "四位年份，如 2008" },
+        category: { type: "string", description: "类别，如 教育 / 健康 / 人生转折" },
+        per_id: { type: "string", description: "人物 ID，如 PER-0003" },
+        plc_id: { type: "string", description: "地点 ID，如 PLC-0004" },
+        keyword: { type: "string", description: "标题关键字" },
+        limit: { type: "integer", description: "默认 30，最大 200" }
+      },
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_get_document",
+    description: "按路径或 DOC id 读取文档，可返回正文（默认截断 4000 字，最大 20000）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path_or_id: { type: "string", description: "V4 相对路径或 DOC-xxxxxxxxxxxx" },
+        max_chars: { type: "integer", description: "正文最多返回多少字，默认 4000" }
+      },
+      required: ["path_or_id"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_get_conflicts",
+    description: "列出未解决的事实冲突（两版并存，不得自行裁定）。可按实体 ID 过滤。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string", description: "可选，如 EVT-2008-0001" },
+        limit: { type: "integer", description: "默认 50" }
+      },
+      additionalProperties: false
+    },
+  },
+  // ===== Phase 8：系统档案 / 版本 / 任务 =====
+  {
+    name: "lifeos_system_docs",
+    description: "检索 LifeOS 自身的系统档案（架构、规范、迁移报告、验收报告、变更记录等）。可按关键词或路径前缀过滤。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "关键词，可空表示全部" },
+        path_prefix: { type: "string", description: "路径前缀，如 99_系统与AI/迁移记录" },
+        limit: { type: "integer", description: "默认 20，最大 100" }
+      },
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_document_versions",
+    description: "查询文档的版本历史；给 version 参数可读取某一历史版本的正文。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path_or_id: { type: "string", description: "V4 相对路径或 DOC id" },
+        version: { type: "integer", description: "可选，指定版本号" },
+        max_chars: { type: "integer", description: "指定版本时正文最多返回多少字，默认 3000" }
+      },
+      required: ["path_or_id"],
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_tasks",
+    description: "查询 Agent / 人工任务的执行历史；可按 task_id、状态或关键词过滤，并可查该任务改了哪些档案。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "可选，指定任务" },
+        status: { type: "string", description: "可选，running/completed/failed/partial/needs_review" },
+        query: { type: "string", description: "可选，任务名关键词" },
+        limit: { type: "integer", description: "默认 20" }
+      },
+      additionalProperties: false
+    },
+    permission: "read"
+  },
+  {
+    name: "lifeos_archive_health",
+    description: "云端档案完整性总览：人生档案/系统档案/文档正文/版本/外部文件/待同步，以及覆盖率。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    permission: "read"
+  }
+];
+
+
+
+async function handleMcp(request, env, preAuth) {
+  // MCP 端点同样要求认证（复用 handleRequest 已算好的 auth，避免重复 D1 读）
+  const auth = preAuth || await authenticate(env, request);
+  if (!auth.ok) {
+    await audit(env, {
+      mask: auth.mask, role: auth.role, action: "read", path: "/mcp", method: "POST",
+      result: auth.code, clientId: auth.clientId, credentialId: auth.credentialId
+    });
+    return json(rpcError(null, -32001, "Unauthorized", { reason: auth.code }), 401);
+  }
+
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return json(rpcError(null, -32700, "Parse error"), 400);
+  }
+
+  if (Array.isArray(payload)) {
+    return json(rpcError(null, -32600, "Batch requests are not supported"), 400);
+  }
+  if (!payload || typeof payload !== "object" || payload.jsonrpc !== "2.0" || typeof payload.method !== "string") {
+    return json(rpcError(payload && payload.id, -32600, "Invalid Request"), 400);
+  }
+
+  const { id, method, params } = payload;
+
+  // 通知（无 id）不需要响应体
+  if (id === undefined || id === null) {
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    return new Response(null, { status: 202 });
+  }
+
+  // ---- server/discover（modern 时代） ----
+  if (method === "server/discover") {
+    return json(rpcResult(id, {
+      protocolVersions: [...MCP_MODERN_VERSIONS, ...MCP_LEGACY_VERSIONS],
+      serverInfo: { name: "lifeos-cloud-test", version: "0.5.0-cloud-mvp" },
+      capabilities: { tools: {} }
+    }));
+  }
+
+  // ---- initialize（legacy 时代握手） ----
+  if (method === "initialize") {
+    const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+    const all = [...MCP_LEGACY_VERSIONS, ...MCP_MODERN_VERSIONS];
+    if (requested && !all.includes(requested)) {
+      return json(rpcError(id, -32022, "Unsupported protocol version", {
+        supported: all, requested
+      }), 400);
+    }
+    return json(rpcResult(id, {
+      protocolVersion: requested || MCP_DEFAULT_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "lifeos-cloud-test", version: "0.5.0-cloud-mvp" },
+      instructions: "LifeOS Cloud 服务器。D1 为权威档案存储，KV 为高频缓存；R2 为可选对象存储。当前数据均为虚构测试数据。"
+    }));
+  }
+
+  // ---- ping ----
+  if (method === "ping") {
+    return json(rpcResult(id, {}));
+  }
+
+  // ---- tools/list ----
+  if (method === "tools/list") {
+    return json(rpcResult(id, {
+      tools: MCP_TOOLS.map((t) => ({
+        name: t.name, description: t.description, inputSchema: t.inputSchema
+      }))
+    }));
+  }
+
+  // ---- tools/call ----
+  if (method === "tools/call") {
+    const name = params && params.name;
+    const args = (params && params.arguments) || {};
+    const tool = MCP_TOOLS.find((t) => t.name === name);
+    if (!tool) return json(rpcError(id, -32602, "Unknown tool", { name: name || null }), 200);
+
+    if (!hasPermission(auth.role, tool.permission)) {
+      await audit(env, { mask: auth.mask, role: auth.role, action: tool.permission, path: "/mcp", method: "tools/call", result: "forbidden" });
+      return json(rpcResult(id, {
+        content: [{ type: "text", text: `权限不足：工具 ${tool.name} 需要 ${tool.permission} 权限，当前角色 ${auth.role}` }],
+        isError: true
+      }));
+    }
+
+    try {
+      const out = await callTool(env, tool.name, args);
+      if (!out.ok) {
+        return json(rpcResult(id, {
+          content: [{ type: "text", text: JSON.stringify({ error: out.code, detail: out.detail || null }) }],
+          isError: true
+        }));
+      }
+      return json(rpcResult(id, {
+        content: [{ type: "text", text: JSON.stringify(out.data, null, 2) }],
+        isError: false
+      }));
+    } catch {
+      return json(rpcResult(id, {
+        content: [{ type: "text", text: JSON.stringify({ error: "internal_error" }) }],
+        isError: true
+      }));
+    }
+  }
+
+  return json(rpcError(id, -32601, "Method not found", { method }), 200);
+}
+
+async function callTool(env, name, args) {
+  if (name === "lifeos_health") {
+    const caps = storageCapabilities(env);
+    return {
+      ok: true,
+      data: {
+        status: "ok",
+        service: "lifeos-cloud-test",
+        version: "0.5.0-cloud-mvp",
+        // 读取真实运行环境与绑定，避免在云端误报 "local"
+        environment: env.ENVIRONMENT || "unknown",
+        auth_mode: authBackend(env),
+        stores: caps,
+        r2_optional: true,
+        r2_status: caps.r2 ? "available" : "unavailable_optional",
+        storage_roles: { d1: "authoritative", kv: "cache_and_ai_context", r2: "optional_objects" }
+      }
+    };
+  }
+
+  if (name === "lifeos_search_test") {
+    if (typeof args.query !== "string") return { ok: false, code: "invalid_params", detail: "query must be a string" };
+    const q = args.query.trim().toLowerCase();
+    const rows = await d1ListRecords(env);
+    const items = rows
+      .map((r) => normalizeRecord(r))
+      .filter((r) => q === "" || r.name.toLowerCase().includes(q) || r.note.toLowerCase().includes(q));
+    return { ok: true, data: { query: args.query, count: items.length, items } };
+  }
+
+  if (name === "lifeos_get_test_record") {
+    if (typeof args.id !== "string" || args.id.length === 0) return { ok: false, code: "invalid_params", detail: "id required" };
+    const res = await readRecordFromAll(env, args.id);
+    if (!res.present.d1 && !res.present.kv && !res.present.r2) return { ok: false, code: "not_found", detail: args.id };
+    return {
+      ok: true,
+      data: {
+        id: args.id,
+        present: res.present,
+        stores: res.stores,
+        r2_optional: res.r2_optional,
+        record_d1: res.records.d1,
+        all_three_equal: res.comparison.all_three_equal,
+        all_active_equal: res.comparison.all_active_equal,
+        per_field: res.comparison.per_field
+      }
+    };
+  }
+
+  if (name === "lifeos_create_test_record") {
+    if (typeof args.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(args.id)) {
+      return { ok: false, code: "invalid_params", detail: "invalid id" };
+    }
+    if (typeof args.name !== "string" || args.name.trim() === "") {
+      return { ok: false, code: "invalid_params", detail: "name required" };
+    }
+    const existing = await d1GetRecord(env, args.id);
+    if (existing) return { ok: false, code: "already_exists", detail: args.id };
+
+    const rec = normalizeRecord({ id: args.id, name: args.name, note: typeof args.note === "string" ? args.note : "" });
+    await d1PutRecord(env, rec);
+    await kvPutRecord(env, rec);
+    // R2 可选：缺失或失败都不影响 D1（权威存储）的写入结果
+    const r2r = await r2PutRecordOptional(env, rec);
+    const res = await readRecordFromAll(env, rec.id);
+    return {
+      ok: true,
+      data: {
+        created: true,
+        record: rec,
+        stores: storageCapabilities(env),
+        r2: r2r.skipped ? "optional_unavailable" : (r2r.ok ? "written" : "write_failed_d1_kept"),
+        all_three_equal: res.comparison.all_three_equal,
+        all_active_equal: res.comparison.all_active_equal
+      }
+    };
+  }
+
+
+  // ===== Phase 5：真实档案查询 =====
+  if (name === "lifeos_archive_stats") {
+    const rows = await env.DB.prepare(
+      "SELECT * FROM lifeos_coverage ORDER BY entity_type").all();
+    const all = await env.DB.prepare("SELECT * FROM lifeos_coverage_all").all();
+    return { ok: true, data: { per_type: rows.results || [], total: (all.results || [])[0] || null } };
+  }
+
+  if (name === "lifeos_search") {
+    const q = typeof args.query === "string" ? args.query.trim() : "";
+    if (!q) return { ok: false, code: "invalid_params", detail: "query required" };
+    const lim = Math.min(Math.max(Number(args.limit) || 10, 1), 50);
+    const like = "%" + q + "%";
+    const persons = await env.DB.prepare(
+      "SELECT per_id, canonical_name, relation, v4_path FROM lifeos_person " +
+      "WHERE canonical_name LIKE ?1 OR relation LIKE ?1 OR aliases_json LIKE ?1 LIMIT ?2"
+    ).bind(like, lim).all();
+    const events = await env.DB.prepare(
+      "SELECT event_id, title, date, date_precision, status, v4_path FROM lifeos_event " +
+      "WHERE title LIKE ?1 OR notes LIKE ?1 LIMIT ?2"
+    ).bind(like, lim).all();
+    const docs = await env.DB.prepare(
+      "SELECT doc_id, path, title, category, body_included FROM lifeos_document " +
+      "WHERE (title LIKE ?1 OR path LIKE ?1 OR body_md LIKE ?1) LIMIT ?2"
+    ).bind(like, lim).all();
+    return { ok: true, data: {
+      query: q,
+      persons: persons.results || [],
+      events: events.results || [],
+      documents: docs.results || []
+    } };
+  }
+
+  if (name === "lifeos_get_person") {
+    const key = typeof args.id_or_name === "string" ? args.id_or_name.trim() : "";
+    if (!key) return { ok: false, code: "invalid_params", detail: "id_or_name required" };
+    const p = await env.DB.prepare(
+      "SELECT * FROM lifeos_person WHERE per_id = ?1 OR canonical_name = ?1 LIMIT 1"
+    ).bind(key).first();
+    if (!p) return { ok: false, code: "not_found", detail: key };
+    const ev = await env.DB.prepare(
+      "SELECT e.event_id, e.title, e.date, e.date_precision, e.status, e.category " +
+      "FROM lifeos_event_person ep JOIN lifeos_event e ON e.event_id = ep.event_id " +
+      "WHERE ep.per_id = ?1 ORDER BY e.date DESC LIMIT 50").bind(p.per_id).all();
+    const pl = await env.DB.prepare(
+      "SELECT pl.plc_id, pl.name, pl.place_type, pl.period FROM lifeos_place_person pp " +
+      "JOIN lifeos_place pl ON pl.plc_id = pp.plc_id WHERE pp.per_id = ?1 LIMIT 30"
+    ).bind(p.per_id).all();
+    return { ok: true, data: { person: p, events: ev.results || [], places: pl.results || [] } };
+  }
+
+  if (name === "lifeos_query_events") {
+    const lim = Math.min(Math.max(Number(args.limit) || 30, 1), 200);
+    const where = [];
+    const binds = [];
+    if (args.year) { where.push("e.date LIKE ?" + (binds.length + 1)); binds.push(String(args.year) + "%"); }
+    if (args.category) { where.push("e.category = ?" + (binds.length + 1)); binds.push(String(args.category)); }
+    if (args.keyword) { where.push("e.title LIKE ?" + (binds.length + 1)); binds.push("%" + String(args.keyword) + "%"); }
+    if (args.per_id) { where.push("EXISTS (SELECT 1 FROM lifeos_event_person ep WHERE ep.event_id = e.event_id AND ep.per_id = ?" + (binds.length + 1) + ")"); binds.push(String(args.per_id)); }
+    if (args.plc_id) { where.push("EXISTS (SELECT 1 FROM lifeos_event_place el WHERE el.event_id = e.event_id AND el.plc_id = ?" + (binds.length + 1) + ")"); binds.push(String(args.plc_id)); }
+    const sql = "SELECT e.event_id, e.title, e.date, e.date_precision, e.life_stage, e.category, " +
+      "e.status, e.source_ref, e.v4_path, " +
+      "(SELECT COUNT(*) FROM lifeos_conflict c WHERE c.entity_type='event' AND c.entity_id=e.event_id " +
+      " AND c.resolution_status='open') AS open_conflicts " +
+      "FROM lifeos_event e " + (where.length ? "WHERE " + where.join(" AND ") : "") +
+      " ORDER BY e.date DESC LIMIT " + lim;
+    const st = binds.length ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
+    const r = await st.all();
+    return { ok: true, data: { count: (r.results || []).length, events: r.results || [] } };
+  }
+
+  if (name === "lifeos_get_document") {
+    const key = typeof args.path_or_id === "string" ? args.path_or_id.trim() : "";
+    if (!key) return { ok: false, code: "invalid_params", detail: "path_or_id required" };
+    const maxChars = Math.min(Math.max(Number(args.max_chars) || 4000, 200), 20000);
+    const d = await env.DB.prepare(
+      "SELECT doc_id, path, category, title, adoption_status, bytes, sha256, " +
+      "body_included, review_status, entity_type, v4_updated, current_version, doc_kind " +
+      "FROM lifeos_document WHERE path = ?1 OR doc_id = ?1 LIMIT 1").bind(key).first();
+    if (!d) return { ok: false, code: "not_found", detail: key };
+    let body = null, truncated = false, total = 0;
+    if (d.body_included) {
+      const b = await env.DB.prepare(
+        "SELECT body_md FROM lifeos_document WHERE doc_id = ?1").bind(d.doc_id).first();
+      const full = (b && b.body_md) || "";
+      total = full.length;
+      body = full.slice(0, maxChars);
+      truncated = total > maxChars;
+    }
+    return { ok: true, data: { document: d, body, body_chars_total: total, truncated } };
+  }
+
+  if (name === "lifeos_get_conflicts") {
+    const lim = Math.min(Math.max(Number(args.limit) || 50, 1), 200);
+    const eid = typeof args.entity_id === "string" ? args.entity_id.trim() : "";
+    const sql = "SELECT conflict_key, entity_type, entity_id, seq, previous_claim, current_claim, " +
+      "correction_source, resolution_status, note, v4_path FROM lifeos_conflict " +
+      (eid ? "WHERE entity_id = ?1 " : "") +
+      "ORDER BY entity_id, seq LIMIT " + lim;
+    const st = eid ? env.DB.prepare(sql).bind(eid) : env.DB.prepare(sql);
+    const r = await st.all();
+    return { ok: true, data: {
+      count: (r.results || []).length,
+      note: "两版并存、resolution_status='open'，不得自行裁定哪个是最终事实。",
+      conflicts: r.results || []
+    } };
+  }
+
+
+  // ===== Phase 8：系统档案 / 版本 / 任务 =====
+  if (name === "lifeos_system_docs") {
+    const lim = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
+    const where = ["doc_kind = 'system'"];
+    const binds = [];
+    if (typeof args.path_prefix === "string" && args.path_prefix.trim()) {
+      where.push("path LIKE ?" + (binds.length + 1));
+      binds.push(args.path_prefix.trim() + "%");
+    }
+    if (typeof args.query === "string" && args.query.trim()) {
+      const q1 = "%" + args.query.trim() + "%";
+      const base = binds.length;
+      where.push("(title LIKE ?" + (base + 1) + " OR path LIKE ?" + (base + 1) +
+                 " OR body_md LIKE ?" + (base + 1) + ")");
+      binds.push(q1);
+    }
+    const sql = "SELECT doc_id, path, title, category, bytes, body_included, current_version " +
+      "FROM lifeos_document WHERE " + where.join(" AND ") + " ORDER BY path LIMIT " + lim;
+    const st = binds.length ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
+    const r = await st.all();
+    return { ok: true, data: { count: (r.results || []).length, documents: r.results || [] } };
+  }
+
+  if (name === "lifeos_document_versions") {
+    const key = typeof args.path_or_id === "string" ? args.path_or_id.trim() : "";
+    if (!key) return { ok: false, code: "invalid_params", detail: "path_or_id required" };
+    const d = await env.DB.prepare(
+      "SELECT doc_id, path, title, current_version, bytes, body_included FROM lifeos_document " +
+      "WHERE path = ?1 OR doc_id = ?1 LIMIT 1").bind(key).first();
+    if (!d) return { ok: false, code: "not_found", detail: key };
+    const list = await env.DB.prepare(
+      "SELECT version, sha256, bytes, change_type, change_reason, changed_by, task_id, created_at " +
+      "FROM lifeos_document_version WHERE doc_id = ?1 ORDER BY version DESC").bind(d.doc_id).all();
+    let body = null, truncated = false, total = 0;
+    if (Number(args.version) > 0) {
+      const v = await env.DB.prepare(
+        "SELECT body_md FROM lifeos_document_version WHERE doc_id = ?1 AND version = ?2")
+        .bind(d.doc_id, Number(args.version)).first();
+      if (!v) return { ok: false, code: "version_not_found", detail: String(args.version) };
+      const maxChars = Math.min(Math.max(Number(args.max_chars) || 3000, 200), 20000);
+      const full = v.body_md || "";
+      total = full.length;
+      body = full.slice(0, maxChars);
+      truncated = total > maxChars;
+    }
+    return { ok: true, data: {
+      document: d, versions: list.results || [],
+      requested_version: Number(args.version) || null,
+      body, body_chars_total: total, truncated
+    } };
+  }
+
+  if (name === "lifeos_tasks") {
+    const lim = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
+    const tid = typeof args.task_id === "string" ? args.task_id.trim() : "";
+    if (tid) {
+      const t = await env.DB.prepare("SELECT * FROM lifeos_task WHERE task_id = ?1").bind(tid).first();
+      if (!t) return { ok: false, code: "not_found", detail: tid };
+      const ch = await env.DB.prepare(
+        "SELECT entity_type, entity_id, action, before_version, after_version, detail, " +
+        "change_summary, created_at FROM lifeos_task_change WHERE task_id = ?1 " +
+        "ORDER BY created_at LIMIT 200").bind(tid).all();
+      return { ok: true, data: { task: t, changes: ch.results || [] } };
+    }
+    const where = [];
+    const binds = [];
+    if (typeof args.status === "string" && args.status.trim()) {
+      where.push("status = ?" + (binds.length + 1)); binds.push(args.status.trim());
+    }
+    if (typeof args.query === "string" && args.query.trim()) {
+      where.push("(name LIKE ?" + (binds.length + 1) + " OR goal LIKE ?" + (binds.length + 1) + ")");
+      binds.push("%" + args.query.trim() + "%");
+    }
+    // 反向追溯：某条 Inbox / 某个实体被哪些任务处理过
+    if (typeof args.source_inbox_id === "string" && args.source_inbox_id.trim()) {
+      where.push("source_inbox_id = ?" + (binds.length + 1)); binds.push(args.source_inbox_id.trim());
+    }
+    if (typeof args.entity_id === "string" && args.entity_id.trim()) {
+      where.push("task_id IN (SELECT task_id FROM lifeos_task_change WHERE entity_id = ?" +
+                 (binds.length + 1) + ")");
+      binds.push(args.entity_id.trim());
+    }
+    const sql = "SELECT task_id, name, status, agent, model, client, started_at, finished_at, " +
+      "needs_review, result, task_type, source_inbox_id, input_reference, output_reference, " +
+      "result_summary FROM lifeos_task " +
+      (where.length ? "WHERE " + where.join(" AND ") + " " : "") +
+      "ORDER BY started_at DESC LIMIT " + lim;
+    const st = binds.length ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
+    const r = await st.all();
+    return { ok: true, data: { count: (r.results || []).length, tasks: r.results || [] } };
+  }
+
+  if (name === "lifeos_archive_health") {
+    const one = async (sql) => { try { return await env.DB.prepare(sql).first(); } catch { return null; } };
+    const human = await one("SELECT COUNT(*) AS n, SUM(CASE WHEN body_included=1 THEN 1 ELSE 0 END) AS b " +
+      "FROM lifeos_document WHERE doc_kind='human'");
+    const sys = await one("SELECT COUNT(*) AS n, SUM(CASE WHEN body_included=1 THEN 1 ELSE 0 END) AS b " +
+      "FROM lifeos_document WHERE doc_kind='system'");
+    const ext = await one("SELECT COUNT(*) AS n FROM lifeos_document WHERE storage_location='local_only'");
+    const ver = await one("SELECT COUNT(*) AS n FROM lifeos_document_version");
+    const tsk = await one("SELECT COUNT(*) AS n FROM lifeos_task");
+    const inb = await one("SELECT COUNT(*) AS n FROM lifeos_inbox WHERE status='pending'");
+    const cov = await one("SELECT * FROM lifeos_coverage_all");
+    return { ok: true, data: {
+      human_docs: human, system_docs: sys, external_files: ext,
+      document_versions: ver, tasks: tsk, inbox_pending: inb,
+      entity_coverage: cov,
+      note: "external_files 只存索引，正文在本地；未同步内容不得视为已归档。"
+    } };
+  }
+
+  return { ok: false, code: "unknown_tool", detail: name };
+}

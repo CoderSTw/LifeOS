@@ -1,0 +1,61 @@
+{
+    "rotated_at":  "2026-10-31T12:30:52.195Z",
+    "selftest":  false,
+    "credentials":  [
+                        {
+                            "client_id":  "inbox-writer",
+                            "role":  "write",
+                            "credential_id":  "cred_33a1648a13b04685",
+                            "generation":  2,
+                            "key_prefix":  "lc_qSK6qxw9u",
+                            "expires_at":  "2027-10-31T12:30:52.204Z"
+                        },
+                        {
+                            "client_id":  "ai-readonly",
+                            "role":  "read",
+                            "credential_id":  "cred_f608e9e6fe734be0",
+                            "generation":  4,
+                            "key_prefix":  "lc_xVdIWgXY9",
+                            "expires_at":  "2027-10-31T12:30:52.204Z"
+                        }
+                    ],
+    "checks":  [
+                   {
+                       "item":  "写入令牌可提交 Inbox",
+                       "pass":  true,
+                       "detail":  "HTTP 201"
+                   },
+                   {
+                       "item":  "写入令牌不能访问管理接口",
+                       "pass":  true,
+                       "detail":  "HTTP 403"
+                   },
+                   {
+                       "item":  "写入令牌不能删除记录",
+                       "pass":  true,
+                       "detail":  "HTTP 403"
+                   },
+                   {
+                       "item":  "只读令牌可读取",
+                       "pass":  true,
+                       "detail":  "HTTP 200"
+                   },
+                   {
+                       "item":  "只读令牌写入被拒",
+                       "pass":  true,
+                       "detail":  "HTTP 403"
+                   },
+                   {
+                       "item":  "只读令牌可查询档案",
+                       "pass":  true,
+                       "detail":  "HTTP 200"
+                   },
+                   {
+                       "item":  "MCP 仍可用",
+                       "pass":  true,
+                       "detail":  "HTTP 200 tools=10"
+                   }
+               ],
+    "passed":  7,
+    "failed":  0
+}

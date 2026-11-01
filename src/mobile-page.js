@@ -85,8 +85,18 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
 .chat .msg.assistant{align-self:flex-start;border:1px solid var(--line);background:var(--card)}
 .chat .msg .meta{font-size:12px;color:var(--muted);margin-top:6px;white-space:pre-wrap}
 .chat .msg.user .meta{color:#dbeafe}
+/* 正式答案：醒目、加粗、大于依据文字 */
+.chat .msg .lead{font-size:17px;font-weight:650;line-height:1.65;letter-spacing:.1px}
+.chat .msg.user .lead{font-weight:500}
+/* 详细依据/不确定/建议/来源：默认折叠 */
+.chat details.sec{border-top:1px solid var(--line);padding-top:2px;margin-top:8px}
+.chat details.sec:first-of-type{margin-top:10px}
+.chat details.sec summary{font-size:14px;color:var(--muted);padding:6px 0;-webkit-tap-highlight-color:transparent}
+.chat .sec-body{white-space:pre-wrap;font-size:14px;line-height:1.6;color:var(--muted);margin:2px 0 6px;word-break:break-word}
 .chat details{border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
 .chat .source{font-size:12px;margin:4px 0}
+.chat .src-name{font-size:14px;color:var(--text);word-break:break-word}
+.chat .src-meta{font-size:12px;color:var(--muted);margin-top:2px;word-break:break-word}
 .plan{white-space:pre-wrap;font-size:14px;line-height:1.55;color:var(--text)}
 /* 计划卡正文自身滚动：否则 390px 视口下"确认执行/取消"会被推到视口外，无法确认。 */
 #assistantPlanText{max-height:32vh;overflow:auto;-webkit-overflow-scrolling:touch}
@@ -403,40 +413,99 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 
   var assistantHistory = [];
   var currentPlan = null;
+  var LAYER_CN = { event: '事件', document: '文档', person: '人物', evidence: '证据', stat: '云端统计', place: '地点' };
 
   function fmtMoney(n) {
     var x = Number(n || 0);
     return (Math.round(x * 10000) / 10000).toFixed(4);
   }
-  function assistantAppend(role, text, sources, meta) {
+  var lastAutoTop = -1;
+  var userScrolled = false;
+  var lastUserEl = null;
+
+  // 有限定位：只在"本轮问题"或"答案开头"需要进入视野时移动聊天区，
+  // 绝不无条件滚到底；用户自己滚动后不再被拉回。
+  function chatAnchor(el) {
+    var chat = $('assistantChat');
+    if (!el || !chat) return;
+    var cr = chat.getBoundingClientRect();
+    var er = el.getBoundingClientRect();
+    chat.scrollTop += (er.top - cr.top) - 6;
+    lastAutoTop = chat.scrollTop;
+  }
+  function sourceLineNode(s, readMap, unreadMap) {
+    var wrap = document.createElement('div');
+    wrap.className = 'source';
+    var name = document.createElement('div');
+    name.className = 'src-name';
+    name.textContent = (LAYER_CN[s.type] || s.type || '资料') + '｜' + (s.title || s.id || '未命名');
+    wrap.appendChild(name);
+    var bits = [];
+    if (s.id) bits.push(s.id);
+    if (s.source_ref) bits.push('来源 ' + s.source_ref);
+    if (s.source_path) bits.push(s.source_path);
+    var r = s.id && readMap[s.id];
+    var u = s.id && unreadMap[s.id];
+    if (r) bits.push(r.truncated ? '已读正文 ' + r.chars + '/' + r.total + ' 字' : (r.chars ? '已读正文 ' + r.chars + ' 字' : '已读取'));
+    if (u) bits.push('仅索引：' + u.why);
+    if (bits.length) {
+      var m = document.createElement('div');
+      m.className = 'src-meta';
+      m.textContent = bits.join(' · ');
+      wrap.appendChild(m);
+    }
+    return wrap;
+  }
+  function addSection(chat, item, title, body) {
+    var det = document.createElement('details');
+    det.className = 'sec';
+    var sum = document.createElement('summary');
+    sum.textContent = title;
+    det.appendChild(sum);
+    var b = document.createElement('div');
+    b.className = 'sec-body';
+    b.textContent = body;
+    det.appendChild(b);
+    item.appendChild(det);
+  }
+  function assistantAppend(role, payload) {
     var chat = $('assistantChat');
     var item = document.createElement('div');
     item.className = 'msg ' + (role === 'user' ? 'user' : 'assistant');
-    var body = document.createElement('div');
-    body.textContent = text || '';
-    item.appendChild(body);
-    if (meta) {
-      var m = document.createElement('div');
-      m.className = 'meta';
-      m.textContent = meta;
-      item.appendChild(m);
-    }
-    if (sources && sources.length) {
-      var det = document.createElement('details');
-      var sum = document.createElement('summary');
-      sum.textContent = '依据（' + sources.length + ' 条）';
-      det.appendChild(sum);
-      sources.forEach(function (s) {
-        var line = document.createElement('div');
-        line.className = 'source';
-        line.textContent = sourceLine(s);
-        det.appendChild(line);
-      });
-      item.appendChild(det);
+    var lead = document.createElement('div');
+    lead.className = 'lead';
+    lead.textContent = (payload && payload.text) || '';
+    item.appendChild(lead);
+    if (role === 'user') lastUserEl = item;
+
+    if (role !== 'user' && payload) {
+      var readMap = {}, unreadMap = {};
+      (payload.read_sources || []).forEach(function (x) { if (x && x.id) readMap[x.id] = x; });
+      (payload.unreadable_sources || []).forEach(function (x) { if (x && x.id) unreadMap[x.id] = x; });
+      if (payload.detail) addSection(chat, item, '查看分析依据', payload.detail);
+      if (payload.uncertainty) addSection(chat, item, '查看不确定事项', payload.uncertainty);
+      if (payload.next && payload.next.length) addSection(chat, item, '查看建议', payload.next.join('\n'));
+      if (payload.sources && payload.sources.length) {
+        var det = document.createElement('details');
+        det.className = 'sec';
+        var sum = document.createElement('summary');
+        sum.textContent = '查看资料来源与证据（' + payload.sources.length + ' 条）';
+        det.appendChild(sum);
+        payload.sources.forEach(function (s) { det.appendChild(sourceLineNode(s, readMap, unreadMap)); });
+        item.appendChild(det);
+      }
+      if (payload.meta) {
+        var m = document.createElement('div');
+        m.className = 'meta';
+        m.textContent = payload.meta;
+        item.appendChild(m);
+      }
     }
     chat.appendChild(item);
     while (chat.children.length > 24) chat.removeChild(chat.firstChild);
-    chat.scrollTop = chat.scrollHeight;
+    if (userScrolled) return;
+    if (role === 'user') chatAnchor(item);
+    else if (lastUserEl) chatAnchor(lastUserEl);
   }
   function assistantMeta(d) {
     var parts = [];
@@ -488,6 +557,19 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     // 手机上计划卡出现在输入框下方较远处；不滚动就看不到"确认执行"。
     try { $('assistantPlan').scrollIntoView({ block: 'nearest' }); } catch (e) { $('assistantPlan').scrollIntoView(); }
   }
+  // 把后端响应整理成"结论 + 折叠依据"的展示载荷
+  function answerPayload(d) {
+    return {
+      text: d.answer || '本次未生成答案。',
+      detail: d.detail || '',
+      uncertainty: d.uncertainty || '',
+      next: d.recommended_next || [],
+      sources: d.sources || [],
+      read_sources: d.read_sources || [],
+      unreadable_sources: d.unreadable_sources || [],
+      meta: assistantMeta(d)
+    };
+  }
   function assistantSend() {
     if (currentPlan) {
       setMsg('assistantMsg', '请先确认执行或取消当前任务计划。', 'err');
@@ -495,8 +577,9 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     }
     var q = $('assistantInput').value.trim();
     if (!q) { setMsg('assistantMsg', '请输入问题。', 'err'); return; }
+    userScrolled = false;
     assistantHistory.push({ role: 'user', content: q });
-    assistantAppend('user', q);
+    assistantAppend('user', { text: q });
     $('assistantInput').value = '';
     count();
     $('assistantSend').disabled = true;
@@ -507,12 +590,12 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     }).then(function (d) {
       if (d.needs_confirmation) {
         renderPlan(d);
-        setMsg('assistantMsg', '请核对计划与预算；确认后才会调用模型。', '');
+        setMsg('assistantMsg', d.escalation_reason ? ('需要一次以上模型调用：' + d.escalation_reason) : '请核对计划与预算；确认后才会调用模型。', '');
       } else {
         var text = d.answer || '本次未生成答案。';
-        assistantAppend('assistant', text, d.sources, assistantMeta(d));
+        assistantAppend('assistant', answerPayload(d));
         assistantHistory.push({ role: 'assistant', content: text });
-        setMsg('assistantMsg', '快速查询完成。', 'ok');
+        setMsg('assistantMsg', (d.usage && d.usage.calls) ? '已读取正文并给出结论；实际费用见「查看分析依据」下方。' : '快速查询完成。', 'ok');
       }
     }).catch(function (e) {
       if (e.message !== 'unauthorized') setMsg('assistantMsg', '助理请求失败：' + e.message, 'err');
@@ -535,7 +618,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       var text = d.answer || (d.canceled ? '任务已取消。' :
         d.stopped_reason === 'budget' ? '预算不足，已停止新的模型调用；已完成的部分见上。' :
           '本次未生成答案。');
-      assistantAppend('assistant', text, d.sources, assistantMeta(d));
+      assistantAppend('assistant', answerPayload(d));
       assistantHistory.push({ role: 'assistant', content: text });
       if (d.status === 'completed') setMsg('assistantMsg', '完成。实际费用见上方。', 'ok');
       else setMsg('assistantMsg', '状态：' + (d.status || 'partial') + (d.stopped_reason ? '；原因：' + d.stopped_reason : '') + '。', 'err');
@@ -572,6 +655,11 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   $('content').addEventListener('input', count);
   $('question').addEventListener('input', count);
   $('assistantInput').addEventListener('input', count);
+  // 用户一旦自己滚动聊天区，就停止任何自动定位（直到下一轮提问）。
+  // 按位置比对判断，不用时间窗口：刚定位完用户就划一下，也必须识别出来。
+  $('assistantChat').addEventListener('scroll', function () {
+    if (Math.abs(this.scrollTop - lastAutoTop) > 2) userScrolled = true;
+  });
   $('send').addEventListener('click', send);
   $('ask').addEventListener('click', ask);
   $('assistantSend').addEventListener('click', assistantSend);

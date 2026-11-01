@@ -2,7 +2,7 @@
 // 运行：node tests/assistant-relevance.test.mjs
 // 夹具全部是合成数据，不含任何真实档案内容。
 import assert from "node:assert/strict";
-import { topicTerms, relevantSources, ASK_GENERIC_TERMS } from "../src/assistant-relevance.js";
+import { topicTerms, relevantSources, matchStrength, ASK_GENERIC_TERMS } from "../src/assistant-relevance.js";
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("  ok - " + name); };
@@ -56,6 +56,32 @@ t("指令词表覆盖常见提问套话", () => {
   for (const w of ["事件", "资料", "来源", "原始", "相关", "时间", "记录"]) {
     assert.ok(ASK_GENERIC_TERMS.has(w), "缺少指令词：" + w);
   }
+});
+
+t("命中强度按最长主题词计算", () => {
+  assert.equal(matchStrength({ id: "EVT-2022-0001", title: "示例入职体检（公务员）" }, ["公务员", "考公", "准备"]), 3);
+  assert.equal(matchStrength({ id: "EVT-UNK-0015", title: "示例拿零花钱准备去网吧" }, ["公务员", "考公", "准备"]), 2);
+  assert.equal(matchStrength({ id: "X", title: "示例无关" }, ["公务员"]), 0);
+});
+
+t("弱词命中的条目排在强词命中之后，但不被删除", () => {
+  const sources = [
+    { type: "event", id: "EVT-UNK-0015", title: "示例拿零花钱准备去网吧" },
+    { type: "event", id: "EVT-2022-0001", title: "示例公务员入职体检" },
+    { type: "document", id: "DOC-a", title: "示例考公成绩单" }
+  ];
+  const kept = relevantSources(sources, topicTerms(["公务员", "考公", "准备", "事件"]));
+  assert.equal(kept.length, 3, "只排序，不删除条目");
+  assert.equal(kept[0].id, "EVT-2022-0001", "最长主题词命中的条目排最前");
+});
+
+t("短主题词不会被长度筛误杀（考公/公务员都要能命中）", () => {
+  const sources = [
+    { type: "document", id: "DOC-a", title: "示例考公成绩单" },
+    { type: "event", id: "EVT-b", title: "示例公务员录用" }
+  ];
+  const kept = relevantSources(sources, topicTerms(["准备公务员考试", "考公", "公务员"]));
+  assert.equal(kept.length, 2);
 });
 
 console.log("assistant-relevance: " + n + " tests passed");

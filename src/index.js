@@ -1526,6 +1526,36 @@ const ASSISTANT_BUDGET_MAX = 5.00;
 const ASSISTANT_CONTEXT_MAX_L2 = 12000;
 const ASSISTANT_CONTEXT_MAX_L3 = 16000;
 
+// L1 不再是"只准搜标题、不准花钱"。需要读正文才能回答时，L1 允许一次有界模型调用；
+// 只有当估算费用超过这个自动额度时，才升级为需要确认的 L2 计划。
+const ASSISTANT_L1_AUTO_COST_CNY = 0.02;
+const ASSISTANT_L1_DOC_COUNT = 3;
+const ASSISTANT_L1_DOC_MAX_CHARS = 8000;
+const ASSISTANT_L1_CONTEXT_MAX = 16000;
+
+// 答案优先：第一句必须是结论，编号与技术细节不进正文。
+const ASSISTANT_L1_SYSTEM = [
+  "你是 LifeOS 的档案助理，正在直接回答用户关于自己人生的问题。",
+  "只能依据提供的档案正文作答；不得编造年份、人物、关系或经历。",
+  "answer 字段：第一句就给结论（问年份就给年份），简单问题 1—3 句；不要出现事件/文档编号、Token、模型信息。",
+  "detail 字段：逐条写清依据来自哪份资料、该资料具体记载了什么、彼此是否一致，并标注档案 ID。",
+  "严格区分四类时间：考试发生时间、报名时间、备考开始时间、入职时间。不得互相替代。",
+  "不得把最早的一场考试年份当作备考起点；不得用相邻事件推断起点。",
+  "2017—2019 的教师资格证、普通话、入党属于教师线准备，不等于公务员考试备考。",
+  "档案不足以确认时，answer 直接写「目前档案尚不足以确认……」，并在 uncertainty 里说明已找到什么、还缺什么；",
+  "此时可以在 detail 里给出最接近的证据，但必须明确标注它是间接证据、不是结论。",
+  "反过来：如果档案里确实存在与该问题直接相关的时间记载（哪怕它写在归纳表、简历或笔记里），",
+  "answer 就给出这个时间，并在同一句里注明它的性质（如「档案归纳」「本人自述」「报名表简历记载」），",
+  "不要因为不是本人亲口陈述就一律回答无法确认——那等于把已找到的答案藏起来。",
+  "具体判据：只要档案把某个时间或时间段直接标注为问题所问的那件事（例如某段时期被写明处于该状态/在做该活动），",
+  "就按「有记载」回答，confidence 用 medium，并在 answer 里点明记载形式；",
+  "只有当整份材料里找不到任何与该活动相关的时间表述时，才允许回答「无法确认」。",
+  "区分「档案明确记载」「合理归纳」「推测」；后两者必须标注。",
+  "区分「全库没有」与「本次正文未包含」；资料为空不等于事情没有发生。",
+  "输出 JSON：{\"answer\":\"\",\"detail\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[\"\"]}。",
+  "没有不确定事项时 uncertainty 留空字符串；没有有用建议时 recommended_next 留空数组。"
+].join("\n");
+
 const ASSISTANT_SYSTEM = [
   "你是 LifeOS 的 AI 助理，熟悉用户的个人档案。",
   "只能依据提供的云端统计和档案片段作答；不要编造人物、事件、日期或关系。",
@@ -1537,7 +1567,8 @@ const ASSISTANT_SYSTEM = [
   "时间线分析必须区分原始资料覆盖、已入云、可检索正文、已提炼事件、已审核事件。",
   "人物关系必须保留时间、来源、置信度和不确定性；群聊同现不等于现实关系。",
   "架构诊断默认只读；只能提出建议，不得声称已修改档案。",
-  "输出 JSON：{\"answer\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[\"\"]}。"
+  "answer 只放结论：综合问题先给 3—5 条核心结论，深度问题先给摘要；编号与技术细节写进 detail。",
+  "输出 JSON：{\"answer\":\"\",\"detail\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[\"\"]}。"
 ].join("\n");
 
 const ASSISTANT_OUTLINE_SYSTEM = [
@@ -1903,110 +1934,337 @@ function assistantCoverageText(cov) {
 
 const ASSISTANT_LAYER_LABEL = { event: "事件", document: "文档", person: "人物", evidence: "证据", stat: "统计" };
 
-async function assistantL1(env, question) {
+// 读取相关条目的真实正文：文档取 body_md，事件/证据/人物取登记字段。
+// 只读 SELECT。读不到正文的条目如实记入 unreadable，绝不假装读过。
+// 导出仅为便于单测（tests/assistant-read.test.mjs）。
+export async function assistantReadArchive(env, relevant) {
+  const pick = (t, n) => relevant.filter((s) => s.type === t).slice(0, n);
+  const docs = pick("document", ASSISTANT_L1_DOC_COUNT);
+  const events = pick("event", 8);
+  const evds = pick("evidence", 5);
+  const prns = pick("person", 5);
+  const ph = (n) => Array.from({ length: n }, (_, i) => "?" + (i + 1)).join(",");
+  const blocks = [];
+  const read = [];
+  const unreadable = [];
+
+  if (docs.length) {
+    const ids = docs.map((d) => d.id);
+    const r = await env.DB.prepare(
+      "SELECT doc_id, title, path, body_included, LENGTH(body_md) AS len, body_md FROM lifeos_document WHERE doc_id IN (" + ph(ids.length) + ")"
+    ).bind(...ids).all();
+    const map = new Map((r.results || []).map((x) => [x.doc_id, x]));
+    for (const d of docs) {
+      const row = map.get(d.id);
+      const title = (row && row.title) || d.title || d.id;
+      const full = row && typeof row.body_md === "string" ? row.body_md : "";
+      if (!full) {
+        unreadable.push({ type: "document", id: d.id, title, why: row ? "正文未入库（仅索引/资产）" : "记录不存在" });
+        continue;
+      }
+      const cut = full.length > ASSISTANT_L1_DOC_MAX_CHARS;
+      blocks.push("【文档《" + title + "》正文" + (cut ? "，前 " + ASSISTANT_L1_DOC_MAX_CHARS + "/" + full.length + " 字" : "，完整 " + full.length + " 字") + "｜" + d.id + "】\n"
+        + full.slice(0, ASSISTANT_L1_DOC_MAX_CHARS));
+      read.push({ type: "document", id: d.id, title, chars: Math.min(full.length, ASSISTANT_L1_DOC_MAX_CHARS), total: full.length, truncated: cut });
+    }
+  }
+
+  if (events.length) {
+    const ids = events.map((e) => e.id);
+    const r = await env.DB.prepare(
+      "SELECT event_id, title, date, date_precision, status, source_ref, notes FROM lifeos_event WHERE event_id IN (" + ph(ids.length) + ")"
+    ).bind(...ids).all();
+    const map = new Map((r.results || []).map((x) => [x.event_id, x]));
+    for (const s of events) {
+      const x = map.get(s.id);
+      if (!x) { unreadable.push({ type: "event", id: s.id, title: s.title, why: "记录不存在" }); continue; }
+      blocks.push("【事件《" + x.title + "》｜" + (x.date || "时间未定") +
+        (x.date_precision ? "（" + x.date_precision + "）" : "") + "｜" + (x.status || "") +
+        (x.source_ref ? "｜来源 " + x.source_ref : "") + "｜" + x.event_id + "】\n" + String(x.notes || "（无备注）").slice(0, 1200));
+      read.push({ type: "event", id: x.event_id, title: x.title, date: x.date || null, chars: String(x.notes || "").length });
+    }
+  }
+
+  if (evds.length) {
+    const ids = evds.map((e) => e.id);
+    const r = await env.DB.prepare(
+      "SELECT evd_id, title, evidence_type, date, notes FROM lifeos_evidence WHERE evd_id IN (" + ph(ids.length) + ")"
+    ).bind(...ids).all();
+    const map = new Map((r.results || []).map((x) => [x.evd_id, x]));
+    for (const s of evds) {
+      const x = map.get(s.id);
+      if (!x) { unreadable.push({ type: "evidence", id: s.id, title: s.title, why: "记录不存在" }); continue; }
+      blocks.push("【证据《" + (x.title || x.evd_id) + "》｜" + (x.evidence_type || "") + (x.date ? "｜" + x.date : "") + "｜" + x.evd_id + "】\n"
+        + String(x.notes || "（无摘要）").slice(0, 800));
+      read.push({ type: "evidence", id: x.evd_id, title: x.title, chars: String(x.notes || "").length });
+    }
+  }
+
+  if (prns.length) {
+    const ids = prns.map((p) => p.id);
+    const r = await env.DB.prepare(
+      "SELECT per_id, canonical_name, relation, confidence, review_status FROM lifeos_person WHERE per_id IN (" + ph(ids.length) + ")"
+    ).bind(...ids).all();
+    const map = new Map((r.results || []).map((x) => [x.per_id, x]));
+    for (const s of prns) {
+      const x = map.get(s.id);
+      if (!x) continue;
+      blocks.push("【人物《" + x.canonical_name + "》｜关系 " + (x.relation || "未登记") + "｜置信 " + (x.confidence || "未填") + "｜审核 " + (x.review_status || "") + "｜" + x.per_id + "】");
+      read.push({ type: "person", id: x.per_id, title: x.canonical_name, chars: 0 });
+    }
+  }
+
+  // 总上下文封顶：优先保留文档正文（信息密度最高），再补事件/证据。
+  let context = "";
+  const dropped = [];
+  for (const b of blocks) {
+    if (context.length + b.length + 2 > ASSISTANT_L1_CONTEXT_MAX) { dropped.push(b.slice(0, 40)); continue; }
+    context += (context ? "\n\n" : "") + b;
+  }
+  return { context, read, unreadable, dropped, chars: context.length };
+}
+
+// 模型偶尔把整段 JSON 塞进 answer；统一解析一层，并保证 detail 不丢。
+function parseAssistantAnswer(ai) {
+  let j = ai && ai.json ? ai.json : null;
+  if (!j) { try { j = JSON.parse(String((ai && ai.text) || "")); } catch { j = null; } }
+  let a = j && typeof j.answer === "string" ? j.answer : String((ai && ai.text) || "");
+  let dt = j && typeof j.detail === "string" ? j.detail : "";
+  const ev = j && Array.isArray(j.evidence) ? j.evidence : [];
+  const un = j && typeof j.uncertainty === "string" ? j.uncertainty : "";
+  const cf = j && typeof j.confidence === "string" ? j.confidence : "";
+  const rn = j && Array.isArray(j.recommended_next) ? j.recommended_next : [];
+  const t = String(a || "").trim();
+  if (t.startsWith("{")) {
+    try {
+      const n = JSON.parse(t);
+      if (n && typeof n.answer === "string") {
+        a = n.answer;
+        if (typeof n.detail === "string") dt = n.detail;
+      }
+    } catch { /* keep raw */ }
+  }
+  return { answer: String(a || "").trim().slice(0, 2500), detail: String(dt || "").slice(0, 6000), evidence: ev, uncertainty: un, confidence: cf, recommended: rn };
+}
+
+async function assistantL1(env, question, history) {
   const stats = await assistantBaseStats(env);
   const years = await assistantYearStats(env);
   const sources = [];
   const add = (s) => { if (s && s.id && !sources.find((x) => x.type === s.type && x.id === s.id)) sources.push(s); };
   let answer = "";
+  let detail = "";
+  let uncertainty = "";
+  let confidence = "medium";
+  let next = [];
+  let usage = assistantZeroUsage();
+  let cost = { usd: 0, cny: 0, estimated: true, note: "L1 快速查询；未调用模型" };
+  let l1TaskId = null;
+  let l1Model = null;
+  let readSources = [];
+  let unreadableSources = [];
+  let contextChars = 0;
 
-  var l1Uncertainty = "快速查询只读取当前检索范围；未列出的内容不代表不存在。";
-  var l1Next = [];
-
-  if (/最新|更新到|最晚/.test(question)) {
-    answer = "云端事件日期最新为 " + (stats.latest_event_date || "无") +
-      "；事件记录最新写入 " + (stats.latest_event_created || "无") +
-      "；文档最新更新 " + (stats.latest_doc_updated || "无") +
-      "；Inbox 最新处理 " + (stats.latest_inbox_processed || "无") +
-      "。注意：事件日期最新不等于资料整理最新；后两者更晚时，说明有文档/Inbox 更新但尚未提炼成事件。";
-    add({ type: "stat", id: "archive_overview", title: "LifeOS 云端统计（当前读取）" });
-    l1Uncertainty = "这是云端表的当前统计口径，不代表个人经历本身。";
-  } else if (/覆盖.*年份|哪些年份|年份.*覆盖|时间线.*覆盖/.test(question)) {
-    answer = years.length
-      ? "当前有日期记录的年份：" + years.map((x) => x.year + "（" + x.events + " 条）").join("、") +
-        "；无日期事件 " + (stats.events_no_date || 0) + " 条。未列出的年份只表示当前事件表没有日期记录，不代表没有发生。"
-      : "当前事件表没有可统计的日期记录；这不代表没有发生，只代表尚未提炼出有日期的事件。";
-    add({ type: "stat", id: "timeline_years", title: "年度事件统计（当前读取）" });
-    l1Uncertainty = "统计口径=事件表中带日期的记录；未列出≠没有发生。";
-  } else {
-    const p = await assistantPersonContext(env, question);
-    if (p.persons.length) {
-      if (p.persons.length === 1) {
-        const x = p.persons[0];
-        answer = "已找到 " + x.per_id + "｜" + x.canonical_name + "｜关系：" + (x.relation || "未登记") +
-          "｜置信：" + (x.confidence || "未填") + "｜审核：" + x.review_status +
-          "。相关事件与证据见下方来源；关系描述如为推测，已保留不确定性。";
-        l1Uncertainty = "人物关系按档案登记值原样返回；推测关系不会被当作事实。";
-      } else {
-        answer = "匹配到多个人物：" + p.persons.map((x) => x.per_id + " " + x.canonical_name).join("、") +
-          "。请补充具体姓名或 PER ID，以免把不同人物混在一起。";
-        l1Uncertainty = "同名/近名人物未合并。";
-      }
-      p.sources.forEach(add);
-    } else {
-      const ask = await assistantAskFactual(env, question);
-      const topicTerms = assistantTopicTerms(
-        ask && ask.terms_used && ask.terms_used.length ? ask.terms_used : askTerms(question));
-      const relevant = assistantRelevantSources(ask && ask.sources, topicTerms);
-      const coverage = await assistantTopicCoverage(env, topicTerms);
-      const covText = assistantCoverageText(coverage);
-
-      if (relevant.length) {
-        const shown = relevant.slice(0, 6);
-        const list = shown.map((s) => "· " + (ASSISTANT_LAYER_LABEL[s.type] || s.type) + " " +
-          s.id + "｜" + (s.title || "") + (s.source_ref ? "｜来源:" + s.source_ref : ""));
-        answer = "本次检索到的相关档案 " + relevant.length + " 条（L1 只列条目，不做归纳）：\n" +
-          list.join("\n") +
-          (relevant.length > shown.length ? "\n· 其余 " + (relevant.length - shown.length) + " 条见下方依据。" : "") +
-          "\n\n" + covText +
-          "\n\n相关度口径：只保留标题/路径命中主题词的条目，已剔除「事件、资料、来源」这类由提问方式带来的指令词；" +
-          "命中少不等于档案少。要判断起点、过程或因果（例如「从哪一年开始准备」），需要 L2 综合分析——" +
-          "我会先给计划和预计费用，确认后才调用模型。";
-        relevant.slice(0, 12).forEach(add);
-        l1Uncertainty = "L1 不判断起点与因果；未列出的条目不代表不存在。";
-        l1Next = ["要归纳过程与起点，改用综合分析（L2，先估算费用）", "如需补充备考经过，可直接口述，我记进 Inbox"];
-      } else if (coverage && coverage.anyHits) {
-        answer = "本次快速检索没有把可引用的条目排进答案，但按这些主题词在全库仍能统计到材料：\n" + covText +
-          "\n\n这属于「资料可能在库、未进入本次快速检索窗口」，不是档案缺失；" +
-          "也可能是命中的是碎词（2-gram 兜底）而非真正的主题词。" +
-          "建议把问题聚焦到具体年份、人名或考试名再问一次；" +
-          "要读取正文并归纳，请用综合分析（L2）：我会先给检索计划、预计 Token 与费用区间，确认后才调用模型。";
-        l1Uncertainty = "已区分：全库按主题词能统计到条目，但本次快速检索未命中；未列出不代表不存在。";
-        l1Next = ["换更具体的关键词（年份/人名/考试名）再问", "改用综合分析（L2）读取正文并归纳"];
-      } else {
-        answer = "按主题词" + (topicTerms.length ? "（" + topicTerms.slice(0, 4).join("、") + "）" : "") +
-          "在事件、文档、人物三层都没有检索到记录。" + covText +
-          "\n\n这表示档案目前没有这类记载——是「尚未整理进来」，不是「没有发生」。" +
-          "你可以直接告诉我大致时间和经过，我会原样记进 Inbox，稍后由云端整理成待审核草稿，不会自动改正式档案。";
-        l1Uncertainty = "已区分：全库三层均无该主题记录，属于档案缺口。";
-        l1Next = ["补充大致时间与经过（记进 Inbox 待审核）", "或换一个已知的关键词再查"];
-      }
-    }
-  }
-
-  return {
+  const baseReturn = (level) => ({
     ok: true,
-    level: "L1",
+    level: level || "L1",
     needs_confirmation: false,
     question,
     answer,
+    detail,
     evidence: sources.map((s) => s.id).filter(Boolean),
-    uncertainty: l1Uncertainty,
-    confidence: sources.length ? "medium" : "low",
-    recommended_next: l1Next,
+    uncertainty,
+    confidence,
+    recommended_next: next,
     sources,
-    usage: assistantZeroUsage(),
-    cost: { usd: 0, cny: 0, estimated: true, note: "L1 快速查询；未调用模型" },
-    task_id: null,
-    model: null,
-    context_chars: 0,
+    read_sources: readSources,
+    unreadable_sources: unreadableSources,
+    usage,
+    cost,
+    task_id: l1TaskId,
+    model: l1Model,
+    context_chars: contextChars,
     counts: null
-  };
+  });
+
+  if (/最新|更新到|最晚/.test(question)) {
+    answer = "档案里最新的日期记录到 " + (stats.latest_event_date || "无") + "（按事件日期）。";
+    detail = "事件日期最新：" + (stats.latest_event_date || "无") +
+      "；事件记录最新写入：" + (stats.latest_event_created || "无") +
+      "；文档最新更新：" + (stats.latest_doc_updated || "无") +
+      "；Inbox 最新处理：" + (stats.latest_inbox_processed || "无") +
+      "。\n注意：事件日期最新不等于资料整理最新。若后两者更晚，说明有文档/Inbox 更新但尚未提炼成事件。";
+    add({ type: "stat", id: "archive_overview", title: "LifeOS 云端统计（当前读取）" });
+    uncertainty = "这是云端表的当前统计口径，不代表个人经历本身。";
+    return baseReturn();
+  }
+
+  if (/覆盖.*年份|哪些年份|年份.*覆盖|时间线.*覆盖/.test(question)) {
+    answer = years.length
+      ? "有日期记录的事件覆盖 " + years.length + " 个年份，最早 " + years[0].year + " 年、最晚 " + years[years.length - 1].year + " 年。"
+      : "当前事件表没有可统计的日期记录。";
+    detail = (years.length ? "逐年分布：" + years.map((x) => x.year + "（" + x.events + " 条）").join("、") : "无") +
+      "。\n无日期事件 " + (stats.events_no_date || 0) + " 条。\n统计口径=事件表中带日期的记录；未列出的年份只表示事件表里没有日期记录，不代表没有发生。";
+    add({ type: "stat", id: "timeline_years", title: "年度事件统计（当前读取）" });
+    uncertainty = "未列出的年份不代表没有发生。";
+    return baseReturn();
+  }
+
+  const p = await assistantPersonContext(env, question);
+  if (p.persons.length) {
+    if (p.persons.length === 1) {
+      const x = p.persons[0];
+      answer = x.canonical_name + "：关系" + (x.relation || "未登记") + "，审核状态 " + x.review_status + "。";
+      detail = x.per_id + "｜置信：" + (x.confidence || "未填") + "｜登记关系：" + (x.relation || "未登记") +
+        "。\n相关事件与证据见下方来源；关系描述如为推测，已保留不确定性。";
+      uncertainty = "人物关系按档案登记值原样返回；推测关系不会被当作事实。";
+    } else {
+      answer = "匹配到 " + p.persons.length + " 个人物，需要你指认具体是哪一位。";
+      detail = p.persons.map((x) => x.per_id + " " + x.canonical_name).join("、");
+      uncertainty = "同名/近名人物未合并。";
+      next = ["补充具体姓名或 PER ID 再问一次"];
+    }
+    p.sources.forEach(add);
+    return baseReturn();
+  }
+
+  // —— 通用问题：先读正文，再形成结论 ——
+  const ask = await assistantAskFactual(env, question);
+  const topics = assistantTopicTerms(ask && ask.terms_used && ask.terms_used.length ? ask.terms_used : askTerms(question));
+  const relevant = assistantRelevantSources(ask && ask.sources, topics);
+  const coverage = await assistantTopicCoverage(env, topics);
+  const covText = assistantCoverageText(coverage);
+  relevant.slice(0, 12).forEach(add);
+
+  if (!relevant.length) {
+    // 没有可引用条目时不猜答案，只报告检索与全库口径。
+    if (coverage && coverage.anyHits) {
+      answer = "目前还不能给结论：本次检索没有排进可引用的条目，但全库按主题词仍能统计到材料。";
+      detail = covText + "\n这属于「资料可能在库、未进入本次快速检索窗口」，不是档案缺失；也可能是命中的是 2-gram 碎词而非真正的主题词。";
+      uncertainty = "已区分：全库有材料，本次检索未命中；未列出不代表不存在。";
+      next = ["换更具体的关键词（年份/人名/考试名）再问", "改用综合分析（L2）读取正文并归纳"];
+    } else {
+      answer = "目前档案里查不到这件事，无法给出结论。";
+      detail = "按主题词" + (topics.length ? "（" + topics.slice(0, 4).join("、") + "）" : "") +
+        "在事件、文档、人物三层都没有检索到记录。" + covText;
+      uncertainty = "这是「尚未整理进来」，不是「没有发生」——属于档案缺口。";
+      next = ["补充大致时间与经过（我记进 Inbox 待审核）", "或换一个已知的关键词再查"];
+    }
+    confidence = "low";
+    return baseReturn();
+  }
+
+  const read = await assistantReadArchive(env, relevant);
+  readSources = read.read;
+  unreadableSources = read.unreadable;
+  contextChars = read.chars;
+
+  const listLines = relevant.slice(0, 8).map((s) => "· " + (ASSISTANT_LAYER_LABEL[s.type] || s.type) + "《" +
+    (s.title || s.id) + "》" + (s.id ? "（" + s.id + "）" : ""));
+  const fallbackDetail = "本次检索并读取到的条目：\n" + listLines.join("\n") +
+    (relevant.length > 8 ? "\n· 其余 " + (relevant.length - 8) + " 条见下方来源。" : "") +
+    "\n\n" + covText +
+    (read.unreadable.length ? "\n\n未能读取正文：" + read.unreadable.map((u) => "《" + u.title + "》" + u.why).join("；") : "");
+
+  if (!aiConfig(env)) {
+    answer = "档案里有 " + relevant.length + " 条相关资料，但服务端未配置模型，无法替你归纳结论。";
+    detail = fallbackDetail + "\n\n下面是已读到的正文片段（未归纳）：\n" + read.context.slice(0, 1200);
+    uncertainty = "未调用模型，因此没有结论，只有资料。";
+    next = ["配置模型后重问，或在电脑上用 MCP 让 AI 读取这些正文"];
+    confidence = "low";
+    return baseReturn();
+  }
+
+  const model = resolveModel(env.AI_MODEL);
+  const peak = isPeak();
+  // 自动额度可由环境变量调整（默认 ¥0.02）；调高前请自行确认费用可接受。
+  const l1AutoLimit = Number(env.ASSISTANT_L1_AUTO_COST_CNY) > 0
+    ? Number(env.ASSISTANT_L1_AUTO_COST_CNY) : ASSISTANT_L1_AUTO_COST_CNY;
+  const estInput = Math.ceil(read.chars / 1.6) + 900;
+  const estOutput = 800;
+  const est = estimateCallCost(estInput, estOutput, model.canonical, peak, 0);
+
+  if (est.cny > l1AutoLimit) {
+    // 超出自动额度：不擅自花钱，转成需要确认的 L2 计划。
+    const escalated = await assistantCreatePlan(env, question, history, "L2");
+    if (escalated && escalated.ok !== false) {
+      escalated.escalated_from = "L1";
+      escalated.escalation_reason = "回答该问题需读取 " + read.read.length + " 份正文（约 " + read.chars +
+        " 字），估算 ¥" + est.cny.toFixed(4) + " 超过 L1 自动额度 ¥" + l1AutoLimit.toFixed(4) +
+        "，已升级为需确认的计划。";
+    }
+    return escalated;
+  }
+
+  // 自动额度内：一次有界调用，先读正文再给结论。
+  const userMsg = "问题：" + question +
+    "\n\n已读取的档案正文（共 " + read.chars + " 字；只有这些内容，不要引用未提供的资料）：\n" + read.context +
+    (read.unreadable.length ? "\n\n以下条目只检索到标题、正文未能读取，不得当作已核实：" +
+      read.unreadable.map((u) => "《" + u.title + "》").join("、") : "");
+
+  const taskId = "TASK-ASSIST-L1-" + assistantPlanId().replace(/^AS-/, "");
+  const now = inboxNow();
+  try {
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO lifeos_task (task_id,name,goal,source,client,agent,model,started_at,status,scope,task_type,input_reference,created_at) " +
+      "VALUES (?1,?2,?3,'user_instruction','iPhone/PWA','cloud-agent',?4,?5,'running',?6,'assistant',?7,?5)"
+    ).bind(taskId, "AI 助理 L1：" + String(question).slice(0, 40), question, model.canonical, now,
+      JSON.stringify({ level: "L1", context_chars: read.chars, budget_cny: l1AutoLimit, model: model.canonical, peak }),
+      "assistant_l1:" + taskId).run();
+    l1TaskId = taskId;
+  } catch { /* 记录失败不阻断回答 */ }
+
+  const ai = await aiChatJson(env, ASSISTANT_L1_SYSTEM, userMsg, 900);
+  if (ai.ok && ai.usage) {
+    const real = costFromUsage(ai.usage, model.canonical, peak);
+    usage = { calls: 1, prompt_tokens: real.prompt_tokens, completion_tokens: real.completion_tokens, total_tokens: real.total_tokens, cache_hit_tokens: real.cache_hit_tokens || 0, cache_miss_tokens: real.cache_miss_tokens || 0, estimated: false };
+    cost = { usd: real.usd, cny: real.cny, estimated: false, auto_limit_cny: l1AutoLimit, note: "L1 一次归纳调用；实际用量来自 API usage" };
+  } else if (ai.ok) {
+    usage = { calls: 1, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, estimated: true };
+    cost = { usd: est.usd, cny: est.cny, estimated: true, auto_limit_cny: l1AutoLimit, note: "API 未返回 usage，按估算计费" };
+  }
+  l1Model = { requested: env.AI_MODEL || "(unset)", priced_as: model.canonical, display: model.display };
+
+  if (!ai.ok || !ai.json && !ai.text) {
+    // 调用失败：退回"有资料无结论"，不编造。
+    answer = "资料找到了，但归纳这一步没有成功，我不能凭检索列表下结论。";
+    detail = fallbackDetail + "\n\n调用失败原因：" + String(ai.code || "no_response") + " " + String(ai.detail || "").slice(0, 120);
+    uncertainty = "未形成结论；已读取的正文保留在依据里。";
+    next = ["稍后重问一次", "或改用综合分析（L2）重试"];
+    confidence = "low";
+    if (l1TaskId) {
+      try {
+        await env.DB.prepare("UPDATE lifeos_task SET status=?1, finished_at=?2, result_summary=?3, produced='assistant_answer', output_reference=?4, error=?5, needs_review=0 WHERE task_id=?6")
+          .bind("failed", inboxNow(), "L1 归纳调用失败", "assistant_l1:" + l1TaskId, String(ai.code || "").slice(0, 300), l1TaskId).run();
+      } catch { /* ignore */ }
+    }
+    return baseReturn();
+  }
+
+  const parsed = parseAssistantAnswer(ai);
+  answer = parsed.answer || "（模型未给出结论）";
+  detail = (parsed.detail || "") + "\n\n" + fallbackDetail;
+  uncertainty = parsed.uncertainty || "";
+  confidence = ["high", "medium", "low"].includes(parsed.confidence) ? parsed.confidence : "medium";
+  next = Array.isArray(parsed.recommended) ? parsed.recommended.slice(0, 3) : [];
+  if (read.unreadable.length) {
+    uncertainty = (uncertainty ? uncertainty + " " : "") +
+      "另有 " + read.unreadable.length + " 条只检索到标题、正文未能读取，未计入结论。";
+  }
+  if (l1TaskId) {
+    try {
+      await env.DB.prepare("UPDATE lifeos_task SET status=?1, finished_at=?2, result_summary=?3, result=?4, produced='assistant_answer', output_reference=?5, needs_review=0 WHERE task_id=?6")
+        .bind("completed", inboxNow(), String(answer).slice(0, 500),
+          JSON.stringify({ usage, cost, evidence: parsed.evidence, confidence }),
+          "assistant_l1:" + l1TaskId, l1TaskId).run();
+    } catch { /* ignore */ }
+  }
+  return baseReturn();
 }
 
-async function assistantCreatePlan(env, question, history) {
-  const level = assistantLevel(question);
-  if (level === "L1") return assistantL1(env, question);
+async function assistantCreatePlan(env, question, history, forceLevel) {
+  const level = forceLevel || assistantLevel(question);
+  if (level === "L1") return assistantL1(env, question, history);
   const built = await assistantBuildContext(env, question, level);
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -2261,6 +2519,7 @@ async function assistantExecute(request, env) {
     "\n档案上下文：\n" + built.context;
 
   let answer = "";
+  let detail = "";
   let evidence = [];
   let uncertainty = "";
   let confidence = "";
@@ -2273,6 +2532,7 @@ async function assistantExecute(request, env) {
       try { j = JSON.parse(String(ai && ai.text || "")); } catch { j = null; }
     }
     let a = j && typeof j.answer === "string" ? j.answer : String(ai && ai.text || "");
+    let dt = j && typeof j.detail === "string" ? j.detail : "";
     let ev = j && Array.isArray(j.evidence) ? j.evidence : [];
     let un = j && typeof j.uncertainty === "string" ? j.uncertainty : "";
     let cf = j && typeof j.confidence === "string" ? j.confidence : "";
@@ -2284,6 +2544,7 @@ async function assistantExecute(request, env) {
         const n = JSON.parse(t);
         if (n && typeof n.answer === "string") {
           a = n.answer;
+          if (typeof n.detail === "string") dt = n.detail;
           if (Array.isArray(n.evidence)) ev = n.evidence;
           if (typeof n.uncertainty === "string") un = n.uncertainty;
           if (typeof n.confidence === "string") cf = n.confidence;
@@ -2291,7 +2552,18 @@ async function assistantExecute(request, env) {
         }
       } catch { /* keep raw */ }
     }
-    return { answer: String(a || "").slice(0, 9000), evidence: ev, uncertainty: un, confidence: cf, recommended: rn };
+    // 兜底：模型没给 detail 时，把 answer 里的长正文降级为答案+依据，避免结论被淹没。
+    if (!dt && String(a || "").length > 700) {
+      const cut = String(a).slice(0, 600);
+      const tail = String(a).slice(600);
+      const br = cut.lastIndexOf("\n");
+      dt = (br > 200 ? cut.slice(br + 1).trim() : "") + "\n" + tail;
+      a = (br > 200 ? cut.slice(0, br) : cut).trim();
+    }
+    return {
+      answer: String(a || "").slice(0, 4000), detail: String(dt || "").slice(0, 9000),
+      evidence: ev, uncertainty: un, confidence: cf, recommended: rn
+    };
   };
 
   if (plan.level === "L3") {
@@ -2317,7 +2589,7 @@ async function assistantExecute(request, env) {
         else if (finalCall.failed) { stoppedReason = "error"; aiFailure = finalCall.error; }
         else {
           const parsed = extractAnswer(finalCall.ai);
-          answer = parsed.answer; evidence = parsed.evidence;
+          answer = parsed.answer; detail = parsed.detail; evidence = parsed.evidence;
           uncertainty = parsed.uncertainty; confidence = parsed.confidence; recommended = parsed.recommended;
           const stopAfterFinal = await postCallStop();
           if (stopAfterFinal) stoppedReason = stopAfterFinal;
@@ -2331,7 +2603,7 @@ async function assistantExecute(request, env) {
     else if (call.failed) { stoppedReason = "error"; aiFailure = call.error; }
     else {
       const parsed = extractAnswer(call.ai);
-      answer = parsed.answer; evidence = parsed.evidence;
+      answer = parsed.answer; detail = parsed.detail; evidence = parsed.evidence;
       uncertainty = parsed.uncertainty; confidence = parsed.confidence; recommended = parsed.recommended;
       const stopAfterCall = await postCallStop();
       if (stopAfterCall) stoppedReason = stopAfterCall;
@@ -2379,6 +2651,7 @@ async function assistantExecute(request, env) {
     plan_id: plan.id,
     task_id: taskId,
     answer: answer || null,
+    detail: detail || "",
     evidence,
     uncertainty,
     confidence,
@@ -2473,7 +2746,9 @@ async function assistantConfig(env) {
     budget_max_cny: ASSISTANT_BUDGET_MAX,
     budget_default_l2_cny: 0.05,
     budget_default_l3_cny: 0.10,
-    note: "价格按官方 1M tokens 单价；估算不是实际费用。"
+    l1_auto_cost_cny: Number(env.ASSISTANT_L1_AUTO_COST_CNY) > 0
+      ? Number(env.ASSISTANT_L1_AUTO_COST_CNY) : ASSISTANT_L1_AUTO_COST_CNY,
+    note: "价格按官方 1M tokens 单价；估算不是实际费用。L1 在自动额度内可自行调用一次模型归纳正文，超出则升级为需确认的计划。"
   });
 }
 
@@ -2697,7 +2972,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.7.1-assistantfix",
+        version: "0.8.0-answerfirst",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）

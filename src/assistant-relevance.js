@@ -21,13 +21,23 @@ export function topicTerms(terms) {
     !ASK_GENERIC_TERMS.has(t) && !(/^\d+$/.test(t) && t.length !== 4));
 }
 
-// 相关条目：主题词需命中标题、编号、路径或来源引用之一；没有主题词时一律不返回，
-// 宁缺毋滥——L1 不允许用无关条目填充答案。
+// 命中强度：匹配到的最长主题词长度。用于排序，让最相关的条目排在前面。
+// 只排序、不删除——「考公」「公务员」这类 2—3 字词是真正有用的检索词，
+// 按长度硬筛会把它们误杀；而「准备」命中的无关事件靠排序沉到底部即可。
+export function matchStrength(source, topics) {
+  const blob = [source && source.id, source && source.title, source && source.source_path, source && source.source_ref]
+    .filter(Boolean).join(" ");
+  let best = 0;
+  for (const t of topics || []) if (blob.includes(t) && t.length > best) best = t.length;
+  return best;
+}
+
 export function relevantSources(sources, topics) {
   const tt = topics || [];
   if (!tt.length) return [];
-  return (sources || []).filter((s) => {
-    const blob = [s && s.id, s && s.title, s && s.source_path, s && s.source_ref].filter(Boolean).join(" ");
-    return tt.some((t) => blob.includes(t));
-  });
+  return (sources || [])
+    .map((s) => ({ s, k: matchStrength(s, tt) }))
+    .filter((x) => x.k > 0)
+    .sort((a, b) => b.k - a.k)
+    .map((x) => x.s);
 }

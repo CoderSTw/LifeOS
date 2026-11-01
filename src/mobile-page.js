@@ -79,6 +79,19 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
 .history .qa{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
 .history .q{font-weight:650;font-size:15px}
 .history .a{white-space:pre-wrap;color:var(--muted);font-size:15px;margin-top:4px}
+.chat{display:flex;flex-direction:column;gap:9px;margin:10px 0 12px;max-height:48vh;overflow:auto;padding:2px}
+.chat .msg{max-width:94%;padding:10px 12px;border-radius:14px;white-space:pre-wrap;font-size:15px;line-height:1.55;word-break:break-word}
+.chat .msg.user{align-self:flex-end;background:var(--accent);color:#fff}
+.chat .msg.assistant{align-self:flex-start;border:1px solid var(--line);background:var(--card)}
+.chat .msg .meta{font-size:12px;color:var(--muted);margin-top:6px;white-space:pre-wrap}
+.chat .msg.user .meta{color:#dbeafe}
+.chat details{border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
+.chat .source{font-size:12px;margin:4px 0}
+.plan{white-space:pre-wrap;font-size:14px;line-height:1.55;color:var(--text)}
+.budget{display:flex;align-items:center;gap:8px;margin-top:10px}
+.budget label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.budget input{width:100px;min-height:40px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);padding:0 8px;font:inherit;font-size:16px}
+.plan-actions{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
 .foot{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 2px}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:var(--soft);padding:1px 4px;border-radius:4px;word-break:break-all}
 @media (max-width:420px){.wrap{padding:12px 12px calc(24px + env(safe-area-inset-bottom))}.card{padding:14px;border-radius:16px}.brand{font-size:22px}.row{align-items:flex-end}.primary{min-height:48px;padding:0 18px}}
@@ -109,6 +122,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <nav class="tabs">
 <button id="tabWrite" class="tab active" type="button">记一笔</button>
 <button id="tabAsk" class="tab" type="button">问档案</button>
+<button id="tabAssistant" class="tab" type="button">AI 助理</button>
 </nav>
 
 <section id="panelWrite" class="card">
@@ -134,6 +148,28 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <p id="askMsg" class="msg"></p>
 <div id="answer" class="hidden"></div>
 <div id="history" class="history"></div>
+</section>
+
+<section id="panelAssistant" class="card hidden">
+<h1>AI 助理</h1>
+<p class="hint">可以查时间线、人物关系、档案缺口。复杂任务先估算费用，确认后才调用模型；不会修改正式档案。</p>
+<div id="assistantChat" class="chat"></div>
+<textarea id="assistantInput" maxlength="2000" placeholder="例如：帮我梳理目前的人生时间线。" enterkeyhint="send"></textarea>
+<div class="row">
+<span id="acount" class="hint">0 / 2000</span>
+<button id="assistantSend" class="primary" type="button">发送</button>
+</div>
+<p id="assistantMsg" class="msg"></p>
+<div id="assistantPlan" class="result hidden">
+<div id="assistantPlanText" class="plan"></div>
+<div class="budget">
+<label>本次预算上限（CNY）<input id="assistantBudget" type="number" min="0.01" max="5" step="0.01" inputmode="decimal"></label>
+</div>
+<div class="plan-actions">
+<button id="assistantConfirm" class="primary" type="button">确认执行</button>
+<button id="assistantPlanCancel" class="link" type="button">取消</button>
+</div>
+</div>
 </section>
 
 <footer class="foot">
@@ -222,15 +258,22 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   }
   function tab(name) {
     var write = name === 'write';
+    var askTab = name === 'ask';
+    var assistant = name === 'assistant';
     $('tabWrite').className = 'tab' + (write ? ' active' : '');
-    $('tabAsk').className = 'tab' + (write ? '' : ' active');
+    $('tabAsk').className = 'tab' + (askTab ? ' active' : '');
+    $('tabAssistant').className = 'tab' + (assistant ? ' active' : '');
     $('panelWrite').classList.toggle('hidden', !write);
-    $('panelAsk').classList.toggle('hidden', write);
-    if (write) $('content').focus(); else $('question').focus();
+    $('panelAsk').classList.toggle('hidden', !askTab);
+    $('panelAssistant').classList.toggle('hidden', !assistant);
+    if (write) $('content').focus();
+    else if (askTab) $('question').focus();
+    else $('assistantInput').focus();
   }
   function count() {
     $('count').textContent = $('content').value.length + ' / 10000';
     $('qcount').textContent = $('question').value.length + ' / 500';
+    $('acount').textContent = $('assistantInput').value.length + ' / 2000';
   }
   function send() {
     var content = $('content').value.trim();
@@ -356,14 +399,180 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     }).finally(function () { $('ask').disabled = false; });
   }
 
+  var assistantHistory = [];
+  var currentPlan = null;
+
+  function fmtMoney(n) {
+    var x = Number(n || 0);
+    return (Math.round(x * 10000) / 10000).toFixed(4);
+  }
+  function assistantAppend(role, text, sources, meta) {
+    var chat = $('assistantChat');
+    var item = document.createElement('div');
+    item.className = 'msg ' + (role === 'user' ? 'user' : 'assistant');
+    var body = document.createElement('div');
+    body.textContent = text || '';
+    item.appendChild(body);
+    if (meta) {
+      var m = document.createElement('div');
+      m.className = 'meta';
+      m.textContent = meta;
+      item.appendChild(m);
+    }
+    if (sources && sources.length) {
+      var det = document.createElement('details');
+      var sum = document.createElement('summary');
+      sum.textContent = '依据（' + sources.length + ' 条）';
+      det.appendChild(sum);
+      sources.forEach(function (s) {
+        var line = document.createElement('div');
+        line.className = 'source';
+        line.textContent = sourceLine(s);
+        det.appendChild(line);
+      });
+      item.appendChild(det);
+    }
+    chat.appendChild(item);
+    while (chat.children.length > 24) chat.removeChild(chat.firstChild);
+    chat.scrollTop = chat.scrollHeight;
+  }
+  function assistantMeta(d) {
+    var parts = [];
+    if (d.level) parts.push('级别 ' + d.level);
+    if (d.task_id) parts.push('Task ' + d.task_id);
+    if (d.confidence) parts.push('置信 ' + d.confidence);
+    if (d.uncertainty) parts.push('不确定：' + d.uncertainty);
+    if (d.recommended_next && d.recommended_next.length) parts.push('建议：' + d.recommended_next.slice(0, 3).join('；'));
+    if (d.cost) {
+      parts.push('预算 ¥' + fmtMoney(d.cost.budget_cny) + '；实际 ¥' + fmtMoney(d.cost.spent_cny) +
+        '；剩余 ¥' + fmtMoney(d.cost.remaining_cny));
+      if (d.usage) {
+        parts.push('调用 ' + (d.usage.calls || 0) + ' 次；输入 ' + (d.usage.prompt_tokens || 0) +
+          '；输出 ' + (d.usage.completion_tokens || 0) + ' tokens');
+        if (d.usage.estimated) parts.push('部分费用为估算');
+      }
+      if (d.cost.estimated) parts.push('费用含估算');
+    }
+    return parts.join('；');
+  }
+  function renderPlan(d) {
+    var est = d.estimate || {};
+    var model = d.model || {};
+    var lines = [
+      '任务：' + d.question,
+      '级别：' + d.level + '（' + (d.task_type || '') + '）',
+      '数据范围：' + ((d.data_scope || []).join('、') || '云端档案'),
+      '计划：读取云端统计、年度时间线、人物/关系、文档正文与索引、证据、缺口/审核状态；复杂任务分两步分析。',
+      '模型：' + (est.model_display || model.display || '未识别') +
+        '（配置 ' + (est.model_requested || model.requested || 'unset') +
+        ' → 计价 ' + (est.model_priced_as || model.priced_as || 'deepseek-flash') + '）',
+      '价格时段：' + (est.peak ? '高峰' : '非高峰'),
+      '预计调用：' + (est.calls || 0) + ' 次',
+      '预计 Tokens：输入约 ' + (est.input_tokens || 0) + '；输出约 ' + (est.output_tokens || 0),
+      '预计费用：USD ' + fmtMoney(est.usd_low) + '–' + fmtMoney(est.usd_high) +
+        '；CNY ¥' + fmtMoney(est.cny_low) + '–¥' + fmtMoney(est.cny_high),
+      '预算默认：¥' + fmtMoney(d.budget_default_cny) + '（可调 ' + d.budget_min_cny + '–' + d.budget_max_cny + '）',
+      '价格来源：' + (est.price_source || '') + '（访问 ' + (est.price_accessed || '') + '）',
+      '汇率：1 USD ≈ ' + (est.fx_rate || '') + ' CNY（' + (est.fx_source || '') + '，更新 ' + (est.fx_updated || '') + '）',
+      '数据修改：不会；本任务只读分析。',
+      '说明：' + (est.note || '估算不是实际费用。')
+    ];
+    $('assistantPlanText').textContent = lines.join('\n');
+    $('assistantBudget').value = d.budget_default_cny;
+    $('assistantBudget').min = d.budget_min_cny;
+    $('assistantBudget').max = d.budget_max_cny;
+    $('assistantPlan').classList.remove('hidden');
+    currentPlan = d;
+  }
+  function assistantSend() {
+    if (currentPlan) {
+      setMsg('assistantMsg', '请先确认执行或取消当前任务计划。', 'err');
+      return;
+    }
+    var q = $('assistantInput').value.trim();
+    if (!q) { setMsg('assistantMsg', '请输入问题。', 'err'); return; }
+    assistantHistory.push({ role: 'user', content: q });
+    assistantAppend('user', q);
+    $('assistantInput').value = '';
+    count();
+    $('assistantSend').disabled = true;
+    setMsg('assistantMsg', '判断任务类型并检索档案…', '');
+    api('/m/api/assistant/chat', {
+      method: 'POST',
+      body: JSON.stringify({ question: q, history: assistantHistory.slice(-6) })
+    }).then(function (d) {
+      if (d.needs_confirmation) {
+        renderPlan(d);
+        setMsg('assistantMsg', '请核对计划与预算；确认后才会调用模型。', '');
+      } else {
+        var text = d.answer || '本次未生成答案。';
+        assistantAppend('assistant', text, d.sources, assistantMeta(d));
+        assistantHistory.push({ role: 'assistant', content: text });
+        setMsg('assistantMsg', '快速查询完成。', 'ok');
+      }
+    }).catch(function (e) {
+      if (e.message !== 'unauthorized') setMsg('assistantMsg', '助理请求失败：' + e.message, 'err');
+    }).finally(function () { $('assistantSend').disabled = false; });
+  }
+  function assistantConfirm() {
+    if (!currentPlan) return;
+    var budget = parseFloat($('assistantBudget').value);
+    if (!isFinite(budget) || budget < currentPlan.budget_min_cny || budget > currentPlan.budget_max_cny) {
+      setMsg('assistantMsg', '预算需在 ' + currentPlan.budget_min_cny + '–' + currentPlan.budget_max_cny + ' CNY 之间。', 'err');
+      return;
+    }
+    $('assistantConfirm').disabled = true;
+    $('assistantPlanCancel').disabled = true;
+    setMsg('assistantMsg', '执行中…达到预算会停止新的模型调用。', '');
+    api('/m/api/assistant/execute', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: currentPlan.plan_id, budget_cny: budget, confirm: true })
+    }).then(function (d) {
+      var text = d.answer || (d.canceled ? '任务已取消。' :
+        d.stopped_reason === 'budget' ? '预算不足，已停止新的模型调用；已完成的部分见上。' :
+          '本次未生成答案。');
+      assistantAppend('assistant', text, d.sources, assistantMeta(d));
+      assistantHistory.push({ role: 'assistant', content: text });
+      if (d.status === 'completed') setMsg('assistantMsg', '完成。实际费用见上方。', 'ok');
+      else setMsg('assistantMsg', '状态：' + (d.status || 'partial') + (d.stopped_reason ? '；原因：' + d.stopped_reason : '') + '。', 'err');
+      $('assistantPlan').classList.add('hidden');
+      currentPlan = null;
+    }).catch(function (e) {
+      if (e.message !== 'unauthorized') setMsg('assistantMsg', '执行失败：' + e.message + '（计划仍在，可调整预算或取消）', 'err');
+    }).finally(function () {
+      $('assistantConfirm').disabled = false;
+      $('assistantPlanCancel').disabled = false;
+    });
+  }
+  function assistantCancelPlan() {
+    if (!currentPlan) return;
+    var pid = currentPlan.plan_id;
+    setMsg('assistantMsg', '取消中…', '');
+    api('/m/api/assistant/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: pid })
+    }).then(function () {
+      $('assistantPlan').classList.add('hidden');
+      currentPlan = null;
+      setMsg('assistantMsg', '已取消；不会继续新的模型调用。', 'ok');
+    }).catch(function (e) {
+      if (e.message !== 'unauthorized') setMsg('assistantMsg', '取消失败：' + e.message, 'err');
+    });
+  }
+
   $('saveKey').addEventListener('click', connect);
   $('key').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); connect(); } });
   $('tabWrite').addEventListener('click', function () { tab('write'); });
   $('tabAsk').addEventListener('click', function () { tab('ask'); });
+  $('tabAssistant').addEventListener('click', function () { tab('assistant'); });
   $('content').addEventListener('input', count);
   $('question').addEventListener('input', count);
+  $('assistantInput').addEventListener('input', count);
   $('send').addEventListener('click', send);
   $('ask').addEventListener('click', ask);
+  $('assistantSend').addEventListener('click', assistantSend);
+  $('assistantConfirm').addEventListener('click', assistantConfirm);
+  $('assistantPlanCancel').addEventListener('click', assistantCancelPlan);
   $('clearKey').addEventListener('click', function () {
     storeClear();
     activeKey = '';
@@ -376,6 +585,9 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   });
   $('content').addEventListener('keydown', function (e) {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); }
+  });
+  $('assistantInput').addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); assistantSend(); }
   });
 
   activeKey = storeGet();

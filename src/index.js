@@ -4,6 +4,10 @@
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON } from "./mobile-page.js";
+import {
+  AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
+  estimateCallCost, costFromUsage
+} from "./ai-pricing.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -668,7 +672,7 @@ async function aiChatJson(env, system, user, maxTokens = 1500) {
       && data.choices[0].message.content) || "";
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
-    return { ok: true, text, json: parsed };
+    return { ok: true, text, json: parsed, usage: data && data.usage ? data.usage : null, model: data && data.model ? data.model : cfg.model };
   } catch (e) {
     return { ok: false, code: "ai_fetch_error", detail: String(e).slice(0, 200) };
   }
@@ -1504,6 +1508,895 @@ async function mobileAsk(request, env) {
 }
 
 // ================================================================
+// LifeOS AI 助理 V1
+//
+// 复用：askHandler（只读检索）、aiChatJson（模型调用）、lifeos_task（任务追踪）
+// 不新增表、不写正式档案；计划/预算/用量放 KV，任务记录写 lifeos_task。
+// ================================================================
+
+const ASSISTANT_MAX_QUESTION = 2000;
+const ASSISTANT_MAX_HISTORY = 6;
+const ASSISTANT_PLAN_TTL = 3600;
+const ASSISTANT_BUDGET_MIN = 0.01;
+const ASSISTANT_BUDGET_MAX = 5.00;
+const ASSISTANT_CONTEXT_MAX_L2 = 12000;
+const ASSISTANT_CONTEXT_MAX_L3 = 16000;
+
+const ASSISTANT_SYSTEM = [
+  "你是 LifeOS 的 AI 助理，熟悉用户的个人档案。",
+  "只能依据提供的云端统计和档案片段作答；不要编造人物、事件、日期或关系。",
+  "必须区分：档案明确记载、合理归纳、推测；推测必须标注。",
+  "必须区分：全库没有、本次检索片段未包含、已检查足够范围仍无法确认。",
+  "不得把“本次片段没有”说成“全库没有”；不得把没有记录当成没有发生。",
+  "引用来源 ID（EVT/PER/PLC/EVD/DOC）并与结论对应；来源不足要直说。",
+  "不同招考/职位/关系线必须分开陈述，不得混同。",
+  "时间线分析必须区分原始资料覆盖、已入云、可检索正文、已提炼事件、已审核事件。",
+  "人物关系必须保留时间、来源、置信度和不确定性；群聊同现不等于现实关系。",
+  "架构诊断默认只读；只能提出建议，不得声称已修改档案。",
+  "输出 JSON：{\"answer\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[\"\"]}。"
+].join("\n");
+
+const ASSISTANT_OUTLINE_SYSTEM = [
+  "你是 LifeOS 的 AI 助理。先为复杂档案任务制定分析提纲，不要写最终回答。",
+  "只依据提供的云端统计和片段；区分事实、归纳、推测；指出覆盖范围和缺口。",
+  "输出 JSON：{\"outline\":[\"\"],\"key_gaps\":[\"\"],\"source_ids\":[\"\"]}。"
+].join("\n");
+
+function assistantLevel(question) {
+  const q = String(question || "");
+  if (/全面|整体|整个|全部|完整|架构|升级|人生总时间线|人物关系网络|资料利用|下一阶段|长期|系统性|所有/.test(q)) return "L3";
+  if (/人物关系.*缺口|关系.*缺口|检查.*关系/.test(q)) return "L3";
+  const simple = /最新|更新到|最晚|覆盖.*年份|哪些年份|多少|哪一年|谁|基本关系|是什么|状态|多久/.test(q);
+  const analytical = /分析|梳理|缺口|补充|变化|充分利用|评估|计划|整理|检查|对比|阶段|关系线|诊断/.test(q);
+  if (simple && !analytical) return "L1";
+  if (analytical) return "L2";
+  if (/时间线|关系|资料|档案/.test(q)) return "L2";
+  return "L1";
+}
+
+function assistantClampBudget(v, fallback = 0.10) {
+  const n = Number(v);
+  const x = Number.isFinite(n) ? n : fallback;
+  return Math.min(ASSISTANT_BUDGET_MAX, Math.max(ASSISTANT_BUDGET_MIN, Math.round(x * 100) / 100));
+}
+
+function assistantPlanId() {
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return "AS-" + Date.now().toString(36) + "-" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+function assistantTaskId(planId) {
+  return "TASK-ASSIST-" + String(planId).replace(/^AS-/, "");
+}
+
+async function assistantBaseStats(env) {
+  const sql = "SELECT " +
+    "(SELECT COUNT(*) FROM lifeos_event) AS events," +
+    "(SELECT COUNT(*) FROM lifeos_person) AS persons," +
+    "(SELECT COUNT(*) FROM lifeos_place) AS places," +
+    "(SELECT COUNT(*) FROM lifeos_evidence) AS evidence," +
+    "(SELECT COUNT(*) FROM lifeos_document) AS documents," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE body_included=1) AS docs_body," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE body_included=0) AS docs_index," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE date IS NULL OR date='') AS events_no_date," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE evidence_json IS NULL OR evidence_json IN ('[]','','null')) AS events_no_evidence," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE review_status='pending') AS events_pending," +
+    "(SELECT COUNT(*) FROM lifeos_person WHERE review_status='pending') AS persons_pending," +
+    "(SELECT COUNT(*) FROM lifeos_conflict WHERE resolution_status='open') AS conflicts_open," +
+    "(SELECT COUNT(*) FROM lifeos_lead WHERE status='not_searched') AS leads_unsearched," +
+    "(SELECT COUNT(*) FROM lifeos_inbox) AS inbox_total," +
+    "(SELECT COUNT(*) FROM lifeos_inbox WHERE status IN ('pending','awaiting_ai','processing')) AS inbox_open," +
+    "(SELECT COUNT(*) FROM lifeos_task) AS tasks," +
+    "(SELECT MAX(date) FROM lifeos_event WHERE date IS NOT NULL AND date<>'') AS latest_event_date," +
+    "(SELECT MAX(created_at) FROM lifeos_event) AS latest_event_created," +
+    "(SELECT MAX(updated_at) FROM lifeos_document) AS latest_doc_updated," +
+    "(SELECT MAX(processed_at) FROM lifeos_inbox) AS latest_inbox_processed";
+  try { return await env.DB.prepare(sql).first(); } catch { return {}; }
+}
+
+async function assistantYearStats(env) {
+  try {
+    const r = await env.DB.prepare(
+      "SELECT substr(date,1,4) AS year, COUNT(*) AS events, " +
+      "SUM(CASE WHEN evidence_json IS NULL OR evidence_json IN ('[]','','null') THEN 1 ELSE 0 END) AS no_evidence " +
+      "FROM lifeos_event WHERE date IS NOT NULL AND date<>'' " +
+      "GROUP BY substr(date,1,4) ORDER BY year").all();
+    return r.results || [];
+  } catch { return []; }
+}
+
+async function assistantPrecisionStats(env) {
+  try {
+    const r = await env.DB.prepare(
+      "SELECT COALESCE(date_precision,'<null>') AS precision, COUNT(*) AS n " +
+      "FROM lifeos_event GROUP BY 1 ORDER BY n DESC").all();
+    return r.results || [];
+  } catch { return []; }
+}
+
+async function assistantGapStats(env) {
+  const sql = "SELECT " +
+    "(SELECT COUNT(*) FROM lifeos_event e WHERE NOT EXISTS (SELECT 1 FROM lifeos_event_person ep WHERE ep.event_id=e.event_id)) AS events_no_person," +
+    "(SELECT COUNT(*) FROM lifeos_event e WHERE NOT EXISTS (SELECT 1 FROM lifeos_event_place ep WHERE ep.event_id=e.event_id)) AS events_no_place," +
+    "(SELECT COUNT(*) FROM lifeos_person p WHERE NOT EXISTS (SELECT 1 FROM lifeos_event_person ep WHERE ep.per_id=p.per_id)) AS persons_no_event," +
+    "(SELECT COUNT(*) FROM lifeos_person p WHERE evidence_json IS NULL OR evidence_json IN ('[]','','null')) AS persons_no_evidence," +
+    "(SELECT COUNT(*) FROM lifeos_place p WHERE NOT EXISTS (SELECT 1 FROM lifeos_event_place ep WHERE ep.plc_id=p.plc_id)) AS places_no_event," +
+    "(SELECT COUNT(*) FROM lifeos_place p WHERE evidence_json IS NULL OR evidence_json IN ('[]','','null')) AS places_no_evidence," +
+    "(SELECT COUNT(*) FROM lifeos_evidence WHERE sha256 IS NULL OR sha256='') AS evidence_no_sha," +
+    "(SELECT COUNT(*) FROM lifeos_evidence WHERE backup_level IS NULL OR backup_level='') AS evidence_no_backup," +
+    "(SELECT COUNT(*) FROM lifeos_source_segment WHERE resolvable=0) AS segments_unresolvable," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE entity_id IS NULL OR entity_id='') AS docs_no_entity," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE body_included=1 AND (entity_id IS NULL OR entity_id='')) AS docs_body_no_entity";
+  try { return await env.DB.prepare(sql).first(); } catch { return {}; }
+}
+
+async function assistantArchitectureStats(env) {
+  const sql = "SELECT " +
+    "(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'_cf_KV') AS tables," +
+    "(SELECT COUNT(*) FROM d1_migrations) AS migrations," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE entity_type IS NULL OR entity_type='') AS docs_no_entity_type," +
+    "(SELECT COUNT(*) FROM lifeos_document WHERE entity_id IS NULL OR entity_id='') AS docs_no_entity_id," +
+    "(SELECT COUNT(*) FROM lifeos_source_segment WHERE resolvable=0) AS segments_unresolvable," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE source_ref IS NULL OR source_ref='') AS events_no_source," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE source_ref LIKE 'SELF-%') AS events_self," +
+    "(SELECT COUNT(*) FROM lifeos_event WHERE source_ref LIKE 'DS:%') AS events_ds," +
+    "(SELECT COUNT(*) FROM lifeos_evidence WHERE backup_level IS NULL OR backup_level='') AS evidence_no_backup," +
+    "(SELECT COUNT(*) FROM lifeos_conflict WHERE resolution_status='open') AS open_conflicts," +
+    "(SELECT COUNT(*) FROM test_auth_log) AS auth_log";
+  try { return await env.DB.prepare(sql).first(); } catch { return {}; }
+}
+
+async function assistantCloudDrafts(env) {
+  try {
+    const r = await env.DB.prepare(
+      "SELECT event_id,title,date,status,review_status,source_ref,created_at " +
+      "FROM lifeos_event WHERE event_id LIKE 'EVT-CLOUD-%' OR source_ref LIKE 'INBOX:%' " +
+      "ORDER BY created_at DESC LIMIT 10").all();
+    return r.results || [];
+  } catch { return []; }
+}
+
+async function assistantPersonContext(env, question) {
+  const q = String(question || "");
+  let persons = [];
+  // 先按“问题中直接出现的姓名/别名”匹配；避免测试标记或长问题把姓名挤出 askTerms 上限。
+  try {
+    const all = await env.DB.prepare(
+      "SELECT per_id, canonical_name, display_name, aliases_json, relation, relation_group, " +
+      "confidence, confidence_json, review_status, v4_path FROM lifeos_person LIMIT 200").all();
+    const direct = (all.results || []).filter((p) => {
+      const names = [p.canonical_name, p.display_name].filter(Boolean);
+      try { JSON.parse(p.aliases_json || "[]").forEach((x) => names.push(String(x))); } catch { /* ignore */ }
+      return names.some((n) => {
+        const full = String(n || "").trim();
+        const base = full.replace(/[（(].*?[）)]/g, "").trim();
+        return (full.length >= 2 && q.includes(full)) || (base.length >= 2 && q.includes(base));
+      });
+    }).slice(0, 3);
+    if (direct.length) persons = direct;
+  } catch { /* fallback to terms */ }
+
+  if (!persons.length) {
+    const terms = askTerms(question).filter((t) => t.length >= 2 && !/^\d+$/.test(t)).slice(0, 8);
+    if (!terms.length) return { persons: [], context: "", sources: [], counts: { persons: 0 } };
+    const parts = [];
+    const binds = [];
+    for (const t of terms) {
+      binds.push("%" + t + "%");
+      parts.push("canonical_name LIKE ?" + binds.length + " OR aliases_json LIKE ?" + binds.length);
+    }
+    try {
+      const r = await env.DB.prepare(
+        "SELECT per_id, canonical_name, display_name, aliases_json, relation, relation_group, confidence, " +
+        "confidence_json, review_status, v4_path FROM lifeos_person WHERE (" + parts.join(" OR ") + ") LIMIT 5"
+      ).bind(...binds).all();
+      persons = r.results || [];
+    } catch { persons = []; }
+  }
+  if (!persons.length) return { persons: [], context: "", sources: [], counts: { persons: 0 } };
+  const lines = [];
+  const sources = [];
+  for (const p of persons) {
+    let ev = [], pl = [], ed = [];
+    try {
+      const r = await env.DB.prepare(
+        "SELECT e.event_id,e.title,e.date,e.status,e.review_status,e.source_ref " +
+        "FROM lifeos_event_person ep JOIN lifeos_event e ON e.event_id=ep.event_id " +
+        "WHERE ep.per_id=?1 ORDER BY e.date DESC LIMIT 8").bind(p.per_id).all();
+      ev = r.results || [];
+    } catch { /* ignore */ }
+    try {
+      const r = await env.DB.prepare(
+        "SELECT pl.plc_id,pl.name,pl.place_type,pl.period FROM lifeos_place_person pp " +
+        "JOIN lifeos_place pl ON pl.plc_id=pp.plc_id WHERE pp.per_id=?1 LIMIT 6").bind(p.per_id).all();
+      pl = r.results || [];
+    } catch { /* ignore */ }
+    try {
+      const r = await env.DB.prepare(
+        "SELECT evd_id,title,evidence_type FROM lifeos_evidence WHERE related_people_json LIKE ?1 LIMIT 6"
+      ).bind("%" + p.per_id + "%").all();
+      ed = r.results || [];
+    } catch { /* ignore */ }
+    lines.push("【人物】" + p.per_id + "｜" + p.canonical_name + "｜关系:" + (p.relation || "未登记") +
+      "｜置信:" + (p.confidence || "未填") + "｜审核:" + p.review_status);
+    if (p.confidence_json) lines.push("  置信明细:" + String(p.confidence_json).slice(0, 300));
+    if (ev.length) lines.push("  相关事件:" + ev.map((x) => x.event_id + " " + (x.date || "时间未定") + " " + x.title).join("；"));
+    if (pl.length) lines.push("  相关地点:" + pl.map((x) => x.plc_id + " " + x.name).join("；"));
+    if (ed.length) lines.push("  相关证据:" + ed.map((x) => x.evd_id + " " + x.title).join("；"));
+    sources.push({ type: "person", id: p.per_id, title: p.canonical_name, source_path: p.v4_path });
+    ev.forEach((x) => sources.push({ type: "event", id: x.event_id, title: x.title, source_ref: x.source_ref || null }));
+    ed.forEach((x) => sources.push({ type: "evidence", id: x.evd_id, title: x.title }));
+  }
+  return {
+    persons,
+    context: lines.join("\n"),
+    sources,
+    counts: { persons: persons.length }
+  };
+}
+
+async function assistantAskFactual(env, question) {
+  try {
+    const req = new Request("https://assistant.internal/api/ask", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question, mode: "factual" })
+    });
+    const res = await askHandler(req, env);
+    if (!res.ok) return { ok: false, code: "ask_http_" + res.status, context: "", sources: [], counts: {} };
+    return await res.json();
+  } catch {
+    return { ok: false, code: "ask_error", context: "", sources: [], counts: {} };
+  }
+}
+
+async function assistantBuildContext(env, question, level) {
+  const maxChars = level === "L3" ? ASSISTANT_CONTEXT_MAX_L3 : ASSISTANT_CONTEXT_MAX_L2;
+  const stats = await assistantBaseStats(env);
+  const years = await assistantYearStats(env);
+  const precision = await assistantPrecisionStats(env);
+  const gap = await assistantGapStats(env);
+  const arch = (level === "L3" && /架构|升级|结构|数据/.test(question)) ? await assistantArchitectureStats(env) : null;
+  const drafts = await assistantCloudDrafts(env);
+  const person = await assistantPersonContext(env, question);
+  const ask = await assistantAskFactual(env, question);
+
+  const lines = [];
+  lines.push("【读取范围】以下仅是本次从云端 D1 读取的统计和检索片段，不是全库，也不包含未上云的原始文件。");
+  lines.push("【规模】事件 " + (stats.events || 0) + "；人物 " + (stats.persons || 0) +
+    "；地点 " + (stats.places || 0) + "；证据 " + (stats.evidence || 0) +
+    "；文档 " + (stats.documents || 0) + "（有正文 " + (stats.docs_body || 0) +
+    "，仅索引 " + (stats.docs_index || 0) + "）");
+  lines.push("【审核/缺口】事件待审 " + (stats.events_pending || 0) + "；人物待审 " +
+    (stats.persons_pending || 0) + "；开放冲突 " + (stats.conflicts_open || 0) +
+    "；未检索线索 " + (stats.leads_unsearched || 0) + "；Inbox 待处理 " + (stats.inbox_open || 0));
+  lines.push("【最新】事件日期 " + (stats.latest_event_date || "无") +
+    "；事件写入 " + (stats.latest_event_created || "无") +
+    "；文档更新 " + (stats.latest_doc_updated || "无") +
+    "；Inbox 处理 " + (stats.latest_inbox_processed || "无"));
+  if (years.length) {
+    lines.push("【年度事件】" + years.map((x) => x.year + ":" + x.events + "（无证据" + x.no_evidence + "）").join("；"));
+  }
+  if (precision.length) {
+    lines.push("【日期精度】" + precision.map((x) => x.precision + ":" + x.n).join("；"));
+  }
+  if (drafts.length) {
+    lines.push("【云端草稿】" + drafts.map((x) => x.event_id + " " + (x.status || "") + "/" + (x.review_status || "") + " 来源:" + (x.source_ref || "")).join("；"));
+  }
+  if (gap && Object.keys(gap).length) {
+    lines.push("【缺口统计】" + [
+      "事件无人物=" + (gap.events_no_person || 0),
+      "事件无地点=" + (gap.events_no_place || 0),
+      "人物无事件=" + (gap.persons_no_event || 0),
+      "人物无证据=" + (gap.persons_no_evidence || 0),
+      "地点无事件=" + (gap.places_no_event || 0),
+      "证据无SHA=" + (gap.evidence_no_sha || 0),
+      "证据无备份级别=" + (gap.evidence_no_backup || 0),
+      "段落不可解析=" + (gap.segments_unresolvable || 0),
+      "文档无实体关联=" + (gap.docs_no_entity || 0)
+    ].join("；"));
+  }
+  if (arch && Object.keys(arch).length) {
+    lines.push("【架构检查】" + [
+      "业务表=" + (arch.tables || 0),
+      "迁移记录=" + (arch.migrations || 0),
+      "文档无entity_type=" + (arch.docs_no_entity_type || 0),
+      "文档无entity_id=" + (arch.docs_no_entity_id || 0),
+      "事件无source_ref=" + (arch.events_no_source || 0),
+      "事件指向SELF=" + (arch.events_self || 0),
+      "事件指向DS=" + (arch.events_ds || 0),
+      "开放冲突=" + (arch.open_conflicts || 0)
+    ].join("；"));
+  }
+  if (person.context) lines.push(person.context);
+  if (ask && ask.context) lines.push("【检索片段】\n" + String(ask.context).slice(0, 6500));
+
+  let context = lines.join("\n\n");
+  if (context.length > maxChars) context = context.slice(0, maxChars) + "\n…（本次上下文已截断）";
+  const allSources = [];
+  const seen = new Set();
+  const addSource = (s) => {
+    if (!s || !s.id) return;
+    const key = s.type + ":" + s.id;
+    if (seen.has(key)) return;
+    seen.add(key);
+    allSources.push(s);
+  };
+  (ask && ask.sources ? ask.sources : []).forEach(addSource);
+  person.sources.forEach(addSource);
+  addSource({ type: "stat", id: "archive_overview", title: "LifeOS 云端统计（当前读取，非实体来源）" });
+  if (gap && Object.keys(gap).length) addSource({ type: "stat", id: "archive_gaps", title: "档案缺口统计（当前读取）" });
+  if (arch && Object.keys(arch).length) addSource({ type: "stat", id: "architecture_health", title: "架构/数据健康统计（当前读取）" });
+
+  return {
+    context,
+    sources: allSources,
+    counts: {
+      events: Number(ask && ask.counts && ask.counts.events || 0),
+      persons: Number(ask && ask.counts && ask.counts.persons || 0) + person.counts.persons,
+      docs: Number(ask && ask.counts && ask.counts.docs || 0),
+      evidences: Number(ask && ask.counts && ask.counts.evidences || 0),
+      stats_events: Number(stats.events || 0),
+      stats_persons: Number(stats.persons || 0)
+    },
+    context_chars: context.length,
+    stats,
+    years,
+    gap,
+    arch,
+    person,
+    ask
+  };
+}
+
+function assistantSourceLine(s) {
+  return (s && s.type ? s.type : "source") + " · " + (s && s.id ? s.id : "") +
+    (s && s.title ? " · " + s.title : "");
+}
+
+function assistantZeroUsage() {
+  return { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0 };
+}
+
+async function assistantL1(env, question) {
+  const stats = await assistantBaseStats(env);
+  const years = await assistantYearStats(env);
+  const sources = [];
+  const add = (s) => { if (s && s.id && !sources.find((x) => x.type === s.type && x.id === s.id)) sources.push(s); };
+  let answer = "";
+
+  if (/最新|更新到|最晚/.test(question)) {
+    answer = "云端事件日期最新为 " + (stats.latest_event_date || "无") +
+      "；事件记录最新写入 " + (stats.latest_event_created || "无") +
+      "；文档最新更新 " + (stats.latest_doc_updated || "无") +
+      "；Inbox 最新处理 " + (stats.latest_inbox_processed || "无") +
+      "。注意：事件日期最新不等于资料整理最新；后两者更晚时，说明有文档/Inbox 更新但尚未提炼成事件。";
+    add({ type: "stat", id: "archive_overview", title: "LifeOS 云端统计（当前读取）" });
+  } else if (/覆盖.*年份|哪些年份|年份.*覆盖|时间线.*覆盖/.test(question)) {
+    answer = years.length
+      ? "当前有日期记录的年份：" + years.map((x) => x.year + "（" + x.events + " 条）").join("、") +
+        "；无日期事件 " + (stats.events_no_date || 0) + " 条。未列出的年份只表示当前事件表没有日期记录，不代表没有发生。"
+      : "当前事件表没有可统计的日期记录；这不代表没有发生，只代表尚未提炼出有日期的事件。";
+    add({ type: "stat", id: "timeline_years", title: "年度事件统计（当前读取）" });
+  } else {
+    const p = await assistantPersonContext(env, question);
+    if (p.persons.length) {
+      if (p.persons.length === 1) {
+        const x = p.persons[0];
+        answer = "已找到 " + x.per_id + "｜" + x.canonical_name + "｜关系：" + (x.relation || "未登记") +
+          "｜置信：" + (x.confidence || "未填") + "｜审核：" + x.review_status +
+          "。相关事件与证据见下方来源；关系描述如为推测，已保留不确定性。";
+      } else {
+        answer = "匹配到多个人物：" + p.persons.map((x) => x.per_id + " " + x.canonical_name).join("、") +
+          "。请补充具体姓名或 PER ID，以免把不同人物混在一起。";
+      }
+      p.sources.forEach(add);
+    } else {
+      const ask = await assistantAskFactual(env, question);
+      if (ask && ask.context) {
+        answer = "本次快速检索到 " + (ask.sources ? ask.sources.length : 0) +
+          " 条依据。以下为档案片段，仅供快速查看：\n" + String(ask.context).slice(0, 900);
+        (ask.sources || []).forEach(add);
+      } else {
+        answer = "本次检索未找到相关档案（不代表全库没有；可能是关键词或覆盖范围限制）。";
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    level: "L1",
+    needs_confirmation: false,
+    question,
+    answer,
+    evidence: sources.map((s) => s.id).filter(Boolean),
+    uncertainty: "快速查询只读取当前检索范围；未列出的内容不代表不存在。",
+    confidence: "medium",
+    recommended_next: [],
+    sources,
+    usage: assistantZeroUsage(),
+    cost: { usd: 0, cny: 0, estimated: true, note: "L1 快速查询；未调用模型" },
+    task_id: null,
+    model: null,
+    context_chars: 0,
+    counts: null
+  };
+}
+
+async function assistantCreatePlan(env, question, history) {
+  const level = assistantLevel(question);
+  if (level === "L1") return assistantL1(env, question);
+  const built = await assistantBuildContext(env, question, level);
+  const model = resolveModel(env.AI_MODEL);
+  const peak = isPeak();
+  const calls = level === "L3" ? 2 : 1;
+  const perInput = Math.ceil(built.context_chars / 1.6) + 500;
+  const inputTokens = level === "L3" ? perInput + (perInput + 800) : perInput;
+  const outputTokens = level === "L3" ? 3450 : 1600;
+  const cost = estimateCallCost(inputTokens, outputTokens, model.canonical, peak, 0);
+  const low = Math.max(0.0001, Math.round(cost.cny * 0.7 * 10000) / 10000);
+  const high = Math.max(0.0002, Math.round(cost.cny * 1.3 * 10000) / 10000);
+  const budgetDefault = assistantClampBudget(
+    Math.max(level === "L3" ? 0.10 : 0.05, Math.ceil(high * 2 * 100) / 100),
+    0.10
+  );
+  const planId = assistantPlanId();
+  const createdAt = inboxNow();
+  const plan = {
+    id: planId, level, question, history: sanitizeAssistantHistory(history),
+    created_at: createdAt, status: "awaiting_confirmation",
+    model_requested: env.AI_MODEL || "(unset)",
+    model_canonical: model.canonical,
+    peak,
+    context_chars: built.context_chars,
+    counts: built.counts,
+    estimate: {
+      calls, input_tokens: inputTokens, output_tokens: outputTokens,
+      cache_hit_assumption: "0%（保守，不假设缓存命中）",
+      usd: cost.usd, cny: cost.cny,
+      usd_low: Math.round(cost.usd * 0.7 * 1e6) / 1e6,
+      usd_high: Math.round(cost.usd * 1.3 * 1e6) / 1e6,
+      cny_low: low, cny_high: high,
+      model_requested: env.AI_MODEL || "(unset)",
+      model_priced_as: model.canonical,
+      model_display: model.display,
+      model_alias_note: model.alias_note,
+      peak,
+      price_source: AI_PRICING_META.source,
+      price_accessed: AI_PRICING_META.accessed,
+      fx_rate: AI_PRICING_META.fx.usd_cny,
+      fx_source: AI_PRICING_META.fx.source,
+      fx_updated: AI_PRICING_META.fx.updated,
+      note: "估算区间，不是实际费用；实际以 API usage 和官方账单为准。缓存命中按 0% 保守估算。"
+    },
+    budget_default_cny: budgetDefault,
+    budget_min_cny: ASSISTANT_BUDGET_MIN,
+    budget_max_cny: ASSISTANT_BUDGET_MAX
+  };
+  try {
+    await env.KV.put("assistant:plan:" + planId, JSON.stringify(plan), { expirationTtl: ASSISTANT_PLAN_TTL });
+  } catch {
+    return err("plan_store_failed", 503);
+  }
+  return {
+    ok: true,
+    level,
+    needs_confirmation: true,
+    plan_id: planId,
+    task_type: level === "L3" ? "deep_archive_analysis" : "multi_source_analysis",
+    question,
+    data_scope: level === "L3"
+      ? ["云端统计", "年度时间线", "人物与关系", "文档正文/索引", "证据", "档案缺口", "架构健康", "Inbox/审核状态"]
+      : ["云端统计", "年度时间线", "人物与关系", "文档正文/索引", "证据", "Inbox/审核状态"],
+    tools: ["archive_overview", "timeline_years", "person_context", "gap_scan", "cloud_drafts", "ask_retrieval"],
+    estimate: plan.estimate,
+    budget_default_cny: budgetDefault,
+    budget_min_cny: ASSISTANT_BUDGET_MIN,
+    budget_max_cny: ASSISTANT_BUDGET_MAX,
+    context_chars: built.context_chars,
+    counts: built.counts,
+    model: { requested: plan.model_requested, priced_as: model.canonical, display: model.display, alias_note: model.alias_note },
+    sources_preview: built.sources.slice(0, 8),
+    note: "深度/综合分析不会在确认前调用模型；确认后才按预算执行。"
+  };
+}
+
+function sanitizeAssistantHistory(history) {
+  if (!Array.isArray(history)) return [];
+  return history.slice(-ASSISTANT_MAX_HISTORY).map((m) => ({
+    role: m && m.role === "assistant" ? "assistant" : "user",
+    content: String(m && m.content ? m.content : "").slice(0, 1000)
+  })).filter((m) => m.content);
+}
+
+async function assistantChat(request, env) {
+  const rl = await mobileRateLimit(env, request, "assistant_chat", 12);
+  if (!rl.allowed) return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (!question) return err("missing_field", 400, { field: "question" });
+  if (question.length > ASSISTANT_MAX_QUESTION) {
+    return err("question_too_large", 413, { max_chars: ASSISTANT_MAX_QUESTION });
+  }
+  const history = sanitizeAssistantHistory(body.history);
+  try {
+    const out = await assistantCreatePlan(env, question, history);
+    return json(out);
+  } catch (e) {
+    return err("assistant_error", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+async function assistantExecute(request, env) {
+  const rl = await mobileRateLimit(env, request, "assistant_execute", 6);
+  if (!rl.allowed) return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const planId = typeof body.plan_id === "string" ? body.plan_id.trim() : "";
+  if (!planId) return err("missing_field", 400, { field: "plan_id" });
+  if (body.confirm !== true) return err("confirmation_required", 400);
+  const key = "assistant:plan:" + planId;
+  let plan;
+  try {
+    const raw = await env.KV.get(key);
+    if (!raw) return err("plan_not_found", 404);
+    plan = JSON.parse(raw);
+  } catch { return err("plan_not_found", 404); }
+  if (plan.status !== "awaiting_confirmation") return err("plan_not_awaiting", 409, { status: plan.status });
+  const budget = assistantClampBudget(body.budget_cny, plan.budget_default_cny);
+  const low = Number(plan.estimate && plan.estimate.cny_low || 0);
+  if (budget < low) {
+    return err("budget_too_low", 400, {
+      budget_cny: budget, estimated_low_cny: low,
+      message: "预算低于保守估算下限；未调用模型。可提高预算或缩小任务范围。"
+    });
+  }
+
+  const taskId = assistantTaskId(plan.id);
+  const now = inboxNow();
+  const taskName = "AI 助理：" + String(plan.question).slice(0, 40);
+  const scope = JSON.stringify({
+    level: plan.level, plan_id: plan.id, context_chars: plan.context_chars,
+    budget_cny: budget, model: plan.model_canonical, peak: plan.peak
+  });
+  let ins;
+  try {
+    ins = await env.DB.prepare(
+      "INSERT OR IGNORE INTO lifeos_task (task_id,name,goal,source,client,agent,model,started_at,status,scope,task_type,input_reference,created_at) " +
+      "VALUES (?1,?2,?3,'user_instruction','iPhone/PWA','cloud-agent',?4,?5,'running',?6,'assistant',?7,?5)"
+    ).bind(taskId, taskName, plan.question, plan.model_canonical, now, scope, "assistant:" + plan.id).run();
+  } catch (e) {
+    return err("task_create_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+  if (!ins || !ins.meta || Number(ins.meta.changes) !== 1) {
+    return err("already_started", 409, { task_id: taskId });
+  }
+  plan.status = "executing";
+  plan.task_id = taskId;
+  plan.budget_cny = budget;
+  plan.started_at = now;
+  try { await env.KV.put(key, JSON.stringify(plan), { expirationTtl: ASSISTANT_PLAN_TTL }); } catch { /* ignore */ }
+
+  const finishTask = async (status, summary, error, result) => {
+    try {
+      await env.DB.prepare(
+        "UPDATE lifeos_task SET status=?1, finished_at=?2, result_summary=?3, result=?4, " +
+        "produced='assistant_answer', output_reference=?5, error=?6, needs_review=0 WHERE task_id=?7"
+      ).bind(status, inboxNow(), String(summary || "").slice(0, 500), JSON.stringify(result || {}),
+        "assistant:" + plan.id, error ? String(error).slice(0, 300) : null, taskId).run();
+    } catch { /* ignore */ }
+  };
+  const updatePlan = async (status, extra = {}) => {
+    plan.status = status;
+    Object.assign(plan, extra);
+    try { await env.KV.put(key, JSON.stringify(plan), { expirationTtl: ASSISTANT_PLAN_TTL }); } catch { /* ignore */ }
+  };
+
+  let built;
+  try {
+    built = await assistantBuildContext(env, plan.question, plan.level);
+  } catch (e) {
+    await finishTask("failed", "读取档案上下文失败", String(e), { level: plan.level, plan_id: plan.id });
+    await updatePlan("failed", { error: "context_failed" });
+    return err("context_failed", 500, { task_id: taskId });
+  }
+
+  const model = resolveModel(plan.model_canonical);
+  const peak = isPeak();
+  const spent = {
+    usd: 0, cny: 0, calls: 0,
+    prompt_tokens: 0, completion_tokens: 0,
+    cache_hit_tokens: 0, cache_miss_tokens: 0, estimated: false
+  };
+  const callLog = [];
+  const budgetUsd = budget / AI_PRICING_META.fx.usd_cny;
+  const checkCanceled = async () => {
+    try {
+      const raw = await env.KV.get(key);
+      if (!raw) return false;
+      const cur = JSON.parse(raw);
+      return cur.status === "canceled";
+    } catch { return false; }
+  };
+  const postCallStop = async () => {
+    if (await checkCanceled()) return "canceled";
+    if (spent.cny > budget) return "budget";
+    return null;
+  };
+
+  const runCall = async (label, system, user, maxTokens) => {
+    if (await checkCanceled()) return { canceled: true };
+    const inputEst = Math.ceil(String(user).length / 1.6) + 400;
+    const est = estimateCallCost(inputEst, maxTokens, model.canonical, peak, 0);
+    if (spent.cny + est.cny * 1.2 > budget) {
+      return { budget: true, estimate: est };
+    }
+    let ai = await aiChatJson(env, system, user, maxTokens);
+    let failedCharge = 0;
+    if (!ai.ok) {
+      // 失败重试的保守计费：无 usage 时按本次估算计入预算
+      failedCharge += est.cny;
+      spent.cny += est.cny;
+      spent.usd += est.usd;
+      spent.calls += 1;
+      spent.estimated = true;
+      callLog.push({ label, ok: false, code: ai.code || "ai_error", cost: est, charged_estimated: true });
+      if (await checkCanceled()) return { canceled: true, failed: true };
+      const est2 = estimateCallCost(inputEst, maxTokens, model.canonical, peak, 0);
+      if (spent.cny + est2.cny * 1.2 > budget) {
+        return { budget: true, failed: true, error: ai.code || "ai_error", estimate: est2 };
+      }
+      ai = await aiChatJson(env, system, user, maxTokens);
+      if (!ai.ok) {
+        spent.cny += est2.cny;
+        spent.usd += est2.usd;
+        spent.calls += 1;
+        spent.estimated = true;
+        callLog.push({ label, ok: false, code: ai.code || "ai_error", cost: est2, charged_estimated: true });
+        return { failed: true, error: ai.code || "ai_error" };
+      }
+    }
+    const cost = ai.usage ? costFromUsage(ai.usage, model.canonical, peak) : est;
+    if (!ai.usage) spent.estimated = true;
+    spent.cny += cost.cny;
+    spent.usd += cost.usd;
+    spent.calls += 1;
+    if (ai.usage) {
+      spent.prompt_tokens += Number(ai.usage.prompt_tokens || 0);
+      spent.completion_tokens += Number(ai.usage.completion_tokens || 0);
+      spent.cache_hit_tokens += Number(ai.usage.prompt_cache_hit_tokens || 0);
+      spent.cache_miss_tokens += Number(ai.usage.prompt_cache_miss_tokens || 0);
+    }
+    callLog.push({ label, ok: true, model: ai.model || model.canonical, usage: ai.usage || null, cost, charged_estimated: failedCharge > 0 });
+    return { ok: true, ai, cost };
+  };
+
+  const historyText = (plan.history || []).map((m) =>
+    (m.role === "assistant" ? "助理：" : "用户：") + String(m.content).slice(0, 300)
+  ).join("\n").slice(0, 1800);
+  const baseUser = "问题：" + plan.question + "\n" +
+    (historyText ? "最近对话（仅辅助理解指代，不得当作档案事实）：\n" + historyText + "\n" : "") +
+    "\n档案上下文：\n" + built.context;
+
+  let answer = "";
+  let evidence = [];
+  let uncertainty = "";
+  let confidence = "";
+  let recommended = [];
+  let stoppedReason = null;
+  let aiFailure = null;
+  const extractAnswer = (ai) => {
+    let j = ai && ai.json ? ai.json : null;
+    if (!j) {
+      try { j = JSON.parse(String(ai && ai.text || "")); } catch { j = null; }
+    }
+    let a = j && typeof j.answer === "string" ? j.answer : String(ai && ai.text || "");
+    let ev = j && Array.isArray(j.evidence) ? j.evidence : [];
+    let un = j && typeof j.uncertainty === "string" ? j.uncertainty : "";
+    let cf = j && typeof j.confidence === "string" ? j.confidence : "";
+    let rn = j && Array.isArray(j.recommended_next) ? j.recommended_next : [];
+    // 模型偶尔会把整个 JSON 再塞进 answer 字符串；解析一层。
+    const t = String(a || "").trim();
+    if (t.startsWith("{")) {
+      try {
+        const n = JSON.parse(t);
+        if (n && typeof n.answer === "string") {
+          a = n.answer;
+          if (Array.isArray(n.evidence)) ev = n.evidence;
+          if (typeof n.uncertainty === "string") un = n.uncertainty;
+          if (typeof n.confidence === "string") cf = n.confidence;
+          if (Array.isArray(n.recommended_next)) rn = n.recommended_next;
+        }
+      } catch { /* keep raw */ }
+    }
+    return { answer: String(a || "").slice(0, 9000), evidence: ev, uncertainty: un, confidence: cf, recommended: rn };
+  };
+
+  if (plan.level === "L3") {
+    const outlineCall = await runCall("outline", ASSISTANT_OUTLINE_SYSTEM,
+      "问题：" + plan.question + "\n\n档案上下文：\n" + built.context, 650);
+    if (outlineCall.canceled) {
+      stoppedReason = "canceled";
+    } else if (outlineCall.budget) {
+      stoppedReason = "budget";
+    } else if (outlineCall.failed) {
+      stoppedReason = "error";
+      aiFailure = outlineCall.error;
+    } else {
+      const stopAfterOutline = await postCallStop();
+      if (stopAfterOutline) {
+        stoppedReason = stopAfterOutline;
+      } else {
+        const outline = outlineCall.ai.json || { outline: [String(outlineCall.ai.text || "").slice(0, 800)] };
+        const finalCall = await runCall("final", ASSISTANT_SYSTEM,
+          baseUser + "\n\n分析提纲（只作结构，不是事实来源）：\n" + JSON.stringify(outline).slice(0, 1800), 2800);
+        if (finalCall.canceled) stoppedReason = "canceled";
+        else if (finalCall.budget) stoppedReason = "budget";
+        else if (finalCall.failed) { stoppedReason = "error"; aiFailure = finalCall.error; }
+        else {
+          const parsed = extractAnswer(finalCall.ai);
+          answer = parsed.answer; evidence = parsed.evidence;
+          uncertainty = parsed.uncertainty; confidence = parsed.confidence; recommended = parsed.recommended;
+          const stopAfterFinal = await postCallStop();
+          if (stopAfterFinal) stoppedReason = stopAfterFinal;
+        }
+      }
+    }
+  } else {
+    const call = await runCall("analysis", ASSISTANT_SYSTEM, baseUser, 1600);
+    if (call.canceled) stoppedReason = "canceled";
+    else if (call.budget) stoppedReason = "budget";
+    else if (call.failed) { stoppedReason = "error"; aiFailure = call.error; }
+    else {
+      const parsed = extractAnswer(call.ai);
+      answer = parsed.answer; evidence = parsed.evidence;
+      uncertainty = parsed.uncertainty; confidence = parsed.confidence; recommended = parsed.recommended;
+      const stopAfterCall = await postCallStop();
+      if (stopAfterCall) stoppedReason = stopAfterCall;
+    }
+  }
+
+  const remaining = Math.max(0, Math.round((budget - spent.cny) * 10000) / 10000);
+  const status = stoppedReason === "canceled" ? "canceled"
+    : stoppedReason === "budget" ? "partial"
+      : stoppedReason === "error" ? "partial" : "completed";
+  const result = {
+    level: plan.level, plan_id: plan.id, question: plan.question,
+    answer, evidence, uncertainty, confidence, recommended_next: recommended,
+    sources_count: built.sources.length, context_chars: built.context_chars,
+    usage: {
+      calls: spent.calls,
+      prompt_tokens: spent.prompt_tokens,
+      completion_tokens: spent.completion_tokens,
+      cache_hit_tokens: spent.cache_hit_tokens,
+      cache_miss_tokens: spent.cache_miss_tokens,
+      estimated: spent.estimated
+    },
+    cost: {
+      currency: "CNY", budget_cny: budget, spent_cny: spent.cny, remaining_cny: remaining,
+      spent_usd: spent.usd, budget_usd: Math.round(budgetUsd * 1e6) / 1e6,
+      peak, model: model.canonical, price_source: AI_PRICING_META.source,
+      fx_rate: AI_PRICING_META.fx.usd_cny, fx_source: AI_PRICING_META.fx.source,
+      fx_updated: AI_PRICING_META.fx.updated, estimated: spent.estimated
+    },
+    calls: callLog,
+    stopped_reason: stoppedReason,
+    error: aiFailure,
+    budget_cny: budget
+  };
+  const summary = answer || (stoppedReason === "budget" ? "预算不足，已停止新的模型调用" :
+    stoppedReason === "canceled" ? "用户取消，已停止后续模型调用" :
+      aiFailure ? "模型调用失败" : "未生成答案");
+  await finishTask(status, summary, aiFailure || stoppedReason, result);
+  await updatePlan(status, { finished_at: inboxNow(), cost: result.cost, usage: result.usage, stopped_reason: stoppedReason });
+
+  return json({
+    ok: status === "completed",
+    status,
+    level: plan.level,
+    plan_id: plan.id,
+    task_id: taskId,
+    answer: answer || null,
+    evidence,
+    uncertainty,
+    confidence,
+    recommended_next: recommended,
+    sources: built.sources,
+    usage: result.usage,
+    cost: result.cost,
+    calls: callLog,
+    stopped_reason: stoppedReason,
+    canceled: stoppedReason === "canceled",
+    error: aiFailure,
+    budget_cny: budget,
+    note: status === "completed"
+      ? "实际用量与费用来自本次 API usage；如 usage 缺失则为保守估算。"
+      : "任务未完整完成；已保留已完成结果，未继续新的模型调用。"
+  });
+}
+
+async function assistantCancel(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const planId = typeof body.plan_id === "string" ? body.plan_id.trim() : "";
+  if (!planId) return err("missing_field", 400, { field: "plan_id" });
+  const key = "assistant:plan:" + planId;
+  let plan;
+  try {
+    const raw = await env.KV.get(key);
+    if (!raw) return err("plan_not_found", 404);
+    plan = JSON.parse(raw);
+  } catch { return err("plan_not_found", 404); }
+  if (plan.status === "completed" || plan.status === "failed") {
+    return err("plan_already_finished", 409, { status: plan.status });
+  }
+  plan.status = "canceled";
+  plan.canceled_at = inboxNow();
+  try { await env.KV.put(key, JSON.stringify(plan), { expirationTtl: ASSISTANT_PLAN_TTL }); } catch { /* ignore */ }
+  if (plan.task_id) {
+    try {
+      await env.DB.prepare(
+        "UPDATE lifeos_task SET status='canceled', finished_at=?1, error='canceled_by_user', " +
+        "result_summary='用户取消 AI 助理任务' WHERE task_id=?2"
+      ).bind(inboxNow(), plan.task_id).run();
+    } catch { /* ignore */ }
+  }
+  return json({ ok: true, plan_id: planId, status: "canceled", task_id: plan.task_id || null });
+}
+
+async function assistantHistory(env, url) {
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 10, 1), 30);
+  try {
+    const r = await env.DB.prepare(
+      "SELECT task_id,status,model,created_at,finished_at,result_summary,result,scope " +
+      "FROM lifeos_task WHERE task_type='assistant' ORDER BY created_at DESC LIMIT ?1"
+    ).bind(limit).all();
+    const items = (r.results || []).map((x) => {
+      let result = null;
+      try { result = x.result ? JSON.parse(x.result) : null; } catch { result = null; }
+      return {
+        task_id: x.task_id, status: x.status, model: x.model,
+        created_at: x.created_at, finished_at: x.finished_at,
+        result_summary: x.result_summary,
+        level: result && result.level || null,
+        cost_cny: result && result.cost ? result.cost.spent_cny : null,
+        usage: result && result.usage || null,
+        stopped_reason: result && result.stopped_reason || null
+      };
+    });
+    return json({ ok: true, count: items.length, items });
+  } catch {
+    return err("history_failed", 500);
+  }
+}
+
+async function assistantConfig(env) {
+  const model = resolveModel(env.AI_MODEL);
+  const peak = isPeak();
+  return json({
+    ok: true,
+    model_requested: env.AI_MODEL || "(unset)",
+    model_priced_as: model.canonical,
+    model_display: model.display,
+    model_known: model.known,
+    model_note: model.alias_note,
+    peak,
+    peak_schedule: AI_PRICING_META.peak,
+    prices: priceFor(model.canonical, peak),
+    currencies: { price: "USD", estimate_display: "CNY" },
+    fx: AI_PRICING_META.fx,
+    price_source: AI_PRICING_META.source,
+    price_accessed: AI_PRICING_META.accessed,
+    budget_min_cny: ASSISTANT_BUDGET_MIN,
+    budget_max_cny: ASSISTANT_BUDGET_MAX,
+    budget_default_l2_cny: 0.05,
+    budget_default_l3_cny: 0.10,
+    note: "价格按官方 1M tokens 单价；估算不是实际费用。"
+  });
+}
+
+// ================================================================
 // 文档读写 + 乐观锁（并发安全）
 //
 // 规则：
@@ -1723,8 +2616,9 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.6.1-queryfix",
+        version: "0.7.0-assistant",
         mobile_entry: "/m",
+        ai_model: env.AI_MODEL || "unset",
         // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）
         environment: env.ENVIRONMENT || "unknown",
         // 暴露生效中的认证后端，便于部署后立刻确认"生产是否真的走 d1"。
@@ -1771,6 +2665,11 @@ async function handleRequest(request, env, requestId) {
       }
       if (path === "/m/api/inbox" && method === "POST") return mobileInbox(request, env);
       if (path === "/m/api/ask" && method === "POST") return mobileAsk(request, env);
+      if (path === "/m/api/assistant/chat" && method === "POST") return assistantChat(request, env);
+      if (path === "/m/api/assistant/execute" && method === "POST") return assistantExecute(request, env);
+      if (path === "/m/api/assistant/cancel" && method === "POST") return assistantCancel(request, env);
+      if (path === "/m/api/assistant/history" && method === "GET") return assistantHistory(env, url);
+      if (path === "/m/api/assistant/config" && method === "GET") return assistantConfig(env);
       return err("not_found", 404);
     }
 

@@ -21,6 +21,8 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
+// 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
+import { MANUAL } from "./manual-content.js";
 // V5 第 3—4 步：档案库与同步状态接口（复用 callTool 与 lifeos_inbox）
 import { createMobileArchive } from "./mobile-archive.js";
 // V5.1：待确认队列与真实确认操作（写库 + 操作日志）
@@ -4066,8 +4068,22 @@ async function handleRequest(request, env, requestId) {
         } catch { /* 审计失败不影响鉴权响应 */ }
         return json({ error: ma.code }, ma.status);
       }
-      if (path === "/m/api/ping" && method === "GET") {
-        return json({
+      // 用户手册：内容来自 docs/manual 构建出的同一份文本，App 不再维护第二套文案
+      if (path === "/m/api/manual" && method === "GET") {
+        const ch = url.searchParams.get("chapter");
+        if (ch) {
+          const one = (MANUAL.chapters || []).filter((c) => c.key === ch)[0];
+          if (!one) return err("chapter_not_found", 404, { chapter: ch, available: (MANUAL.chapters || []).map((c) => c.key) });
+          return json(Object.assign({ ok: true }, one, {
+            version: MANUAL.version, updated: MANUAL.updated, source: MANUAL.source, source_sha256: MANUAL.source_sha256
+          }));
+        }
+        return json(Object.assign({ ok: true }, MANUAL, {
+          // 一次性给出各章正文：手册只有几十 KB，手机加载后可直接全文搜索，不必逐章再请求
+          chapters: (MANUAL.chapters || []).map((c) => ({ key: c.key, title: c.title, words: c.words, body: c.body }))
+        }));
+      }
+      if (path === "/m/api/ping" && method === "GET") {        return json({
           ok: true, service: "lifeos-mobile",
           ai_configured: aiAvailable(env), now: inboxNow()
         });

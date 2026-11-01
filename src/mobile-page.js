@@ -149,6 +149,17 @@ details.sec summary{font-size:14px;color:var(--muted);padding:6px 0;cursor:point
 .reader{margin:10px 0;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
 .reader-body{white-space:pre-wrap;font-size:16.5px;line-height:1.85;word-break:break-word;overflow-wrap:anywhere}
 @media (min-width:1080px){.reader-body{font-size:17px;line-height:1.9}}
+/* 使用手册：黑白灰、无卡片瀑布流，只做可读性 */
+.md{font-size:16.5px;line-height:1.85;word-break:break-word;overflow-wrap:anywhere}
+.md p{margin:10px 0}
+.md .md-h{margin:16px 0 6px;font-size:16px;font-weight:700;color:var(--ink)}
+.md .md-list{margin:8px 0 8px 20px;padding:0}
+.md .md-list li{margin:5px 0;line-height:1.7}
+.md .md-rule{height:1px;background:var(--line);margin:16px 0}
+.md .md-raw{white-space:pre-wrap;font-size:14px;color:var(--muted);margin:6px 0}
+.md code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+.md b{font-weight:700}
+@media (min-width:1080px){.md{font-size:17px;line-height:1.9}}
 .rv{border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0;background:var(--card)}
 .rv-h{font-size:13px;color:var(--muted);margin-bottom:6px}
 .rv-raw{white-space:pre-wrap;font-size:16.5px;line-height:1.7;border-left:3px solid var(--line2);padding-left:10px;word-break:break-word}
@@ -390,7 +401,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     $('subTitle').textContent = TITLES[r.page];
     if (r.page === 'record') loadRecent();
     if (r.page === 'archive') renderArchive(r.parts);
-    if (r.page === 'me') renderMe();
+    if (r.page === 'me') renderMe(r.parts);
     window.scrollTo(0, 0);
   }
 
@@ -1815,19 +1826,258 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     return m[state] || 'pill';
   }
 
-  function renderMe() {
+  // ---------------- 使用手册（与 docs/manual 的 Markdown 同源） ----------------
+  var manualCache = null;
+  function loadManual(done, fail) {
+    if (manualCache) return done(manualCache);
+    api('/m/api/manual').then(function (d) { manualCache = d; done(d); }, fail);
+  }
+
+  // 极简 Markdown 行内渲染：只支持 **加粗** 与 反引号代码，只建节点不拼 HTML。
+  // 这里刻意不写反引号字符本身——整份页面在模板字符串里，反引号会截断它。
+  function inlineInto(node, text) {
+    var BT = String.fromCharCode(96);
+    var s = String(text), i = 0;
+    function put(t) { if (t) node.appendChild(document.createTextNode(t)); }
+    while (i < s.length) {
+      var star = s.indexOf('**', i);
+      var tick = s.indexOf(BT, i);
+      if (star < 0 && tick < 0) { put(s.slice(i)); break; }
+      var isStar = star >= 0 && (tick < 0 || star <= tick);
+      var at = isStar ? star : tick;
+      var openLen = isStar ? 2 : 1;
+      var closer = isStar ? '**' : BT;
+      put(s.slice(i, at));
+      var close = s.indexOf(closer, at + openLen);
+      if (close < 0) { put(closer); i = at + openLen; continue; }
+      var inner = s.slice(at + openLen, close);
+      node.appendChild(isStar ? el('b', null, inner) : el('code', null, inner));
+      i = close + openLen;
+    }
+    return node;
+  }
+
+  function mdToNodes(md, host) {
+    var lines = String(md || '').split(/\r?\n/);
+    var list = null, para = [];
+    function flushPara() {
+      if (!para.length) return;
+      host.appendChild(inlineInto(el('p', null, ''), para.join(' ')));
+      para = [];
+    }
+    function flushList() { if (list && list.childNodes.length) host.appendChild(list); list = null; }
+    lines.forEach(function (raw) {
+      var line = raw.replace(/\s+$/, '');
+      if (!line.trim()) { flushPara(); flushList(); return; }
+      var h = line.match(/^(#{2,5})\s+(.+)$/);
+      if (h) { flushPara(); flushList(); var lv = Math.min(h[1].length, 4); host.appendChild(el('h' + lv, 'md-h', h[2])); return; }
+      if (/^---+$/.test(line.trim())) { flushPara(); flushList(); host.appendChild(el('div', 'md-rule', '')); return; }
+      var li = line.match(/^\s*[-*]\s+(.+)$/);
+      if (li) { flushPara(); if (!list) { list = el('ul', 'md-list'); host.appendChild(list); } list.appendChild(inlineInto(el('li', null, ''), li[1])); return; }
+      var ol = line.match(/^\s*(\d+)[.、]\s+(.+)$/);
+      if (ol) { flushPara(); if (!list) { list = el('ol', 'md-list'); host.appendChild(list); } list.appendChild(inlineInto(el('li', null, ''), ol[2])); return; }
+      if (/^\s*\|/.test(line)) { flushPara(); flushList(); host.appendChild(el('div', 'md-raw', line)); return; }
+      para.push(line.trim());
+    });
+    flushPara(); flushList();
+    return host;
+  }
+
+  function renderManual(chKey) {
+    var box = $('meBody');
+    box.textContent = '';
+    loading(box, '手册读取中…');
+    loadManual(function (m) {
+      box.textContent = '';
+      var wrap = el('div');
+      // 顶部：版本与更新时间（任务要求）
+      var head = el('div');
+      head.appendChild(el('h1', null, '使用手册'));
+      head.appendChild(el('div', 'hint', '版本 ' + (m.version || '—') + '　更新时间 ' + (m.updated || '—') +
+        '　共 ' + (m.chapters || []).length + ' 章　来源：' + (m.source || 'docs/manual')));
+      wrap.appendChild(head);
+
+      // 搜索：在本机已加载的手册正文里按关键词找章节
+      var search = el('div', 'row wraprow');
+      var inp = el('input', 'input');
+      inp.type = 'search';
+      inp.placeholder = '在手册里搜索，例如：待确认';
+      var btn = el('button', 'ghost', '搜索');
+      btn.type = 'button';
+      search.appendChild(inp); search.appendChild(btn);
+      var hits = el('div');
+      wrap.appendChild(search);
+      wrap.appendChild(hits);
+      function doSearch() {
+        hits.textContent = '';
+        var q = inp.value.trim();
+        if (!q) return;
+        var found = [];
+        (m.chapters || []).forEach(function (c) {
+          var body = String(c.body || '');
+          var idx = body.indexOf(q);
+          var times = 0;
+          while (idx >= 0 && times < 3) { found.push({ key: c.key, title: c.title, at: idx }); idx = body.indexOf(q, idx + q.length); times++; }
+        });
+        if (!found.length) { hits.appendChild(emptyBox('手册里没有「' + q + '」。换个说法，或看第八章故障处理。')); return; }
+        hits.appendChild(el('p', 'note', '找到 ' + found.length + ' 处，点条目直接跳到那一章：'));
+        var ul = el('ul', 'list');
+        found.forEach(function (f) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          var ch = (m.chapters || []).filter(function (c) { return c.key === f.key; })[0] || {};
+          var snip = String(ch.body || '').slice(Math.max(0, f.at - 30), f.at + 60).replace(/\s+/g, ' ');
+          b.appendChild(el('div', 't', f.title));
+          b.appendChild(el('div', 'hint', '…' + snip + '…'));
+          b.addEventListener('click', function () { showChapter(f.key, q); });
+          li.appendChild(b); ul.appendChild(li);
+        });
+        hits.appendChild(ul);
+      }
+      btn.addEventListener('click', doSearch);
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
+
+      // 目录 或 章节正文
+      var content = el('div');
+      wrap.appendChild(content);
+
+      function showToc() {
+        content.textContent = '';
+        content.appendChild(el('h2', null, '目录'));
+        var ul = el('ul', 'list');
+        (m.chapters || []).forEach(function (c) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', c.title));
+          b.appendChild(el('div', 'id', (c.words || 0) + ' 字'));
+          b.addEventListener('click', function () { go('#/me/manual/' + c.key); });
+          li.appendChild(b); ul.appendChild(li);
+        });
+        content.appendChild(ul);
+        content.appendChild(el('p', 'note', '手册讲"怎么用、怎么查、出问题怎么办"；功能到底做到哪一步，看《功能状态清单》。'));
+      }
+
+      function showChapter(key, highlight) {
+        var ch = (m.chapters || []).filter(function (c) { return c.key === key; })[0];
+        content.textContent = '';
+        if (!ch) { content.appendChild(emptyBox('这一章不存在，可能目录变了。')); return; }
+        var back = el('button', 'ghost', '← 返回目录');
+        back.type = 'button';
+        back.addEventListener('click', function () { go('#/me/manual'); });
+        content.appendChild(back);
+        var title = el('h2', null, ch.title);
+        content.appendChild(title);
+        var bodyBox = el('div', 'md');
+        mdToNodes(ch.body, bodyBox);
+        content.appendChild(bodyBox);
+        if (highlight) {
+          content.appendChild(el('p', 'note', '搜索词「' + highlight + '」在本章内，可用手机浏览器的页内查找定位。'));
+        }
+        var next = (m.chapters || [])[(m.chapters || []).map(function (c) { return c.key; }).indexOf(key) + 1];
+        var row = el('div', 'row wraprow');
+        if (next) {
+          var nb = el('button', 'primary', '下一章：' + next.title);
+          nb.type = 'button';
+          nb.addEventListener('click', function () { go('#/me/manual/' + next.key); });
+          row.appendChild(nb);
+        }
+        content.appendChild(row);
+        // 底部反馈入口：写进你自己的收件箱，不发给任何第三方
+        var fb = el('button', 'ghost', '这一段看不懂？记一条反馈');
+        fb.type = 'button';
+        fb.addEventListener('click', function () {
+          fb.disabled = true;
+          api('/m/api/inbox', {
+            method: 'POST',
+            body: JSON.stringify({
+              content: '【手册反馈】' + ch.title + '：（写下你没看懂或做不到的地方）',
+              created_at: new Date().toISOString(), source_platform: 'manual'
+            })
+          }).then(function (d) {
+            fb.disabled = false;
+            fb.textContent = d && d.inbox_id ? '已记到你的原话（编号 ' + d.inbox_id + '），下次改手册时会一起看' : '没存上，重试一次';
+          }, function () { fb.disabled = false; fb.textContent = '反馈没存上：网络或密钥问题'; });
+        });
+        content.appendChild(fb);
+        content.appendChild(el('p', 'note', '反馈只存进你自己的档案库，不会发给模型服务商。'));
+        try { window.scrollTo(0, 0); } catch (e) { }
+      }
+
+      box.appendChild(wrap);
+      if (chKey) showChapter(chKey); else showToc();
+    }, function (e) {
+      box.textContent = '';
+      box.appendChild(emptyBox('手册读取失败：' + e.message + '。其他功能不受影响。'));
+    });
+  }
+
+  function renderMe(parts) {
     var box = $('meBody');
     box.textContent = '';
     loading(box, '读取中…');
+    if (parts && parts[0] === 'manual') { renderManual(parts[1]); return; }
 
     var head = el('div');
     head.appendChild(el('h1', null, '我的'));
     box.appendChild(head);
 
+    // 0) 使用与帮助 / 系统与服务（尽量复用已有页面，不做空白页）
+    var help = el('div');
+    help.appendChild(el('h2', null, '使用与帮助'));
+    help.appendChild(el('p', 'hint', '手册与 App 用的是同一份内容：改手册，App 里的文字跟着变。'));
+    var hr1 = el('div', 'row wraprow');
+    var bManual = el('button', 'primary', '使用手册');
+    bManual.type = 'button';
+    bManual.addEventListener('click', function () { go('#/me/manual'); });
+    hr1.appendChild(bManual);
+    var bFaq = el('button', 'ghost', '常见问题与故障处理');
+    bFaq.type = 'button';
+    bFaq.addEventListener('click', function () { go('#/me/manual/ch7'); });
+    hr1.appendChild(bFaq);
+    var bStat = el('button', 'ghost', '跳到系统状态');
+    bStat.type = 'button';
+    bStat.addEventListener('click', function () {
+      var t = $('secStatus'); if (t) { try { t.scrollIntoView({ block: 'start' }); } catch (e) { } }
+    });
+    hr1.appendChild(bStat);
+    help.appendChild(hr1);
+
+    help.appendChild(el('h2', null, '系统与服务'));
+    var hr2 = el('div', 'row wraprow');
+    [['跳到模型与额度', 'secModels'], ['数据与隐私（手册）', null, '#/me/manual/ch6'],
+      ['客户端与权限（手册）', null, '#/me/manual/ch6'], ['关于 LifeOS', null, '#/me/manual/preface']]
+      .forEach(function (x) {
+        var b = el('button', 'ghost', x[0]);
+        b.type = 'button';
+        if (x[1]) b.addEventListener('click', function () { var t = $(x[1]); if (t) { try { t.scrollIntoView({ block: 'start' }); } catch (e) { } } });
+        else b.addEventListener('click', function () { go(x[2]); });
+        hr2.appendChild(b);
+      });
+    help.appendChild(hr2);
+    var about = el('p', 'note', '版本信息读取中…');
+    help.appendChild(about);
+    // /health 是公开信息，用不带密钥的普通请求，避免把本机密钥发到不必要的地方
+    function getJSON(u, withKey) {
+      return fetch(u, withKey ? { headers: { authorization: 'Bearer ' + activeKey } } : {}).then(function (r) { return r.json(); });
+    }
+    Promise.all([
+      getJSON('/health').catch(function () { return {}; }),
+      getJSON('/m/api/manual', true).catch(function () { return {}; })
+    ]).then(function (rs) {
+      var h = rs[0] || {}, mn = rs[1] || {};
+      about.textContent = '关于：LifeOS Cloud ' + (h.version || '版本未知') + '（权威库 ' + (h.service || 'lifeos-mvp') +
+        '，D1 ' + ((h.stores && h.stores.d1) ? '正常' : '异常') + '）· 手册版本 ' + (mn.version || '未加载') +
+        '，更新于 ' + (mn.updated || '—') + '。本页面文案与手册同源。';
+    });
+    box.appendChild(help);
+
     // 1) 系统状态（极简一行 + 可展开）
+    var stBox = el('div');
+    stBox.id = 'secStatus';
+    box.appendChild(stBox);
     api('/m/api/system/checks').then(function (h) {
-      box.textContent = '';
-      box.appendChild(head);
       var st = el('div', 'statline');
       st.appendChild(el('h2', null, '系统状态'));
       st.appendChild(el('div', 'row wraprow', ''));
@@ -1850,13 +2100,14 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       });
       det.appendChild(el('div', 'sec-body', txt));
       st.appendChild(det);
-      box.appendChild(st);
+      stBox.appendChild(st);
     }).catch(function (e) {
-      box.appendChild(el('p', 'msg err', '系统状态读取失败：' + e.message));
+      stBox.appendChild(el('p', 'msg err', '系统状态读取失败：' + e.message));
     });
 
     // 2) 模型与额度（三列 + 配置入口）
     var mbox = el('div');
+    mbox.id = 'secModels';
     mbox.appendChild(el('h2', null, '模型与额度'));
     mbox.appendChild(el('p', 'hint', '有哪些模型、配好了没有、还剩多少额度。'));
     var mt = el('div', 'mt');

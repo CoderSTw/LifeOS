@@ -76,9 +76,9 @@
 | 全量导出 | `npm run backup`（`v60-dump.mjs` + `v60-schema-export.mjs`）逐表分页 JSONL + `manifest.json`（行数、列清单、内容 sha256） | 每次批量写入前后各一次；日常每日 |
 | 独立备份 | 导出目录 `Documents\lifeos-backups\<日期>\`，与生产不同故障域（本机另一磁盘目录 + 需再复制到第二介质） | 保留最近 7 份 + 每月 1 份 |
 | 内容哈希口径 | `canonical-columns-v2`：按 PRAGMA 列顺序、跳过 `__rowid`（rowid 恢复后可能变化，不能当指纹） | 见 `scripts/v60-manifest-rehash.mjs` |
-| 恢复演练 | `npm run restore_drill`：隔离环境（本地 miniflare D1）按导出 DDL 重建 → 40KB 分批插入 → 逐表回读重算 sha256 与 manifest 比对 | 每月一次；结构变更后立即一次 |
+| 恢复演练 | `npm run restore_drill`：隔离环境（本地 miniflare D1）按导出 DDL 重建 → 长正文按 48KB 拆段（插入后按 `MAX(rowid)` 追加，不能用非唯一列定位）→ 逐表回读重算 sha256 与 manifest 比对 | 每月一次；结构变更后立即一次 |
 | KV | 不作为备份介质；由 D1 重建 | `POST /api/authority/cache-rebuild` |
-| RTO | 实测：结构与数据全量恢复演练一次约 10–20 分钟（2,400 行 / 8.6MB） | 恢复后必须逐表哈希一致才算成功 |
+| RTO | 实测 15.4 分钟恢复 31 张表 / 8,248 行并逐表哈希校验通过 | 恢复后必须逐表哈希一致才算成功 |
 
 ## 9. 多客户端同步协议
 

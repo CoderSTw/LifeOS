@@ -1881,7 +1881,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   }
 
   // ---------------- 使用手册（与 docs/manual 的 Markdown 同源） ----------------
-  var manualCache = null;
+  var manualCache = null, manualHighlight = '';
   function loadManual(done, fail) {
     if (manualCache) return done(manualCache);
     api('/m/api/manual').then(function (d) { manualCache = d; done(d); }, fail);
@@ -1944,9 +1944,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     loadManual(function (m) {
       box.textContent = '';
       var wrap = el('div');
-      // 顶部：版本与更新时间（任务要求）
+      // 顶部：版本与更新时间（任务要求）；页面标题由 panelMe 的 h1 承担，不再重复一个 h1
       var head = el('div');
-      head.appendChild(el('h1', null, '使用手册'));
       head.appendChild(el('div', 'hint', '版本 ' + (m.version || '—') + '　更新时间 ' + (m.updated || '—') +
         '　共 ' + (m.chapters || []).length + ' 章　来源：' + (m.source || 'docs/manual')));
       wrap.appendChild(head);
@@ -1984,7 +1983,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
           var snip = String(ch.body || '').slice(Math.max(0, f.at - 30), f.at + 60).replace(/\s+/g, ' ');
           b.appendChild(el('div', 't', f.title));
           b.appendChild(el('div', 'hint', '…' + snip + '…'));
-          b.addEventListener('click', function () { showChapter(f.key, q); });
+          b.addEventListener('click', function () { manualHighlight = q; go('#/me/manual/' + f.key); });
           li.appendChild(b); ul.appendChild(li);
         });
         hits.appendChild(ul);
@@ -2013,7 +2012,9 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         content.appendChild(el('p', 'note', '手册讲"怎么用、怎么查、出问题怎么办"；功能到底做到哪一步，看《功能状态清单》。'));
       }
 
-      function showChapter(key, highlight) {
+      function showChapter(key, highlightArg) {
+        var highlight = highlightArg || manualHighlight;
+        manualHighlight = '';
         var ch = (m.chapters || []).filter(function (c) { return c.key === key; })[0];
         content.textContent = '';
         if (!ch) { content.appendChild(emptyBox('这一章不存在，可能目录变了。')); return; }
@@ -2067,14 +2068,19 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     });
   }
 
+  function panelTitle(text) {
+    var h = $('panelMe') ? $('panelMe').querySelector('h1') : null;
+    if (h) h.textContent = text;
+  }
+
   function renderMe(parts) {
     var box = $('meBody');
     box.textContent = '';
     loading(box, '读取中…');
-    if (parts && parts[0] === 'manual') { renderManual(parts[1]); return; }
+    panelTitle('我的');
+    if (parts && parts[0] === 'manual') { panelTitle('使用手册'); renderManual(parts[1]); return; }
 
     var head = el('div');
-    head.appendChild(el('h1', null, '我的'));
     box.appendChild(head);
 
     // 0) 使用与帮助 / 系统与服务（尽量复用已有页面，不做空白页）

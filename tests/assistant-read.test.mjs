@@ -63,12 +63,12 @@ await t("记录不存在：也记入 unreadable", async () => {
   assert.match(r.unreadable[0].why, /记录不存在/);
 });
 
-await t("超长正文：截断并如实标记 truncated", async () => {
+await t("超长正文：截断并如实标记 truncated（V5.1 起单篇上限 4500 字，降低轻量模式延迟）", async () => {
   const long = "字".repeat(9000);
   const env = stubEnv({ "DOC-c": { doc_id: "DOC-c", title: "长报告", body_included: 1, len: long.length, body_md: long } }, {}, {}, {});
   const r = await assistantReadArchive(env, [{ type: "document", id: "DOC-c", title: "长报告" }]);
   assert.equal(r.read[0].truncated, true);
-  assert.equal(r.read[0].chars, 8000);
+  assert.equal(r.read[0].chars, 4500);
   assert.equal(r.read[0].total, long.length);
 });
 
@@ -86,18 +86,26 @@ await t("事件/证据正文与日期一并读入", async () => {
   assert.ok(r.context.includes("2022-01-01"));
 });
 
-await t("总上下文封顶，超出的块被记为 dropped", async () => {
+await t("总上下文封顶，放不下的块被记为 dropped 而不是静默丢弃", async () => {
+  // V5.1：单篇正文上限 4500、最多读 3 篇文档；再加 5 条长备注事件后总量必然超过 16000 封顶。
   const docs = {};
   const rel = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     const id = "DOC-" + i;
-    docs[id] = { doc_id: id, title: "报告" + i, body_included: 1, len: 8000, body_md: "字".repeat(8000) };
+    docs[id] = { doc_id: id, title: "报告" + i, body_included: 1, len: 5000, body_md: "字".repeat(5000) };
     rel.push({ type: "document", id, title: "报告" + i });
   }
-  const env = stubEnv(docs, {}, {}, {});
+  const events = {};
+  for (let i = 0; i < 5; i++) {
+    const id = "EVT-" + i;
+    events[id] = { event_id: id, title: "事件" + i, date: "2020-01-0" + (i + 1), date_precision: "day", status: "confirmed", source_ref: "INBOX:X", notes: "备".repeat(2000) };
+    rel.push({ type: "event", id, title: "事件" + i });
+  }
+  const env = stubEnv(docs, events, {}, {});
   const r = await assistantReadArchive(env, rel);
   assert.ok(r.chars <= 16000, "不得超过上下文上限");
   assert.ok(r.dropped.length >= 1, "放不下的块必须被记录，而不是静默丢弃");
+  assert.ok(r.read.length >= 4, "封顶前已读到的条目仍要如实报告");
 });
 
 console.log("assistantReadArchive: " + n + " tests passed");

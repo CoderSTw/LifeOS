@@ -112,7 +112,13 @@ await t("个人档案上下文不会发给 archiveAllowed=false 的提供商", a
     assert.ok(!urls.some((u) => /groq-key/.test(u.auth)), "不得带第三方 Key");
     const st = await aiStatus(env);
     assert.equal(st.providers.find((p) => p.id === "groq").archive_allowed, false, "第三方免费模型默认不得接触档案");
-    assert.equal(st.providers.find((p) => p.id === "groq").configured, true, "有 Key 时应显示已配置");
+    // V5.2：配置状态按"真正能调用"判定——只有 Key、缺模型名时仍是未配置，并列出缺项。
+    const g1 = st.providers.find((p) => p.id === "groq");
+    assert.equal(g1.configured, false, "只有 Key、没有 GROQ_MODEL 时不能显示已配置");
+    assert.ok((g1.missing || []).includes("GROQ_MODEL"), "缺失项要说清楚，配置向导才有依据");
+    const st2 = await aiStatus(Object.assign({}, env, { GROQ_MODEL: "llama-3.3-70b-versatile" }));
+    assert.equal(st2.providers.find((p) => p.id === "groq").configured, true, "Key + 模型齐了才显示已配置");
+    assert.ok(!JSON.stringify(st2).includes("groq-key-should-not-be-used"), "状态接口不得回显密钥");
     assert.ok(!JSON.stringify(st).includes("groq-key-should-not-be-used"), "状态接口不得回显密钥");
     assert.ok(!JSON.stringify(st).includes("test-key-never-logged"), "状态接口不得回显 DeepSeek 密钥");
   } finally { globalThis.fetch = realFetch; }

@@ -217,7 +217,16 @@ function normalizeUsage(u) {
   };
 }
 
-function parseJson(text) { try { return JSON.parse(String(text || "")); } catch { return null; } }
+function parseJson(text) {
+  const raw = String(text || "").trim();
+  try { return JSON.parse(raw); } catch { /* 继续尝试 */ }
+  // 模型常把 JSON 包在 ```json 围栏里；剥掉围栏再试一次，而不是当成纯文本。
+  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) { try { return JSON.parse(fence[1].trim()); } catch { /* 继续 */ } }
+  const braced = raw.slice(raw.indexOf("{"), raw.lastIndexOf("}"));
+  if (braced && braced.indexOf("{") >= 0) { try { return JSON.parse(braced + "}"); } catch { /* 放弃 */ } }
+  return null;
+}
 
 // —— 单个候选模型的调用 ——
 async function callCandidate(env, cand, args) {
@@ -261,6 +270,14 @@ async function callCandidate(env, cand, args) {
     const cfg = openaiCompatConfig(env, p);
     if (!cfg) return { ok: false, code: "key_not_configured", detail: "缺少 " + p.keyEnv };
     base = cfg.base; key = cfg.key;
+    // 第三方通道的模型 id 由 Secret 决定（cand.model 形如 "env:GROQ_MODEL"）。
+    if (String(cand.model).indexOf("env:") === 0) {
+      const varName = String(cand.model).slice(4);
+      const v = String(env[varName] || "").trim();
+      if (!v) return { ok: false, code: "model_not_configured", detail: "缺少 " + varName };
+      model = v;
+    }
+    if (!base) return { ok: false, code: "base_not_configured", detail: "缺少 " + (p.baseEnv || "接入地址") };
   }
   if (!base) return { ok: false, code: "base_not_configured", detail: "" };
 
@@ -298,7 +315,12 @@ function paidCost(env, usage, modelId, peak) {
 // —— 路由表 ——
 function candidates(env, args) {
   const task = args.task || "light";
-  const pool = modelsForTask(task, { archiveContext: args.archiveContext !== false, needJson: args.json !== false });
+  // 隐私闸门：默认所有调用都按"可能含档案内容"处理，只有 Workers AI / DeepSeek 这类
+  // archive_allowed=true 的通道能参与。第三方免费模型要参与通用问题，
+  // 必须由用户显式设置 AI_ALLOW_THIRD_PARTY_GENERAL=1 —— 配置 Key 不等于放开隐私。
+  const thirdPartyGeneral = String(env.AI_ALLOW_THIRD_PARTY_GENERAL || "") === "1";
+  const strictArchive = args.archiveContext !== false || !thirdPartyGeneral;
+  const pool = modelsForTask(task, { archiveContext: strictArchive, needJson: args.json !== false });
   const free = pool.filter((m) => m.tier === "free");
   const paid = pool.filter((m) => m.tier === "paid");
   // 深度任务：DeepSeek 优先；轻量任务：免费优先，付费兜底。
@@ -443,18 +465,39 @@ export async function aiStatus(env) {
     const p = AI_PROVIDERS[id];
     const models = AI_MODEL_POOL.filter((m) => m.provider === id);
     let configured;
-    if (id === "workersai") configured = !!env.AI;
-    else if (id === "deepseek") configured = !!deepSeekConfig(env);
-    else configured = !!(env[p.keyEnv] && String(env[p.keyEnv]).trim());
+    let missing = [];
+    if (id === "workersai") {
+      configured = !!env.AI;
+      if (!configured) missing.push("ai 绑定");
+    } else if (id === "deepseek") {
+      configured = !!deepSeekConfig(env);
+      if (!env.AI_API_BASE) missing.push("AI_API_BASE");
+      if (!env.AI_API_KEY) missing.push("AI_API_KEY");
+      if (!env.AI_MODEL) missing.push("AI_MODEL");
+    } else {
+      const hasKey = !!(env[p.keyEnv] && String(env[p.keyEnv]).trim());
+      const pool = models[0] || {};
+      const modelVar = pool.needsModelEnv || null;
+      const baseVar = p.baseEnv || null;
+      const hasBase = !!defaultBase(p) || !!(baseVar && String(env[baseVar] || "").trim());
+      const hasModel = !modelVar || !!(env[modelVar] && String(env[modelVar]).trim());
+      configured = hasKey && hasBase && hasModel;
+      if (!hasKey) missing.push(p.keyEnv);
+      if (!hasBase) missing.push(baseVar);
+      if (!hasModel) missing.push(modelVar);
+    }
     const health = [];
     for (const m of models) {
       const h = await healthOf(env, id + ":" + m.model);
-      health.push({ model: m.model, cooling: h.cooling, fails: h.fails });
+      health.push({ model: m.model, display: m.display, cooling: h.cooling, fails: h.fails });
     }
     providers.push({
       id, name: p.name, free: !!p.free, paid: !!p.paid,
       archive_allowed: !!p.archiveAllowed, needs_key: !!p.needsKey,
-      key_env: p.keyEnv || null, configured,
+      key_env: p.keyEnv || null, base_env: p.baseEnv || null,
+      base_default: defaultBase(p) || null,
+      model_env: (models[0] && models[0].needsModelEnv) || (id === "deepseek" ? "AI_MODEL" : null),
+      configured, missing,
       limits: p.limits || null, docs: p.docs || null, verified: p.verified,
       note: p.note || "", models: health
     });

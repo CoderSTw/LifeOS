@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs && node tests/ai-gateway.test.mjs && node tests/ai-resources.test.mjs"
+    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs && node tests/ai-gateway.test.mjs && node tests/ai-resources.test.mjs && node tests/v51-credibility.test.mjs && node tests/v51-tools.test.mjs && node tests/v51-review.test.mjs && node tests/v51-archive.test.mjs"
   },
   "keywords": [],
   "author": "",

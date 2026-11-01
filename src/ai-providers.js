@@ -116,6 +116,46 @@ export const AI_MODEL_POOL = [
     contextChars: 64000, jsonMode: true,
     note: "唯一付费模型；深度任务与免费池失败时的兜底。",
     verified: "2026-11-01"
+  },
+  // ---- 第三方免费通道（V5.2 配置向导）----
+  // model 写成 "env:<变量名>"：模型 id 由用户配置的 Secret 决定，代码里不硬编码别人的模型名。
+  // 未配置 Key 或模型变量时，callCandidate 直接返回 not_configured 并跳过，不参与实际调用。
+  // archiveAllowed 一律 false：第三方平台拿不到个人档案正文，只处理通用问题与非档案内容。
+  {
+    provider: "groq", model: "env:GROQ_MODEL", display: "Groq（配置的模型，需 GROQ_API_KEY + GROQ_MODEL）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "GROQ_MODEL",
+    note: "通用问题可用；不允许读档案。"
+  },
+  {
+    provider: "openrouter", model: "env:OPENROUTER_MODEL", display: "OpenRouter（配置的模型，需 OPENROUTER_API_KEY + OPENROUTER_MODEL）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "OPENROUTER_MODEL",
+    note: "通用问题可用；:free 模型常带数据再利用条款，不允许读档案。"
+  },
+  {
+    provider: "siliconflow", model: "env:SILICONFLOW_MODEL", display: "SiliconFlow（配置的模型，需 SILICONFLOW_API_KEY + SILICONFLOW_MODEL + SILICONFLOW_API_BASE）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "SILICONFLOW_MODEL", needsBaseEnv: "SILICONFLOW_API_BASE",
+    note: "通用问题可用；额度规则与数据条款待核实，不允许读档案。"
+  },
+  {
+    provider: "zhipu", model: "env:ZHIPU_MODEL", display: "智谱 BigModel（配置的模型，需 ZHIPU_API_KEY + ZHIPU_MODEL + ZHIPU_API_BASE）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL", needsBaseEnv: "ZHIPU_API_BASE",
+    note: "需实名认证；不允许读档案。"
+  },
+  {
+    provider: "alibaba", model: "env:DASHSCOPE_MODEL", display: "阿里云百炼（配置的模型，需 DASHSCOPE_API_KEY + DASHSCOPE_MODEL + DASHSCOPE_API_BASE）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "DASHSCOPE_MODEL", needsBaseEnv: "DASHSCOPE_API_BASE",
+    note: "需实名认证；按地域区分接入域名；不允许读档案。"
+  },
+  {
+    provider: "cerebras", model: "env:CEREBRAS_MODEL", display: "Cerebras（配置的模型，需 CEREBRAS_API_KEY + CEREBRAS_MODEL + CEREBRAS_API_BASE）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "CEREBRAS_MODEL", needsBaseEnv: "CEREBRAS_API_BASE",
+    note: "免费政策与限额待核实；不允许读档案。"
   }
 ];
 

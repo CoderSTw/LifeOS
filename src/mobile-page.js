@@ -139,6 +139,28 @@ details.sec summary{font-size:14px;color:var(--muted);padding:6px 0;cursor:point
 .bar{height:6px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:7px}
 .bar i{display:block;height:100%;background:var(--ink)}
 .empty{padding:22px 10px;text-align:center;color:var(--faint);font-size:14px}
+/* 档案库四层入口 / 阅读 / 待确认 / 模型表 */
+.rowbtn{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;color:inherit;padding:14px 2px;cursor:pointer;font:inherit}
+.rowbtn:hover{background:var(--soft)}
+.rb-t{font-size:17px;font-weight:650;flex:1 1 auto}
+.rb-n{font-size:15px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rb-d{flex:1 0 100%;font-size:13px;color:var(--muted);line-height:1.5}
+.rawtext{white-space:pre-wrap;font-size:18px;line-height:1.75;margin:10px 0;word-break:break-word}
+.reader{margin:10px 0;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.reader-body{white-space:pre-wrap;font-size:16.5px;line-height:1.85;word-break:break-word;overflow-wrap:anywhere}
+@media (min-width:1080px){.reader-body{font-size:17px;line-height:1.9}}
+.rv{border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0;background:var(--card)}
+.rv-h{font-size:13px;color:var(--muted);margin-bottom:6px}
+.rv-raw{white-space:pre-wrap;font-size:16.5px;line-height:1.7;border-left:3px solid var(--line2);padding-left:10px;word-break:break-word}
+.rv-sug{white-space:pre-wrap;font-size:14.5px;line-height:1.6;margin-top:10px;background:var(--soft);border-radius:12px;padding:10px}
+.mt{margin-top:6px}
+.mt-row{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:14.5px}
+.mt-head{font-size:12.5px;color:var(--muted);border-top:0;padding-bottom:2px}
+.mt-name{font-weight:600;word-break:break-word}
+.mt-q{color:var(--muted);text-align:right;font-size:13px;word-break:break-word}
+.statline{margin:10px 0}
+.guide{border:1px solid var(--line2);border-radius:16px;padding:14px;margin:12px 0;background:var(--bg)}
+.guide h3{margin-top:14px}
 /* 底部导航 */
 nav.bottom{position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 nav.bottom .in{display:flex;max-width:760px;margin:0 auto}
@@ -179,7 +201,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <!-- 记一笔 -->
 <section id="panelRecord" class="card">
 <h1>记一笔</h1>
-<p class="hint">原样保存到云端 Inbox，稍后由云端整理。不用先选分类，也不用填一堆字段。</p>
+<p class="hint">想到就写。点保存就立刻进云端，原话不需要确认，也不用先选分类。</p>
 <textarea id="content" maxlength="10000" placeholder="今天发生了什么？一个想法、一件事、一个待办都可以。" enterkeyhint="return"></textarea>
 <div class="row">
 <span id="count" class="hint">0 / 10000</span>
@@ -188,7 +210,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <p id="writeMsg" class="msg"></p>
 <div id="lastResult" class="result hidden"></div>
 <h2>最近记录</h2>
-<p class="hint">同步状态与 AI 整理状态是分开的：一条记录可以已经同步、但还没整理。</p>
+<p class="hint">三个状态是分开的：原话已保存、AI 整理进度、是否需要你定夺。原话永远不需要审批。</p>
 <ul id="recentList" class="list"></ul>
 <p id="recentMsg" class="msg"></p>
 <button id="refreshRecent" class="ghost" type="button" style="margin-top:8px">刷新列表</button>
@@ -197,7 +219,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <!-- AI 助理 -->
 <section id="panelAssistant" class="card hidden">
 <h1>AI 助理</h1>
-<p class="hint">按你的问题选择模式：轻量优先用官方免费模型，深度分析读档案正文并用 DeepSeek Flash，执行前先给费用估算。</p>
+<p class="hint">轻量：日常快问快答，优先免费模型。深度：通用助理，能答通用问题，也能读档案、按授权执行操作。</p>
 <div class="seg" role="tablist" aria-label="助理模式">
 <button id="modeLight" class="on" type="button" role="tab">轻量</button>
 <button id="modeDeep" type="button" role="tab">深度</button>
@@ -226,6 +248,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <!-- 档案库 -->
 <section id="panelArchive" class="card hidden">
 <div id="archiveCrumb" class="crumbs"></div>
+<div id="archiveTabs"></div>
+<p id="reviewMsg" class="msg"></p>
 <div id="archiveBody"></div>
 </section>
 
@@ -381,30 +405,41 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     var content = $('content').value.trim();
     if (!content) { setMsg('writeMsg', '写点什么再提交。', 'err'); return; }
     $('send').disabled = true;
-    setMsg('writeMsg', '提交中…', '');
+    setMsg('writeMsg', '保存中…', '');
     $('lastResult').classList.add('hidden');
     api('/m/api/inbox', {
       method: 'POST',
       body: JSON.stringify({ content: content, created_at: new Date().toISOString() })
     }).then(function (d) {
-      // 同步与否以服务端返回为准：没有 inbox_id 就不能声称已保存。
+      // 是否保存成功以服务端返回的 inbox_id 为准，不能只靠前端提示。
       var saved = !!d.inbox_id;
       var box = $('lastResult');
-      box.textContent = 'Inbox ID：' + (d.inbox_id || '服务端未返回') +
-        '\n同步状态：' + (saved ? (d.duplicate ? '已在云端（内容重复，未新增）' : '已同步（服务端已接收）') : '未确认——服务端没有返回记录 ID') +
-        '\nAI 整理状态：' + (saved
-            ? (d.ai_ready ? '待整理（云端每 10 分钟处理一小批）' : '未配置模型，先原样保留')
-            : '未开始') +
-        (d.status ? '\n服务端状态：' + d.status : '');
-      box.classList.remove('hidden');
       if (saved) {
-        setMsg('writeMsg', d.duplicate ? '这条内容已经提交过，未重复记录。' : '已保存到云端 Inbox。', 'ok');
+        box.textContent = '原话已保存' + (d.duplicate ? '（内容与之前一条相同，未重复记录）' : '') +
+          '\n编号：' + d.inbox_id +
+          '\n保存状态：' + (d.raw_state_label || '原话已在云端保存') +
+          '\nAI 整理：' + (d.organize_state === 'waiting_model' ? '等服务端配置模型' : '稍后自动整理（每 10 分钟一小批）') +
+          '\n需要确认：' + (d.needs_user_action ? '有' : '不需要——原话不用审批');
+        box.classList.remove('hidden');
+        setMsg('writeMsg', '已保存。想再看它就在档案库「我的原话」里。', 'ok');
+        var row = el('div', 'row wraprow');
+        var goIt = el('button', 'link', '去看这条原话');
+        goIt.type = 'button';
+        goIt.addEventListener('click', function () { go('#/archive/raw/' + d.inbox_id); });
+        row.appendChild(goIt);
+        var goAll = el('button', 'link', '我的原话列表');
+        goAll.type = 'button';
+        goAll.addEventListener('click', function () { go('#/archive/raw'); });
+        row.appendChild(goAll);
+        box.appendChild(row);
         $('content').value = '';
         clearDraft();
         count();
         loadRecent();
       } else {
-        setMsg('writeMsg', '服务端没有确认保存，内容已保留在输入框。', 'err');
+        box.textContent = '服务端没有返回记录编号，因此不能算保存成功。';
+        box.classList.remove('hidden');
+        setMsg('writeMsg', '没有保存成功，内容还留在输入框，可直接重试。', 'err');
         saveDraft();
       }
     }).catch(function (e) {
@@ -425,31 +460,46 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       if (!rows.length) { ul.appendChild(el('li', 'empty', '还没有记录。写一条试试。')); return; }
       rows.forEach(function (r) {
         var li = el('li');
-        var box = el('div');
-        box.appendChild(el('div', 't', String(r.inbox_id)));
+        var b = el('button', 'item');
+        b.type = 'button';
+        b.appendChild(el('div', 't', r.inbox_id));
         var chips = el('div', 'chips');
-        chips.appendChild(el('span', 'chip ' + (r.sync_state === 'synced' ? 'confirmed' : 'conflict'), r.sync_label));
-        chips.appendChild(el('span', 'chip ' + (r.organize_state === 'archived' ? 'confirmed' : 'incomplete'), r.organize_label));
-        if (r.needs_review) chips.appendChild(el('span', 'chip pending_review', '待你确认'));
-        box.appendChild(chips);
-        box.appendChild(el('div', 'd', '来源 ' + (r.source_platform || '未知') + ' · 接收 ' + (r.received_at || '') +
-          (r.linked_entity_id ? ' · 关联 ' + r.linked_entity_id : '')));
-        if (r.error) box.appendChild(el('div', 'd', '失败原因：' + r.error));
-        li.appendChild(box);
-        if (r.sync_state === 'failed' || r.organize_state === 'pending') {
-          var b = el('button', 'ghost', '重新排队整理');
-          b.type = 'button';
-          b.style.marginTop = '6px';
-          b.addEventListener('click', function () {
-            b.disabled = true;
+        chips.appendChild(el('span', 'chip ' + (r.sync_state === 'saved' ? 'confirmed' : 'conflict'), r.sync_label || '已在云端'));
+        chips.appendChild(el('span', 'chip ' + (r.organize_state === 'done' ? 'confirmed' : 'incomplete'), r.organize_label || '待整理'));
+        if (r.confirm_state === 'awaiting_user') chips.appendChild(el('span', 'chip pending_review', r.confirm_label || 'AI 建议待你定夺'));
+        b.appendChild(chips);
+        b.appendChild(el('div', 'd', '来源 ' + (r.source_platform || '未知') + ' · 接收 ' + (r.received_at || '') +
+          (r.linked_entity_id ? (' · 生成档案 ' + r.linked_entity_id) : '')));
+        if (r.error) b.appendChild(el('div', 'd', '失败原因：' + r.error));
+        b.addEventListener('click', function () { go('#/archive/raw/' + r.inbox_id); });
+        li.appendChild(b);
+        if (r.organize_state === 'pending' || r.organize_state === 'failed' || r.organize_state === 'waiting_model') {
+          var bt = el('button', 'ghost', '重新排队整理');
+          bt.type = 'button';
+          bt.style.marginTop = '6px';
+          bt.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            bt.disabled = true;
             api('/m/api/sync/retry', { method: 'POST', body: JSON.stringify({ inbox_id: r.inbox_id }) })
               .then(function () { setMsg('recentMsg', '已重新排队，等待云端整理。', 'ok'); loadRecent(); })
-              .catch(function (e2) { setMsg('recentMsg', '重试失败：' + e2.message, 'err'); b.disabled = false; });
+              .catch(function (e2) { setMsg('recentMsg', '重试失败：' + e2.message, 'err'); bt.disabled = false; });
           });
-          li.appendChild(b);
+          li.appendChild(bt);
         }
         ul.appendChild(li);
       });
+      if ((d.counts && d.counts.awaiting_user) || (d.counts && d.counts.organize_failed)) {
+        var li2 = el('li');
+        var row = el('div', 'row wraprow');
+        if (d.counts.awaiting_user) {
+          var g1 = el('button', 'ghost', '有 ' + d.counts.awaiting_user + ' 条 AI 结果待你定夺');
+          g1.type = 'button';
+          g1.addEventListener('click', function () { go('#/archive/review'); });
+          row.appendChild(g1);
+        }
+        li2.appendChild(row);
+        ul.appendChild(li2);
+      }
     }).catch(function (e) {
       if (e.message !== 'unauthorized') setMsg('recentMsg', '读取最近记录失败：' + e.message, 'err');
     });
@@ -502,6 +552,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       (payload.read_sources || []).forEach(function (x) { if (x && x.id) readMap[x.id] = x; });
       (payload.unreadable_sources || []).forEach(function (x) { if (x && x.id) unreadMap[x.id] = x; });
       if (payload.detail) addSection(item, '查看分析依据', payload.detail);
+      if (payload.trace) addSection(item, '查看本次真实执行的操作（' + payload.trace.length + ' 项）', payload.trace);
+      if (payload.actions) addSection(item, '本次改动档案的操作', payload.actions);
       if (payload.uncertainty) addSection(item, '查看不确定事项', payload.uncertainty);
       if (payload.next && payload.next.length) addSection(item, '查看建议', payload.next.join('\n'));
       if (payload.sources && payload.sources.length) {
@@ -539,6 +591,13 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     return parts.join('；');
   }
   function answerPayload(d) {
+    var trace = (d.tool_trace || []).map(function (t) {
+      return (t.ok ? '✓ ' : '✗ ') + t.tool + '（' + (t.took_ms || 0) + 'ms）' +
+        (t.ok ? '' : ('　' + (t.code || 'failed') + (t.detail ? ('：' + t.detail) : '')));
+    }).join('\n');
+    var actions = (d.actions_done || []).join('\n') +
+      (d.actions_claimed_but_not_done && d.actions_claimed_but_not_done.length
+        ? ('\n模型提到但系统没有执行：' + d.actions_claimed_but_not_done.join('、')) : '');
     return {
       text: d.answer || '本次未生成答案。',
       detail: d.detail || '',
@@ -547,6 +606,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       sources: d.sources || [],
       read_sources: d.read_sources || [],
       unreadable_sources: d.unreadable_sources || [],
+      trace: d.level === 'L1' ? '' : trace,
+      actions: actions,
       meta: assistantMeta(d)
     };
   }
@@ -558,6 +619,22 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     while (ul.children.length > 12) ul.removeChild(ul.lastChild);
   }
   function renderPlan(d) {
+    if (d.kind === 'deep_tools' || d.tools_planned) {
+      var est2 = d.estimate || {};
+      var lines2 = [
+        '任务：' + d.question,
+        '模式：深度（通用助理）',
+        '计划执行的操作：' + (d.tools_planned || []).map(function (t) { return t.name; }).join('、'),
+        '费用：预计 ¥' + fmtMoney(est2.cny) + '（付费模型，无免费通道可用）',
+        '说明：' + (d.note || '')
+      ];
+      $('assistantPlanText').textContent = lines2.join('\n');
+      $('assistantBudget').value = d.budget_default_cny || 0.05;
+      $('assistantPlan').classList.remove('hidden');
+      currentPlan = d;
+      try { $('assistantPlan').scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      return;
+    }
     var est = d.estimate || {};
     var model = d.model || {};
     var lines = [
@@ -587,7 +664,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     currentPlan = d;
     try { $('assistantPlan').scrollIntoView({ block: 'nearest' }); } catch (e) { $('assistantPlan').scrollIntoView(); }
   }
-  function assistantSend() {
+  function assistantSend(authorized) {
     if (currentPlan) { setMsg('assistantMsg', '请先确认执行或取消当前任务计划。', 'err'); return; }
     var q = $('assistantInput').value.trim();
     if (!q) { setMsg('assistantMsg', '请输入问题。', 'err'); return; }
@@ -598,30 +675,62 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     $('assistantInput').value = '';
     count();
     $('assistantSend').disabled = true;
-    setMsg('assistantMsg', assistantMode === 'deep' ? '深度模式：读取档案并制定计划…' : '轻量模式：检索档案…', '');
+    try { localStorage.setItem('lifeos_last_question_v1', JSON.stringify({ q: q, mode: assistantMode })); } catch (e) {}
+    setMsg('assistantMsg', assistantMode === 'deep' ? '深度模式：判断任务、执行工具、合成回答…' : '轻量模式：快速检索并归纳…', '');
     api('/m/api/assistant/chat', {
       method: 'POST',
-      body: JSON.stringify({ question: q, history: assistantHistory.slice(-6), mode: assistantMode })
+      body: JSON.stringify({
+        question: q, history: assistantHistory.slice(-6), mode: assistantMode, authorized: authorized === true
+      })
     }).then(function (d) {
       if (d.needs_confirmation) {
         renderPlan(d);
         setMsg('assistantMsg', d.escalation_reason ? ('需要更多调用：' + d.escalation_reason) : '请核对计划与预算；确认后才会调用模型。', '');
+      } else if (d.ok === false) {
+        assistantAppend('assistant', { text: d.user_message || ('模型调用失败：' + (d.code || '未知原因')) });
+        setMsg('assistantMsg', d.user_message || ('调用失败：' + (d.code || '未知')), 'err');
+        $('assistantInput').value = q;
       } else {
         var text = d.answer || '本次未生成答案。';
         assistantAppend('assistant', answerPayload(d));
         assistantHistory.push({ role: 'assistant', content: text });
         pushHistory('assistant', text);
-        setMsg('assistantMsg', (d.usage && d.usage.calls) ? '已给出结论；实际用量见气泡下方。' : '快速查询完成。', 'ok');
+        if ((d.actions_done || []).length) setMsg('assistantMsg', '已真实执行：' + d.actions_done.join('、') + '。', 'ok');
+        else if (d.needs_authorization) setMsg('assistantMsg', '这一步需要你的授权才会改动档案。', '');
+        else setMsg('assistantMsg', (d.usage && d.usage.calls) ? '已给出结论；实际用量见气泡下方。' : '快速回答完成。', 'ok');
       }
     }).catch(function (e) {
       if (e.message !== 'unauthorized') {
-        setMsg('assistantMsg', '请求失败：' + e.message + '。问题已留在输入框之外，可复制重发。', 'err');
+        setMsg('assistantMsg', '请求失败：' + e.message + '。问题已放回输入框，可直接重试。', 'err');
         $('assistantInput').value = q;
       }
     }).finally(function () { $('assistantSend').disabled = false; });
   }
   function assistantConfirm() {
     if (!currentPlan) return;
+    var p = currentPlan;
+    if (p.kind === 'deep_tools' || (p.task_type === undefined && p.tools_planned)) {
+      // 深度模式的付费确认：重新发一次带 authorized 的消息，才真正调用付费模型。
+      $('assistantConfirm').disabled = true;
+      setMsg('assistantMsg', '已授权，正在用付费模型执行…', '');
+      var q = p.question;
+      $('assistantPlan').classList.add('hidden');
+      currentPlan = null;
+      $('assistantSend').disabled = true;
+      api('/m/api/assistant/chat', {
+        method: 'POST',
+        body: JSON.stringify({ question: q, history: assistantHistory.slice(-6), mode: 'deep', authorized: true })
+      }).then(function (d) {
+        var text = d.answer || d.user_message || '本次未生成答案。';
+        assistantAppend('assistant', d.ok === false ? { text: text } : answerPayload(d));
+        assistantHistory.push({ role: 'assistant', content: text });
+        pushHistory('assistant', text);
+        setMsg('assistantMsg', d.ok === false ? '仍未成功：' + (d.code || '') : '完成。实际费用见气泡下方。', d.ok === false ? 'err' : 'ok');
+      }).catch(function (e) {
+        if (e.message !== 'unauthorized') setMsg('assistantMsg', '执行失败：' + e.message, 'err');
+      }).finally(function () { $('assistantSend').disabled = false; });
+      return;
+    }
     var budget = parseFloat($('assistantBudget').value);
     if (!isFinite(budget) || budget < currentPlan.budget_min_cny || budget > currentPlan.budget_max_cny) {
       setMsg('assistantMsg', '预算需在 ' + currentPlan.budget_min_cny + '–' + currentPlan.budget_max_cny + ' CNY 之间。', 'err');
@@ -640,7 +749,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       assistantHistory.push({ role: 'assistant', content: text });
       pushHistory('assistant', text);
       if (d.status === 'completed') setMsg('assistantMsg', '完成。实际费用见气泡下方。', 'ok');
-      else setMsg('assistantMsg', '状态：' + (d.status || 'partial') + (d.stopped_reason ? '；原因：' + d.stopped_reason : '') + '。', 'err');
+      else setMsg('assistantMsg', '状态：' + (d.status || 'partial') + (d.stopped_reason ? ('；原因：' + d.stopped_reason) : '') + '。', 'err');
       $('assistantPlan').classList.add('hidden');
       currentPlan = null;
     }).catch(function (e) {
@@ -669,608 +778,1337 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     $('modeLight').classList.toggle('on', m === 'light');
     $('modeDeep').classList.toggle('on', m === 'deep');
     $('modeHint').textContent = m === 'deep'
-      ? '深度：多来源档案综合、时间线与关系分析。先给计划与费用估算，确认后将调用 DeepSeek Flash。'
-      : '轻量：日常提问、简单事实、短总结。优先免费模型，必要时才兜底。';
+      ? '深度：通用助理。通用问题直接答；涉及档案时真实检索；保存/确认可在授权后执行。有免费模型时不花钱，只有付费通道会先问一次。'
+      : '轻量：日常快问快答。优先免费模型，不读档案的通用问题走快速通道。';
   }
 
-  // ---------------- 档案库 ----------------
+
+  // ---------------- 阅读状态与收藏（只存本机，不建第二套账号体系） ----------------
+  var READ_KEY = 'lifeos_read_state_v1';
+  var FAV_KEY = 'lifeos_favorites_v1';
+  var POS_KEY = 'lifeos_read_pos_v1';
+  function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function recentReads() { return lsGet(READ_KEY) || []; }
+  function markRead(kind, id, title) {
+    if (!id) return;
+    var list = recentReads().filter(function (x) { return x.id !== id; });
+    list.unshift({ kind: kind, id: id, title: String(title || id).slice(0, 60), at: new Date().toISOString() });
+    lsSet(READ_KEY, list.slice(0, 30));
+  }
+  function favorites() { return lsGet(FAV_KEY) || []; }
+  function isFav(id) { return favorites().some(function (x) { return x.id === id; }); }
+  function toggleFav(kind, id, title) {
+    if (!id) return false;
+    var list = favorites();
+    var hit = list.some(function (x) { return x.id === id; });
+    if (hit) list = list.filter(function (x) { return x.id !== id; });
+    else list.unshift({ kind: kind, id: id, title: String(title || id).slice(0, 60), at: new Date().toISOString() });
+    lsSet(FAV_KEY, list.slice(0, 100));
+    return !hit;
+  }
+  function savePos(id, offset, total) {
+    var m = lsGet(POS_KEY) || {};
+    if (offset >= total) { delete m[id]; } else { m[id] = { offset: offset, total: total, at: new Date().toISOString() }; }
+    lsSet(POS_KEY, m);
+  }
+  function readPos(id) { var m = lsGet(POS_KEY) || {}; return m[id] || null; }
+
+  // ---------------- 档案库：四层入口 + 阅读 + 搜索 + 待确认 ----------------
   var ARCH_TABS = [
+    { key: 'raw', label: '我的原话' },
+    { key: 'docs', label: '原始资料' },
+    { key: 'clean', label: '清洗资料' },
+    { key: 'analysis', label: '分析数据' },
+    { key: 'review', label: '待确认' },
+    { key: 'search', label: '搜索' }
+  ];
+  var CLEAN_TABS = [
     { key: 'timeline', label: '时间线' },
     { key: 'persons', label: '人物' },
     { key: 'places', label: '地点' },
-    { key: 'documents', label: '文档' },
     { key: 'evidence', label: '原始证据' },
-    { key: 'conflicts', label: '冲突' },
-    { key: 'search', label: '搜索' }
+    { key: 'conflicts', label: '冲突' }
   ];
+
   function crumb(parts) {
     var box = $('archiveCrumb');
     box.textContent = '';
     var back = el('button', null, '‹ 档案库');
     back.type = 'button';
     back.className = 'link';
-    back.addEventListener('click', function () { go('#/archive/timeline'); });
+    back.addEventListener('click', function () { go('#/archive'); });
     if (parts.length) box.appendChild(back);
+    var box2 = $('archiveTabs');
+    box2.textContent = '';
   }
-  function archTabs(active) {
+  function tabBar(items, active, prefix) {
     var seg = el('div', 'seg');
-    ARCH_TABS.forEach(function (t) {
+    items.forEach(function (t) {
       var b = el('button', t.key === active ? 'on' : null, t.label);
       b.type = 'button';
-      b.addEventListener('click', function () { go('#/archive/' + t.key); });
+      b.addEventListener('click', function () { go('#/' + (prefix || 'archive/') + t.key); });
       seg.appendChild(b);
     });
     return seg;
   }
   function emptyBox(txt) { return el('div', 'empty', txt); }
+  function credChip(node) {
+    var map = { raw: 'confirmed', confirmed: 'confirmed', organized: 'incomplete', ai_inferred: 'draft', to_verify: 'pending_review', conflict: 'conflict' };
+    return el('span', 'chip ' + (map[node] || 'incomplete'), arguments.length > 1 ? arguments[1] : node);
+  }
+  function loading(body, txt) { body.textContent = ''; body.appendChild(emptyBox(txt || '读取中…')); }
 
   function renderArchive(parts) {
     var body = $('archiveBody');
-    body.textContent = '';
+    var top = parts[0] || '';
     crumb(parts);
-    var view = parts[0] || 'timeline';
-    if (view === 'event' && parts[1]) return archEvent(decodeURIComponent(parts[1]));
-    if (view === 'person' && parts[1]) return archPerson(decodeURIComponent(parts[1]));
-    if (view === 'document' && parts[1]) return archDocument(decodeURIComponent(parts[1]));
-    if (view === 'evidence' && parts[1]) return archEvidence(decodeURIComponent(parts[1]));
-    body.appendChild(archTabs(['event', 'person', 'document'].indexOf(view) >= 0 ? 'timeline' : view));
-    if (view === 'overview') return archOverview(body);
-    if (view === 'timeline') return archTimeline(body);
-    if (view === 'persons') return archPersonList(body);
-    if (view === 'places') return archList(body, 'places', '地点');
-    if (view === 'documents') return archList(body, 'documents', '文档');
-    if (view === 'evidence') return archList(body, 'evidence', '原始证据');
-    if (view === 'conflicts') return archConflicts(body);
-    if (view === 'search') return archSearch(body);
-    return archTimeline(body);
+    if (top !== 'document' && top !== 'event' && top !== 'person' && top !== 'evidence' && top !== 'raw') {
+      body.textContent = '';
+      body.appendChild(tabBar(ARCH_TABS, top === 'assets' ? 'docs' : (top === 'timeline' || top === 'persons' || top === 'places' || top === 'conflicts' ? 'clean' : top), null));
+    } else {
+      body.textContent = '';
+    }
+    if (!top) return archLayers(body);
+    if (top === 'raw') return parts[1] ? archRawDetail(body, parts[1]) : archRawList(body);
+    if (top === 'docs') return archDocs(body, 'raw');
+    if (top === 'assets') return archDocs(body, 'assets');
+    if (top === 'analysis') return archDocs(body, 'analysis');
+    if (top === 'system') return archDocs(body, 'system');
+    if (top === 'document') return parts[1] ? archReader(body, parts[1]) : archDocs(body, 'raw');
+    if (top === 'clean') return archCleanHome(body);
+    if (top === 'timeline') return archTimeline(body);
+    if (top === 'persons') return parts[1] ? archPerson(body, parts[1]) : archPersonList(body);
+    if (top === 'person') return parts[1] ? archPerson(body, parts[1]) : archPersonList(body);
+    if (top === 'places') return archPlaces(body);
+    if (top === 'evidence') return parts[1] ? archEvidence(body, parts[1]) : archEvidenceList(body);
+    if (top === 'event') return parts[1] ? archEvent(body, parts[1]) : archTimeline(body);
+    if (top === 'conflicts') return archConflicts(body);
+    if (top === 'review') return archReview(body);
+    if (top === 'search') return archSearch(body);
+    if (top === 'recent') return archRecentView(body);
+    if (top === 'favorites') return archFavoritesView(body);
+    return archLayers(body);
   }
 
-  function archOverview(body) {
-    body.appendChild(emptyBox('加载中…'));
-    api('/m/api/archive/overview').then(function (d) {
+  function archLayers(body) {
+    loading(body);
+    api('/m/api/archive/layers').then(function (d) {
       body.textContent = '';
-      var c = d.counts || {};
-      var grid = el('div', 'grid');
-      [['事件', c.events], ['人物', c.persons], ['地点', c.places], ['文档', c.documents], ['原始证据', c.evidence], ['未裁决冲突', d.open_conflicts]]
-        .forEach(function (kv) {
-          var s = el('div', 'stat');
-          s.appendChild(el('div', 'k', kv[0]));
-          s.appendChild(el('div', 'v', kv[1] == null ? '—' : kv[1]));
-          grid.appendChild(s);
+      var box = el('div');
+      box.appendChild(el('h1', null, '档案库'));
+      box.appendChild(el('p', 'hint', '先看你自己写过什么，再看原始资料、清洗结果与分析。'));
+      (d.layers || []).forEach(function (L, i) {
+        var key = L.key === 'raw-notes' ? 'raw' : (L.key === 'raw' ? 'docs' : (L.key === 'clean' ? 'clean' : 'analysis'));
+        var b = el('button', 'rowbtn');
+        b.type = 'button';
+        b.appendChild(el('span', 'rb-t', (i + 1) + '. ' + L.label));
+        b.appendChild(el('span', 'rb-n', String(L.count)));
+        b.appendChild(el('span', 'rb-d', L.desc));
+        b.addEventListener('click', function () { go('#/archive/' + key); });
+        box.appendChild(b);
+      });
+      var quick = el('div', 'row wraprow');
+      var rb = el('button', 'ghost', '搜索全部资料');
+      rb.type = 'button';
+      rb.addEventListener('click', function () { go('#/archive/search'); });
+      quick.appendChild(rb);
+      if (d.awaiting_user) {
+        var rv = el('button', 'ghost', '待确认 ' + d.awaiting_user + ' 条');
+        rv.type = 'button';
+        rv.addEventListener('click', function () { go('#/archive/review'); });
+        quick.appendChild(rv);
+      }
+      var rc = el('button', 'link', '最近新增');
+      rc.type = 'button';
+      rc.addEventListener('click', function () { go('#/archive/recent'); });
+      quick.appendChild(rc);
+      var fv = el('button', 'link', '我的收藏');
+      fv.type = 'button';
+      fv.addEventListener('click', function () { go('#/archive/favorites'); });
+      quick.appendChild(fv);
+      box.appendChild(quick);
+      var pos = Object.keys(lsGet(POS_KEY) || {});
+      if (pos.length) {
+        var cont = el('div', 'note', '有 ' + pos.length + ' 份长文没读完，打开时会从你上次的位置继续。');
+        box.appendChild(cont);
+      }
+      if (d.system_documents) {
+        box.appendChild(el('p', 'note', '另有 ' + d.system_documents + ' 份系统运行/AI 报告，已归到「我的 → 系统文档」，不混在你的个人档案里。'));
+      }
+      body.appendChild(box);
+    }).catch(function (e) {
+      body.textContent = '';
+      body.appendChild(emptyBox('读取失败：' + e.message));
+    });
+  }
+
+  function archRawList(body) {
+    loading(body);
+    api('/m/api/archive/raw?limit=30').then(function (d) {
+      body.textContent = '';
+      var box = el('div');
+      box.appendChild(el('h1', null, '我的原话'));
+      box.appendChild(el('p', 'hint', '你亲手写的原文，按提交时间倒序；AI 整理与确认都不会改写这一层。'));
+      var inp = el('input');
+      inp.type = 'search';
+      inp.placeholder = '在原话里搜索关键词';
+      box.appendChild(inp);
+      var ul = el('ul', 'list');
+      box.appendChild(ul);
+      function paint(rows) {
+        ul.textContent = '';
+        if (!rows.length) { ul.appendChild(el('li', 'empty', '没有匹配的原话。可以在「记一笔」里写一条。')); return; }
+        rows.forEach(function (r) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', String(r.content || '').slice(0, 90) + (String(r.content || '').length > 90 ? '…' : '')));
+          b.appendChild(el('div', 'd', (r.received_at || '') + ' · ' + (r.source_platform || '') + ' · ' + r.chars + ' 字'));
+          var chips = el('div', 'chips');
+          chips.appendChild(el('span', 'chip confirmed', '原话已保存'));
+          if (r.needs_user_action) chips.appendChild(el('span', 'chip pending_review', 'AI 建议待你定夺'));
+          if (r.user_action) chips.appendChild(el('span', 'chip incomplete', '已处理'));
+          b.appendChild(chips);
+          b.appendChild(el('div', 'id', r.inbox_id));
+          b.addEventListener('click', function () { go('#/archive/raw/' + r.inbox_id); });
+          li.appendChild(b);
+          ul.appendChild(li);
         });
-      body.appendChild(grid);
-      body.appendChild(el('p', 'note', d.completeness ? d.completeness.note : ''));
+      }
+      paint(d.items || []);
+      box.appendChild(el('p', 'note', d.note || ''));
+      body.appendChild(box);
+      var t = null;
+      inp.addEventListener('input', function () {
+        clearTimeout(t);
+        var q = inp.value.trim();
+        t = setTimeout(function () {
+          loading(ul, q ? '搜索中…' : '读取中…');
+          api('/m/api/archive/raw?limit=30' + (q ? ('&keyword=' + encodeURIComponent(q)) : '')).then(function (r2) { paint(r2.items || []); })
+            .catch(function () { ul.textContent = ''; ul.appendChild(el('li', 'empty', '搜索失败。')); });
+        }, 350);
+      });
     }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
-  function eventRow(e) {
-    var li = el('li');
-    var b = el('button', 'item');
-    b.type = 'button';
-    b.appendChild(el('div', 't', (e.date || '时间未定') + '｜' + (e.title || e.event_id)));
-    var chips = el('div', 'chips');
-    chips.appendChild(el('span', 'chip ' + (e.confirm_state || ''), e.confirm_label || '未知'));
-    if (e.category) chips.appendChild(el('span', 'chip', e.category));
-    if (e.date_precision) chips.appendChild(el('span', 'chip', '精度 ' + e.date_precision));
-    if (Number(e.open_conflicts) > 0) chips.appendChild(el('span', 'chip conflict', '有冲突'));
-    b.appendChild(chips);
-    if (e.excerpt) b.appendChild(el('div', 'd', e.excerpt));
-    b.appendChild(el('div', 'id', e.event_id + (e.source_ref ? ' · 来源 ' + e.source_ref : '')));
-    b.addEventListener('click', function () { go('#/archive/event/' + encodeURIComponent(e.event_id)); });
-    li.appendChild(b);
-    return li;
+  function archRawDetail(body, id) {
+    loading(body);
+    api('/m/api/archive/raw/detail?id=' + encodeURIComponent(id)).then(function (d) {
+      body.textContent = '';
+      markRead('raw', d.raw.inbox_id, String(d.raw.content || '').slice(0, 40));
+      var box = el('div');
+      box.appendChild(el('h1', null, '我的原话'));
+      box.appendChild(el('div', 'rawtext', d.raw.content));
+      box.appendChild(el('p', 'note', '保存于 ' + (d.raw.received_at || '') + ' · 来源 ' + (d.raw.source_platform || '') + ' · ' + d.raw.chars + ' 字 · ' + (d.raw.raw_state_label || '原话已保存')));
+      var fav = el('button', 'ghost', isFav(d.raw.inbox_id) ? '取消收藏' : '收藏这条原话');
+      fav.type = 'button';
+      fav.addEventListener('click', function () {
+        toggleFav('raw', d.raw.inbox_id, String(d.raw.content || '').slice(0, 40));
+        archRawDetail(body, id);
+      });
+      box.appendChild(fav);
+      if (d.clean) {
+        box.appendChild(el('h2', null, 'AI 整理结果（不覆盖原话）'));
+        box.appendChild(el('div', 'meta', '分类 ' + (d.clean.ai_kind || '未定') + ' · 置信 ' + (d.clean.ai_confidence || '未填') +
+          ' · 整理时间 ' + (d.clean.cleaned_at || '未整理') + '\n' + (d.clean.ai_reason || '')));
+      }
+      if (d.derived) {
+        box.appendChild(el('h2', null, '由这段原话生成的档案记录'));
+        var b2 = el('button', 'item');
+        b2.type = 'button';
+        b2.appendChild(el('div', 't', d.derived.title || d.derived.event_id));
+        b2.appendChild(el('div', 'd', (d.derived.date || '日期待补') + ' · ' + (d.derived.cred_label || '')));
+        b2.addEventListener('click', function () { go('#/archive/event/' + d.derived.event_id); });
+        box.appendChild(b2);
+      }
+      if (d.user_action) {
+        box.appendChild(el('h2', null, '你的处理'));
+        box.appendChild(el('div', 'meta', ({ confirm: '已确认', reject: '已拒绝', revise_confirm: '已修改后确认' })[d.user_action.action] || d.user_action.action));
+      }
+      box.appendChild(el('p', 'note', d.note || ''));
+      if (d.needs_user_action) {
+        var go2 = el('button', 'primary', '去确认队列处理');
+        go2.type = 'button';
+        go2.style.marginTop = '10px';
+        go2.addEventListener('click', function () { go('#/archive/review'); });
+        box.appendChild(go2);
+      }
+      body.appendChild(box);
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
+  }
+
+  function archDocs(body, layer) {
+    loading(body);
+    var offset = 0, size = 20, q = '';
+    var box = el('div');
+    var titles = { raw: '原始资料 Raw', assets: '只有索引的原始文件', analysis: '分析数据', system: '系统文档（不属于个人档案）' };
+    box.appendChild(el('h1', null, titles[layer] || '原始资料'));
+    box.appendChild(el('p', 'hint', layer === 'analysis'
+      ? '以下内容由 AI 基于原始资料归纳，标注来源与不确定项；点开可以看正文与出处。'
+      : (layer === 'system'
+        ? '部署、迁移、验收、运行报告放在这里，不与个人档案混排。'
+        : (layer === 'assets'
+          ? '这些条目在云端只有索引，原件在电脑本地库里。云端没有正文，因此页面不会编造内容。'
+          : '导入的原始资料与整理稿；点开可读全文，长文分页。'))));
+    var inp = el('input');
+    inp.type = 'search';
+    inp.placeholder = '按关键词搜索标题与正文';
+    box.appendChild(inp);
+    var tabs = el('div', 'seg');
+    [['全部', 'raw'], ['只有索引', 'assets']].forEach(function (t) {
+      if (layer === 'analysis' || layer === 'system') return;
+      var b = el('button', t[0] === (layer === 'assets' ? '只有索引' : '全部') ? 'on' : null, t[1] === 'assets' ? '只有索引的原始文件' : '有正文的资料');
+      b.type = 'button';
+      b.addEventListener('click', function () { go('#/archive/' + t[0]); });
+      tabs.appendChild(b);
+    });
+    if (tabs.children.length) box.appendChild(tabs);
+    var ul = el('ul', 'list');
+    box.appendChild(ul);
+    var more = el('button', 'ghost', '加载更多');
+    more.type = 'button';
+    more.style.marginTop = '10px';
+    box.appendChild(more);
+    body.appendChild(box);
+
+    function load(reset) {
+      if (reset) { offset = 0; ul.textContent = ''; }
+      loading(ul, '读取中…');
+      api('/m/api/archive/documents?layer=' + layer + '&limit=' + size + '&offset=' + offset +
+        (q ? ('&keyword=' + encodeURIComponent(q)) : '')).then(function (d) {
+        if (reset) ul.textContent = '';
+        box.querySelector('.doc-total') && box.querySelector('.doc-total').remove();
+        box.insertBefore(el('div', 'hint doc-total', '共 ' + d.total + ' 条，已显示 ' + (d.offset + (d.count || 0)) + ' 条'), ul);
+        (d.items || []).forEach(function (x) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', x.title || x.doc_id));
+          b.appendChild(el('div', 'd', (x.category || '未分类') + ' · ' + (Number(x.body_included) === 1 ? ('正文 ' + (x.body_chars || 0) + ' 字') : '正文未导入') +
+            (x.bytes ? (' · 原件 ' + Math.round(x.bytes / 1024) + ' KB') : '')));
+          var chips = el('div', 'chips');
+          chips.appendChild(credChip(x.cred_state, x.cred_label));
+          chips.appendChild(el('span', 'chip unknown', x.doc_kind));
+          b.appendChild(chips);
+          b.appendChild(el('div', 'id', x.doc_id));
+          b.addEventListener('click', function () { go('#/archive/document/' + x.doc_id); });
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+        if (!(d.items || []).length && reset) ul.appendChild(el('li', 'empty', '这一层还没有内容。'));
+        more.classList.toggle('hidden', (d.offset + (d.count || 0)) >= (d.total || 0));
+      }).catch(function (e) {
+        ul.textContent = '';
+        ul.appendChild(el('li', 'empty', '读取失败：' + e.message));
+      });
+    }
+    more.addEventListener('click', function () { offset += size; load(false); });
+    var t = null;
+    inp.addEventListener('input', function () {
+      clearTimeout(t);
+      t = setTimeout(function () { q = inp.value.trim(); offset = 0; load(true); }, 400);
+    });
+    load(true);
+  }
+
+  // 全文阅读：分段加载 + 阅读进度 + 位置恢复 + 收藏
+  function archReader(body, id) {
+    loading(body);
+    var pos = readPos(id);
+    var start = pos && pos.offset ? pos.offset : 0;
+    api('/m/api/archive/document?id=' + encodeURIComponent(id) + '&offset=' + start + '&max_chars=6000').then(function (d) {
+      body.textContent = '';
+      if (d.ok === false) { body.appendChild(emptyBox('打不开：' + (d.code || '未知错误'))); return; }
+      markRead('document', d.doc_id, d.title);
+      var box = el('div');
+      box.appendChild(el('h1', null, d.title || d.doc_id));
+      box.appendChild(el('div', 'hint', (d.category || '') + ' · ' + (d.cred_label || '') + (d.path ? (' · ' + d.path) : '')));
+      if (!d.body_included) {
+        box.appendChild(el('div', 'result', '正文未导入\n\n' + (d.note || '') + '\n\n原始文件位置：' + (d.where_is_original || d.path || '未登记')));
+        body.appendChild(box);
+        return;
+      }
+      if (start > 0) box.appendChild(el('p', 'note', '已从上次的阅读位置继续（第 ' + start + ' 字起）。'));
+      var art = el('div', 'reader');
+      art.appendChild(el('div', 'reader-body', d.body));
+      box.appendChild(art);
+      var pr = el('div', 'bar');
+      var pi = el('i');
+      pi.style.width = (d.progress || 0) + '%';
+      pr.appendChild(pi);
+      box.appendChild(pr);
+      box.appendChild(el('div', 'hint', '已读 ' + (d.offset + (d.returned_chars || 0)) + ' / ' + d.body_chars_total + ' 字（' + (d.progress || 0) + '%）'));
+      var row = el('div', 'row wraprow');
+      if (d.has_more) {
+        var nx = el('button', 'primary', '继续阅读');
+        nx.type = 'button';
+        nx.addEventListener('click', function () { savePos(d.doc_id, d.next_offset, d.body_chars_total); archReader(body, id); });
+        row.appendChild(nx);
+      } else if (pos && pos.offset) {
+        var st = el('button', 'ghost', '从头读');
+        st.type = 'button';
+        st.addEventListener('click', function () { savePos(d.doc_id, 0, d.body_chars_total); archReader(body, id); });
+        row.appendChild(st);
+      }
+      if (d.has_more) {
+        var all = el('button', 'ghost', '一次读完');
+        all.type = 'button';
+        all.addEventListener('click', function () {
+          api('/m/api/archive/document?id=' + encodeURIComponent(id) + '&all=1').then(function (d2) {
+            var art2 = box.querySelector('.reader-body');
+            if (art2) art2.textContent = d2.body;
+            savePos(d2.doc_id, d2.body_chars_total, d2.body_chars_total);
+            box.appendChild(el('p', 'note', '已显示全部正文；位置标记为读完。'));
+          }).catch(function () { box.appendChild(el('p', 'msg err', '整篇加载失败。')); });
+        });
+        row.appendChild(all);
+      } else {
+        savePos(d.doc_id, 0, 0);
+      }
+      var fav = el('button', 'ghost', isFav(d.doc_id) ? '取消收藏' : '收藏');
+      fav.type = 'button';
+      fav.addEventListener('click', function () { toggleFav('document', d.doc_id, d.title); archReader(body, id); });
+      row.appendChild(fav);
+      box.appendChild(row);
+      if (d.entity && d.entity.entity_id) {
+        var jump = el('p', 'hint');
+        var jb = el('button', 'link', '跳到相关档案记录 ' + d.entity.entity_id);
+        jb.type = 'button';
+        jb.addEventListener('click', function () {
+          go('#/archive/' + (d.entity.entity_type === 'person' ? 'person/' : 'event/') + d.entity.entity_id);
+        });
+        jump.appendChild(jb);
+        box.appendChild(jump);
+      }
+      if ((d.versions || []).length) {
+        var det = el('details', 'sec');
+        det.appendChild(el('summary', null, '版本历史（' + d.versions.length + '）'));
+        var vv = '';
+        (d.versions || []).forEach(function (v) {
+          vv += 'v' + v.version + ' · ' + (v.change_type || '') + ' · ' + (v.created_at || '') + ' · ' + (v.changed_by || '') +
+            (v.change_reason ? (' · ' + v.change_reason) : '') + '\n';
+        });
+        det.appendChild(el('div', 'sec-body', vv));
+        box.appendChild(det);
+      }
+      box.appendChild(el('p', 'note', d.body_note || ''));
+      body.appendChild(box);
+      try { window.scrollTo(0, 0); } catch (e) {}
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
+  }
+
+  function archCleanHome(body) {
+    body.appendChild(el('h1', null, '清洗资料 Clean'));
+    body.appendChild(el('p', 'hint', '从原始资料整理出来的人物、事件、时间线、地点与证据；每条都能回到来源。'));
+    body.appendChild(tabBar(CLEAN_TABS, 'timeline', 'archive/'));
+    body.appendChild(el('div', 'note', '点上面任一类别开始浏览。'));
   }
 
   function archTimeline(body) {
-    var state = { year: '', category: '' };
-    var list = el('ul', 'list');
-    var head = el('div');
-    var ysel = el('input', null);
-    ysel.type = 'search';
-    ysel.placeholder = '按年份筛选，如 2022';
-    ysel.setAttribute('aria-label', '按年份筛选');
-    var csel = el('input', null);
-    csel.type = 'search';
-    csel.placeholder = '按类别筛选，如 教育 / 健康';
-    csel.setAttribute('aria-label', '按类别筛选');
-    var apply = el('button', 'ghost', '筛选');
-    apply.type = 'button';
-    var clear = el('button', 'link', '清除');
-    clear.type = 'button';
-    var row = el('div', 'row wraprow');
-    row.appendChild(ysel); row.appendChild(csel); row.appendChild(apply); row.appendChild(clear);
-    head.appendChild(row);
-    body.appendChild(head);
-    body.appendChild(list);
-
-    function load() {
-      list.textContent = '';
-      list.appendChild(el('li', 'empty', '加载中…'));
-      var q = '/m/api/archive/timeline?limit=60' +
-        (state.year ? '&year=' + encodeURIComponent(state.year) : '') +
-        (state.category ? '&category=' + encodeURIComponent(state.category) : '');
-      api(q).then(function (d) {
-        list.textContent = '';
-        if (!d.events || !d.events.length) { list.appendChild(el('li', 'empty', '这个条件下云端没有记录。不代表没有发生，只代表尚未整理进来。')); return; }
-        d.events.forEach(function (e) { list.appendChild(eventRow(e)); });
-      }).catch(function (e) { list.textContent = ''; list.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
+    var state = { year: '', category: '', keyword: '', offset: 0 };
+    var box = el('div');
+    box.appendChild(el('h1', null, '人生时间线'));
+    var filters = el('div', 'row wraprow');
+    var yi = el('input');
+    yi.type = 'search';
+    yi.placeholder = '年份，例如 2021';
+    yi.style.maxWidth = '120px';
+    var ki = el('input');
+    ki.type = 'search';
+    ki.placeholder = '关键词';
+    var ci = el('input');
+    ci.type = 'search';
+    ci.placeholder = '类别';
+    filters.appendChild(yi);
+    filters.appendChild(ki);
+    filters.appendChild(ci);
+    box.appendChild(filters);
+    box.appendChild(el('div', 'note', '时间不确定的事件排在最后，并标注待补；这里不编造日期。'));
+    var ul = el('ul', 'list');
+    box.appendChild(ul);
+    var more = el('button', 'ghost', '加载更多');
+    more.type = 'button';
+    more.style.marginTop = '10px';
+    box.appendChild(more);
+    body.appendChild(box);
+    function load(reset) {
+      if (reset) { state.offset = 0; ul.textContent = ''; }
+      loading(ul, '读取中…');
+      api('/m/api/archive/list?kind=events&limit=25&offset=' + state.offset +
+        '&year=' + encodeURIComponent(state.year) + '&category=' + encodeURIComponent(state.category) +
+        '&keyword=' + encodeURIComponent(state.keyword)).then(function (d) {
+        if (reset) ul.textContent = '';
+        (d.events || []).forEach(function (e) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', (e.date || '时间待补') + '　' + e.title));
+          b.appendChild(el('div', 'd', String(e.excerpt || '').slice(0, 120)));
+          var chips = el('div', 'chips');
+          chips.appendChild(credChip(e.cred_state, e.cred_label));
+          if (e.date_precision && e.date_precision !== 'day') chips.appendChild(el('span', 'chip incomplete', '精度 ' + e.date_precision));
+          b.appendChild(chips);
+          b.appendChild(el('div', 'id', e.event_id + (e.source_ref ? (' · ' + e.source_ref) : '')));
+          b.addEventListener('click', function () { go('#/archive/event/' + e.event_id); });
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+        if (!(d.events || []).length && reset) ul.appendChild(el('li', 'empty', '这个条件下没有事件。'));
+        state.offset += (d.count || 0);
+        more.classList.toggle('hidden', state.offset >= (d.total || state.offset));
+      }).catch(function (e) { ul.textContent = ''; ul.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
     }
-    apply.addEventListener('click', function () { state.year = ysel.value.trim(); state.category = csel.value.trim(); load(); });
-    clear.addEventListener('click', function () { ysel.value = ''; csel.value = ''; state = { year: '', category: '' }; load(); });
-    load();
+    var t = null;
+    function deb(fn) { return function () { clearTimeout(t); t = setTimeout(fn, 400); }; }
+    yi.addEventListener('input', deb(function () { state.year = yi.value.trim(); load(true); }));
+    ki.addEventListener('input', deb(function () { state.keyword = ki.value.trim(); load(true); }));
+    ci.addEventListener('input', deb(function () { state.category = ci.value.trim(); load(true); }));
+    more.addEventListener('click', function () { load(false); });
+    load(true);
   }
 
-  function archEvent(id) {
-    var body = $('archiveBody');
-    body.appendChild(el('h1', null, '事件详情'));
-    body.appendChild(emptyBox('加载中…'));
+  function archEvent(body, id) {
+    loading(body);
     api('/m/api/archive/event?id=' + encodeURIComponent(id)).then(function (d) {
       body.textContent = '';
-      var e = d.event || {};
-      body.appendChild(el('h1', null, e.title || id));
+      if (d.ok === false) { body.appendChild(emptyBox('找不到这条事件记录。')); return; }
+      var e = d.event;
+      markRead('event', e.event_id, e.title);
+      var box = el('div');
+      box.appendChild(el('h1', null, e.title || e.event_id));
       var chips = el('div', 'chips');
-      chips.appendChild(el('span', 'chip ' + (e.confirm_state || ''), e.confirm_label || '未知'));
-      if (e.date) chips.appendChild(el('span', 'chip', e.date + (e.date_precision ? '（' + e.date_precision + '）' : '')));
-      if (e.category) chips.appendChild(el('span', 'chip', e.category));
-      if (e.life_stage) chips.appendChild(el('span', 'chip', e.life_stage));
-      body.appendChild(chips);
-      body.appendChild(el('div', 'id', id));
-      if (e.date_text_original) body.appendChild(el('p', 'hint', '原始时间表达：' + e.date_text_original));
-      if (e.notes) {
-        body.appendChild(el('h2', null, '档案整理内容'));
-        body.appendChild(el('div', 'result', e.notes));
-      }
-      if (d.people && d.people.length) {
-        body.appendChild(el('h2', null, '相关人物'));
-        var ul = el('ul', 'list');
+      chips.appendChild(credChip(e.cred_state, e.cred_label));
+      if (e.date_precision) chips.appendChild(el('span', 'chip unknown', '时间精度 ' + e.date_precision));
+      box.appendChild(chips);
+      box.appendChild(el('div', 'meta', (e.date || '时间待补') + ' · ' + (e.category || '未分类') + ' · ' + (e.life_stage || '') +
+        (e.provenance ? (' · 来源 ' + e.provenance) : '') + (e.confidence ? (' · 置信 ' + e.confidence) : '')));
+      if (e.date_text_original) box.appendChild(el('div', 'hint', '原文时间写法：' + e.date_text_original));
+      box.appendChild(el('h2', null, '档案记述'));
+      box.appendChild(el('div', 'reader-body', e.notes || '（这条记录没有经过整理描述）'));
+      if (e.status_note) box.appendChild(el('p', 'note', '状态说明：' + e.status_note));
+      if ((d.people || []).length) {
+        box.appendChild(el('h2', null, '相关人物'));
+        var ulp = el('ul', 'list');
         d.people.forEach(function (p) {
           var li = el('li');
           var b = el('button', 'item');
           b.type = 'button';
-          b.appendChild(el('div', 't', p.canonical_name || p.per_id));
-          b.appendChild(el('div', 'd', (p.relation || '关系未登记') + (p.role ? '（' + p.role + '）' : '')));
-          b.appendChild(el('div', 'id', p.per_id));
-          b.addEventListener('click', function () { go('#/archive/person/' + encodeURIComponent(p.per_id)); });
+          b.appendChild(el('div', 't', p.canonical_name || p.per_id || '未登记姓名'));
+          b.appendChild(el('div', 'd', (p.relation || '') + (p.role ? (' · 角色 ' + p.role) : '') + (p.source_ref ? (' · ' + p.source_ref) : '')));
+          b.addEventListener('click', function () { if (p.per_id) go('#/archive/person/' + p.per_id); });
           li.appendChild(b);
-          ul.appendChild(li);
+          ulp.appendChild(li);
         });
-        body.appendChild(ul);
+        box.appendChild(ulp);
       }
-      if (d.places && d.places.length) {
-        body.appendChild(el('h2', null, '相关地点'));
-        var pl = el('div', 'chips');
-        d.places.forEach(function (p) { pl.appendChild(el('span', 'chip', p.name || p.plc_id)); });
-        body.appendChild(pl);
+      if ((d.places || []).length) {
+        box.appendChild(el('h2', null, '地点'));
+        box.appendChild(el('div', 'meta', d.places.map(function (x) { return x.name || x.plc_id; }).join('、')));
       }
-      if (d.evidence && d.evidence.length) {
-        body.appendChild(el('h2', null, '原始证据'));
-        var elist = el('ul', 'list');
-        d.evidence.forEach(function (v) {
+      if ((d.evidence || []).length) {
+        box.appendChild(el('h2', null, '证据'));
+        var ule = el('ul', 'list');
+        d.evidence.forEach(function (x) {
           var li = el('li');
           var b = el('button', 'item');
           b.type = 'button';
-          b.appendChild(el('div', 't', v.title || v.evd_id));
-          b.appendChild(el('div', 'd', (v.evidence_type || '') + (v.date ? ' · ' + v.date : '') + (v.original_location ? ' · 原件 ' + v.original_location : '')));
-          b.addEventListener('click', function () { go('#/archive/evidence/' + encodeURIComponent(v.evd_id)); });
+          b.appendChild(el('div', 't', x.title));
+          b.appendChild(el('div', 'd', (x.evidence_type || '') + ' · ' + (x.date || '') + ' · ' + (x.original_location || '')));
+          b.addEventListener('click', function () { go('#/archive/evidence/' + x.evd_id); });
           li.appendChild(b);
-          elist.appendChild(li);
+          ule.appendChild(li);
         });
-        body.appendChild(elist);
+        box.appendChild(ule);
       }
-      if (d.conflicts && d.conflicts.length) {
-        body.appendChild(el('h2', null, '存在冲突（不自行裁定）'));
+      if ((d.conflicts || []).length) {
+        box.appendChild(el('h2', null, '存在两个版本的记载'));
         d.conflicts.forEach(function (c) {
-          body.appendChild(el('div', 'result', '旧版：' + (c.previous_claim || '—') + '\n新版：' + (c.current_claim || '—') +
-            '\n更正来源：' + (c.correction_source || '—') + '\n状态：' + (c.resolution_status || '—')));
+          var det = el('div', 'result');
+          det.textContent = '旧：' + (c.previous_claim || '—') + '\n新：' + (c.current_claim || '—') +
+            '\n状态：' + (c.resolution_status === 'open' ? '待你定夺' : '已由你处理');
+          box.appendChild(det);
         });
       }
-      if (e.source_ref || e.v4_path) {
-        body.appendChild(el('h2', null, '来源追溯'));
-        body.appendChild(el('div', 'result', 'source_ref：' + (e.source_ref || '—') + '\nv4_path：' + (e.v4_path || '—')));
+      if (d.raw_source) {
+        box.appendChild(el('h2', null, '这段档案来自你的原话'));
+        var rb = el('button', 'item');
+        rb.type = 'button';
+        rb.appendChild(el('div', 'd', String(d.raw_source.content || '').slice(0, 200)));
+        rb.appendChild(el('div', 'id', d.raw_source.inbox_id));
+        rb.addEventListener('click', function () { go('#/archive/raw/' + d.raw_source.inbox_id); });
+        box.appendChild(rb);
       }
-      body.appendChild(el('p', 'note', d.provenance_note || ''));
-    }).catch(function (e2) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e2.message)); });
+      var row = el('div', 'row wraprow');
+      var fav = el('button', 'ghost', isFav(e.event_id) ? '取消收藏' : '收藏');
+      fav.type = 'button';
+      fav.addEventListener('click', function () { toggleFav('event', e.event_id, e.title); archEvent(body, id); });
+      row.appendChild(fav);
+      if (d.open_conflicts || (d.conflicts || []).some(function (c) { return c.resolution_status === 'open'; })) {
+        var gv = el('button', 'ghost', '去确认队列定夺');
+        gv.type = 'button';
+        gv.addEventListener('click', function () { go('#/archive/review'); });
+        row.appendChild(gv);
+      }
+      box.appendChild(row);
+      box.appendChild(el('p', 'note', d.provenance_note || ''));
+      body.appendChild(box);
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
   function archPersonList(body) {
-    var wrap = el('div');
+    loading(body);
+    var box = el('div');
+    box.appendChild(el('h1', null, '人物'));
     var inp = el('input');
     inp.type = 'search';
     inp.placeholder = '搜索姓名或关系';
-    inp.setAttribute('aria-label', '搜索人物');
-    var btn = el('button', 'ghost', '搜索');
-    btn.type = 'button';
-    var row = el('div', 'row');
-    row.appendChild(inp); row.appendChild(btn);
-    wrap.appendChild(row);
-    var list = el('ul', 'list');
-    wrap.appendChild(list);
-    body.appendChild(wrap);
-    function load() {
-      list.textContent = '';
-      list.appendChild(el('li', 'empty', '加载中…'));
-      api('/m/api/archive/persons?limit=60&q=' + encodeURIComponent(inp.value.trim())).then(function (d) {
-        list.textContent = '';
-        if (!d.persons || !d.persons.length) { list.appendChild(el('li', 'empty', '云端没有匹配的人物。')); return; }
-        d.persons.forEach(function (p) {
+    box.appendChild(inp);
+    var ul = el('ul', 'list');
+    box.appendChild(ul);
+    body.appendChild(box);
+    function load(q) {
+      loading(ul, '读取中…');
+      api('/m/api/archive/persons?limit=60' + (q ? ('&q=' + encodeURIComponent(q)) : '')).then(function (d) {
+        ul.textContent = '';
+        (d.persons || []).forEach(function (p) {
           var li = el('li');
           var b = el('button', 'item');
           b.type = 'button';
-          b.appendChild(el('div', 't', p.canonical_name + (p.relation ? '（' + p.relation + '）' : '')));
-          b.appendChild(el('div', 'd', '相关事件 ' + (p.event_count == null ? '—' : p.event_count) + ' 条' + (p.first_seen ? ' · 首次出现 ' + p.first_seen : '')));
+          b.appendChild(el('div', 't', p.authoritative_name || p.canonical_name));
+          b.appendChild(el('div', 'd', (p.relation || '关系未登记') + (p.event_count != null ? (' · 相关事件 ' + p.event_count) : '')));
+          var chips = el('div', 'chips');
+          chips.appendChild(credChip(p.cred_state, p.cred_label));
+          b.appendChild(chips);
           b.appendChild(el('div', 'id', p.per_id));
-          b.addEventListener('click', function () { go('#/archive/person/' + encodeURIComponent(p.per_id)); });
+          b.addEventListener('click', function () { go('#/archive/person/' + p.per_id); });
           li.appendChild(b);
-          list.appendChild(li);
+          ul.appendChild(li);
         });
-      }).catch(function (e) { list.textContent = ''; list.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
+        if (!(d.persons || []).length) ul.appendChild(el('li', 'empty', '没有匹配人物。'));
+      }).catch(function (e) { ul.textContent = ''; ul.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
     }
-    btn.addEventListener('click', load);
-    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); load(); } });
-    load();
+    load('');
+    var t = null;
+    inp.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { load(inp.value.trim()); }, 350); });
   }
 
-  function archPerson(id) {
-    var body = $('archiveBody');
-    body.appendChild(el('h1', null, '人物'));
-    body.appendChild(emptyBox('加载中…'));
+  function archPerson(body, id) {
+    loading(body);
     api('/m/api/archive/person?id=' + encodeURIComponent(id)).then(function (d) {
       body.textContent = '';
-      var p = d.person || {};
-      var row = p.row || p.person || p;
-      var name = row.canonical_name || row.name || id;
-      body.appendChild(el('h1', null, name));
+      if (d.ok === false) { body.appendChild(emptyBox('找不到这个人物记录。')); return; }
+      var p = d.person;
+      markRead('person', p.per_id, p.authoritative_name);
+      var box = el('div');
+      box.appendChild(el('h1', null, p.authoritative_name || p.canonical_name || id));
       var chips = el('div', 'chips');
-      if (row.relation) chips.appendChild(el('span', 'chip', row.relation));
-      if (row.confidence) chips.appendChild(el('span', 'chip', '置信 ' + row.confidence));
-      if (row.review_status) chips.appendChild(el('span', 'chip', '审核 ' + row.review_status));
-      body.appendChild(chips);
-      body.appendChild(el('div', 'id', id));
-      if (d.relation_note) body.appendChild(el('p', 'hint', d.relation_note));
-      if (row.disambiguation) body.appendChild(el('p', 'hint', '消歧：' + row.disambiguation));
-      body.appendChild(el('h2', null, '相关事件（' + ((d.events || []).length) + '）'));
-      var ul = el('ul', 'list');
-      (d.events || []).forEach(function (e) { ul.appendChild(eventRow(e)); });
-      if (!(d.events || []).length) ul.appendChild(el('li', 'empty', '该人物在云端事件表中暂无关联记录。'));
-      body.appendChild(ul);
-      body.appendChild(el('p', 'note', d.note || ''));
+      chips.appendChild(credChip(p.cred_state, p.cred_label));
+      box.appendChild(chips);
+      box.appendChild(el('div', 'meta', '关系：' + (p.relation || '未登记') + (p.first_seen ? (' · 首次出现 ' + p.first_seen) : '') +
+        (p.provenance ? (' · 来源 ' + p.provenance) : '') + (p.confidence ? (' · 置信 ' + p.confidence) : '')));
+      if (p.body_md) {
+        box.appendChild(el('h2', null, '人物档案正文'));
+        box.appendChild(el('div', 'reader-body', String(p.body_md).slice(0, 6000)));
+      }
+      if ((d.events || []).length) {
+        box.appendChild(el('h2', null, '相关事件（' + d.events.length + '）'));
+        var ul = el('ul', 'list');
+        d.events.forEach(function (e) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', (e.date || '时间待补') + '　' + e.title));
+          b.appendChild(el('div', 'd', (e.role ? ('角色 ' + e.role + ' · ') : '') + (e.cred_label || '')));
+          b.addEventListener('click', function () { go('#/archive/event/' + e.event_id); });
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+      if ((d.related_documents || []).length) {
+        box.appendChild(el('h2', null, '相关文档'));
+        var ul2 = el('ul', 'list');
+        d.related_documents.forEach(function (x) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', x.title));
+          b.appendChild(el('div', 'd', (x.category || '') + ' · ' + (x.cred_label || '')));
+          b.addEventListener('click', function () { go('#/archive/document/' + x.doc_id); });
+          li.appendChild(b);
+          ul2.appendChild(li);
+        });
+        box.appendChild(ul2);
+      }
+      if ((d.conflicts || []).length) {
+        box.appendChild(el('h2', null, '冲突记载'));
+        d.conflicts.forEach(function (c) {
+          box.appendChild(el('div', 'result', '旧：' + (c.previous_claim || '—') + '\n新：' + (c.current_claim || '—')));
+        });
+      }
+      box.appendChild(el('p', 'note', d.note || ''));
+      body.appendChild(box);
     }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
-  function archList(body, kind, label) {
-    var list = el('ul', 'list');
-    body.appendChild(list);
-    list.appendChild(el('li', 'empty', '加载中…'));
-    api('/m/api/archive/list?kind=' + kind + '&limit=60').then(function (d) {
-      list.textContent = '';
-      var items = d.items || [];
-      if (!items.length) { list.appendChild(el('li', 'empty', '暂无数据（尚未导入或未登记）。')); return; }
-      items.forEach(function (x) {
+  function archPlaces(body) {
+    loading(body);
+    api('/m/api/archive/list?kind=places&limit=100').then(function (d) {
+      body.textContent = '';
+      var box = el('div');
+      box.appendChild(el('h1', null, '地点'));
+      var ul = el('ul', 'list');
+      (d.items || []).forEach(function (p) {
         var li = el('li');
-        var b = el('button', 'item');
-        b.type = 'button';
-        b.appendChild(el('div', 't', x.title || x.name || x.evd_id || x.doc_id || x.plc_id));
-        var bits = [];
-        if (x.category) bits.push(x.category);
-        if (x.evidence_type) bits.push(x.evidence_type);
-        if (x.place_type) bits.push(x.place_type);
-        if (x.date) bits.push(x.date);
-        if (x.first_seen) bits.push('首次 ' + x.first_seen);
-        if (x.body_state) bits.push(x.body_state);
-        if (x.original_location) bits.push('原件 ' + x.original_location);
-        if (bits.length) b.appendChild(el('div', 'd', bits.join(' · ')));
-        b.appendChild(el('div', 'id', x.doc_id || x.evd_id || x.plc_id || ''));
-        if (kind === 'documents' && x.doc_id) b.addEventListener('click', function () { go('#/archive/document/' + encodeURIComponent(x.doc_id)); });
-        else if (kind === 'evidence' && x.evd_id) b.addEventListener('click', function () { go('#/archive/evidence/' + encodeURIComponent(x.evd_id)); });
-        else b.disabled = true;
-        li.appendChild(b);
-        list.appendChild(li);
+        li.appendChild(el('div', 't', p.name || p.plc_id));
+        li.appendChild(el('div', 'd', [p.place_type, p.location, p.period, p.current_status].filter(Boolean).join(' · ')));
+        li.appendChild(el('div', 'id', p.plc_id));
+        ul.appendChild(li);
       });
-    }).catch(function (e) { list.textContent = ''; list.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
-  }
-
-  function archDocument(id) {
-    var body = $('archiveBody');
-    body.appendChild(el('h1', null, '文档'));
-    body.appendChild(emptyBox('加载中…'));
-    api('/m/api/archive/document?id=' + encodeURIComponent(id) + '&max_chars=12000').then(function (d) {
-      body.textContent = '';
-      if (!d.ok) { body.appendChild(emptyBox('读取失败：' + (d.code || 'unknown'))); return; }
-      body.appendChild(el('h1', null, d.title || id));
-      var chips = el('div', 'chips');
-      if (d.category) chips.appendChild(el('span', 'chip', d.category));
-      chips.appendChild(el('span', 'chip ' + (d.body_included || d.body_md ? 'confirmed' : 'incomplete'), d.body_included || d.body_md ? '正文已入库' : '仅索引'));
-      body.appendChild(chips);
-      body.appendChild(el('div', 'id', id + (d.path ? ' · ' + d.path : '')));
-      if (d.body_md) body.appendChild(el('div', 'result', String(d.body_md)));
-      else body.appendChild(el('p', 'hint', '该文档只有索引，正文未入库，因此无法阅读内容。'));
-      if (d.truncated) body.appendChild(el('p', 'note', '正文较长，此处为截断预览。'));
-      body.appendChild(el('p', 'note', d.body_note || ''));
+      if (!(d.items || []).length) ul.appendChild(el('li', 'empty', '还没有地点记录。'));
+      box.appendChild(ul);
+      body.appendChild(box);
     }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
-  function archEvidence(id) {
-    var body = $('archiveBody');
-    body.appendChild(el('h1', null, '原始证据'));
-    body.appendChild(emptyBox('加载中…'));
-    api('/m/api/archive/evidence?id=' + encodeURIComponent(id)).then(function (d) {
+  function archEvidenceList(body) {
+    loading(body);
+    api('/m/api/archive/list?kind=evidence&limit=60').then(function (d) {
       body.textContent = '';
-      if (!d.ok) { body.appendChild(emptyBox('读取失败：' + (d.code || 'not_found'))); return; }
-      var v = d.evidence || {};
-      body.appendChild(el('h1', null, v.title || id));
-      var chips = el('div', 'chips');
-      if (v.evidence_type) chips.appendChild(el('span', 'chip', v.evidence_type));
-      if (v.date) chips.appendChild(el('span', 'chip', v.date));
-      if (v.backup_level) chips.appendChild(el('span', 'chip', '备份 ' + v.backup_level));
-      body.appendChild(chips);
-      if (v.original_location) body.appendChild(el('p', 'hint', '原件位置：' + v.original_location));
-      if (v.sha256) body.appendChild(el('p', 'hint', 'SHA-256：' + String(v.sha256).slice(0, 24) + '…'));
-      if (v.notes) body.appendChild(el('div', 'result', v.notes));
-      body.appendChild(el('h2', null, '由它提炼出的结构化信息'));
+      var box = el('div');
+      box.appendChild(el('h1', null, '原始证据'));
+      box.appendChild(el('p', 'hint', '证据条目带原件位置与校验值；从证据可以跳到由它整理出的事件。'));
       var ul = el('ul', 'list');
-      (d.derived_events || []).forEach(function (e) {
+      (d.items || []).forEach(function (x) {
         var li = el('li');
         var b = el('button', 'item');
         b.type = 'button';
-        b.appendChild(el('div', 't', (e.date || '时间未定') + '｜' + e.title));
-        b.appendChild(el('div', 'd', e.confirm_label || ''));
-        b.appendChild(el('div', 'id', e.event_id));
-        b.addEventListener('click', function () { go('#/archive/event/' + encodeURIComponent(e.event_id)); });
+        b.appendChild(el('div', 't', x.title));
+        b.appendChild(el('div', 'd', (x.evidence_type || '') + ' · ' + (x.date || '')));
+        b.appendChild(el('div', 'id', x.evd_id));
+        b.addEventListener('click', function () { go('#/archive/evidence/' + x.evd_id); });
         li.appendChild(b);
         ul.appendChild(li);
       });
-      if (!(d.derived_events || []).length) ul.appendChild(el('li', 'empty', '尚未从该证据提炼出结构化事件。'));
-      body.appendChild(ul);
-      body.appendChild(el('p', 'note', d.note || ''));
+      if (!(d.items || []).length) ul.appendChild(el('li', 'empty', '还没有证据条目。'));
+      box.appendChild(ul);
+      body.appendChild(box);
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
+  }
+
+  function archEvidence(body, id) {
+    loading(body);
+    api('/m/api/archive/evidence?id=' + encodeURIComponent(id)).then(function (d) {
+      body.textContent = '';
+      if (d.ok === false) { body.appendChild(emptyBox('找不到这条证据。')); return; }
+      var x = d.evidence;
+      var box = el('div');
+      box.appendChild(el('h1', null, x.title));
+      box.appendChild(el('div', 'meta', (x.evidence_type || '') + ' · ' + (x.date || '') + '\n原件位置：' + (x.original_location || '未登记') +
+        '\n校验值：' + (x.sha256 || '未登记') + '\n备份级别：' + (x.backup_level || '未登记')));
+      if (x.notes) box.appendChild(el('div', 'reader-body', String(x.notes).slice(0, 4000)));
+      if ((d.derived_events || []).length) {
+        box.appendChild(el('h2', null, '由这份证据整理出的事件'));
+        var ul = el('ul', 'list');
+        d.derived_events.forEach(function (e) {
+          var li = el('li');
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', (e.date || '时间待补') + '　' + e.title));
+          b.appendChild(el('div', 'd', e.cred_label || ''));
+          b.addEventListener('click', function () { go('#/archive/event/' + e.event_id); });
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+      box.appendChild(el('p', 'note', d.note || ''));
+      body.appendChild(box);
     }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
   function archConflicts(body) {
-    var list = el('ul', 'list');
-    body.appendChild(list);
-    list.appendChild(el('li', 'empty', '加载中…'));
-    api('/m/api/archive/conflicts?limit=60').then(function (d) {
-      list.textContent = '';
-      var rows = d.conflicts || d.items || d.results || [];
-      if (!Array.isArray(rows)) rows = [];
-      if (!rows.length) { list.appendChild(el('li', 'empty', '没有未裁决冲突。')); return; }
-      rows.forEach(function (c) {
+    loading(body);
+    api('/m/api/archive/conflicts?limit=100').then(function (d) {
+      body.textContent = '';
+      var box = el('div');
+      box.appendChild(el('h1', null, '冲突记载'));
+      box.appendChild(el('p', 'hint', '同一事实存在两个版本时两版并存，系统不自行裁定；可在待确认里逐条定夺。'));
+      var ul = el('ul', 'list');
+      (d.conflicts || []).forEach(function (c) {
         var li = el('li');
-        li.appendChild(el('div', 't', (c.entity_id || '') + ' · ' + (c.conflict_key || '')));
-        li.appendChild(el('div', 'd', '旧版：' + (c.previous_claim || '—')));
-        li.appendChild(el('div', 'd', '新版：' + (c.current_claim || '—')));
-        if (c.correction_source) li.appendChild(el('div', 'd', '更正来源：' + c.correction_source));
-        list.appendChild(li);
+        li.appendChild(el('div', 't', c.entity_type + ' ' + c.entity_id));
+        li.appendChild(el('div', 'd', '旧：' + (c.previous_claim || '—') + '\n新：' + (c.current_claim || '—')));
+        li.appendChild(el('div', 'id', c.resolution_status === 'open' ? '待你定夺' : '已处理'));
+        ul.appendChild(li);
       });
-      body.appendChild(el('p', 'note', d.note || '冲突表示同一事实存在两个版本，系统不自行裁定。'));
-    }).catch(function (e) { list.textContent = ''; list.appendChild(el('li', 'empty', '读取失败：' + e.message)); });
+      if (!(d.conflicts || []).length) ul.appendChild(el('li', 'empty', '没有冲突记录。'));
+      box.appendChild(ul);
+      var gv = el('button', 'ghost', '去确认队列');
+      gv.type = 'button';
+      gv.addEventListener('click', function () { go('#/archive/review'); });
+      box.appendChild(gv);
+      body.appendChild(box);
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
   }
 
+  // ---------------- 待确认：确认 / 拒绝 / 修改后确认 ----------------
+  function archReview(body) {
+    loading(body);
+    api('/m/api/review/list?limit=40').then(function (d) {
+      body.textContent = '';
+      var box = el('div');
+      box.appendChild(el('h1', null, '待确认'));
+      box.appendChild(el('p', 'hint', '这里只放 AI 加工结果与冲突。你的原话不在这个列表里——原话已经保存，不需要审批。'));
+      var items = d.items || [];
+      if (!items.length) {
+        box.appendChild(emptyBox('没有需要你定夺的事项。'));
+        body.appendChild(box);
+        return;
+      }
+      box.appendChild(el('div', 'hint', '共 ' + items.length + ' 项（AI 草稿/建议 ' + (d.counts.inbox || 0) + '，冲突 ' + (d.counts.conflicts || 0) + '）'));
+      items.forEach(function (it) { renderReviewItem(box, it, d); });
+      box.appendChild(el('p', 'note', d.note || ''));
+      body.appendChild(box);
+    }).catch(function (e) { body.textContent = ''; body.appendChild(emptyBox('读取失败：' + e.message)); });
+  }
+
+  function renderReviewItem(box, it, listData) {
+    var card = el('div', 'rv');
+    card.appendChild(el('div', 'rv-h', it.item_type === 'conflict' ? '来源冲突' : (it.item_type === 'draft_event' ? 'AI 生成的事件草稿' : 'AI 建议')));
+    if (it.raw_text) {
+      card.appendChild(el('div', 'rv-raw', String(it.raw_text)));
+      card.appendChild(el('div', 'id', '原话 ' + it.inbox_id + ' · ' + (it.received_at || '') + ' · ' + (it.raw_state_label || '')));
+    }
+    if (it.draft) {
+      var f = el('div', 'rv-sug');
+      f.appendChild(el('div', 'hint', 'AI 打算这样写入档案：'));
+      f.appendChild(el('div', 'meta', '标题：' + (it.draft.title || '—') + '\n日期：' + (it.draft.date || '待补') +
+        '（精度 ' + (it.draft.date_precision || 'unknown') + '）\n类别：' + (it.draft.category || '—') + '\n经过：' + (it.draft.notes || '—')));
+      card.appendChild(f);
+    }
+    if (it.ai_kind || it.ai_reason) {
+      card.appendChild(el('div', 'hint', 'AI 判断：' + (it.ai_kind || '') + (it.ai_confidence ? ('（置信 ' + it.ai_confidence + '）') : '') + '　' + (it.ai_reason || '')));
+    }
+    if (it.previous_claim || it.current_claim) {
+      card.appendChild(el('div', 'rv-sug', '旧版本：' + (it.previous_claim || '—') + '\n新版本：' + (it.current_claim || '—')));
+      card.appendChild(el('div', 'hint', it.explain || ''));
+    }
+    var row = el('div', 'row wraprow');
+    var acts = it.actions_allowed || [];
+    function act(action, label, extra) {
+      if (acts.indexOf(action) < 0) return;
+      var b = el('button', action === 'confirm' || action === 'revise_confirm' ? 'primary' : 'ghost', label);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        var payload = Object.assign({ item_key: it.item_key, action: action }, extra || {});
+        api('/m/api/review/decide', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
+          setMsg('reviewMsg', (r.result_label || '已处理') + '（' + (r.action || '') + '）', 'ok');
+          archReview($('archiveBody'));
+        }).catch(function (e) {
+          b.disabled = false;
+          setMsg('reviewMsg', '失败：' + e.message, 'err');
+        });
+      });
+      row.appendChild(b);
+    }
+    act('confirm', '确认');
+    act('reject', '拒绝');
+    if (acts.indexOf('revise_confirm') >= 0) {
+      var det = el('details', 'sec');
+      det.appendChild(el('summary', null, '修改后确认'));
+      var mk = function (ph, key) {
+        var i = el('input');
+        i.type = 'text';
+        i.placeholder = ph;
+        i.dataset.k = key;
+        det.appendChild(i);
+        return i;
+      };
+      var iTitle = mk('标题', 'title');
+      var iDate = mk('日期 YYYY-MM-DD', 'date');
+      var iNotes = el('textarea');
+      iNotes.placeholder = '经过（可修改）';
+      iNotes.style.minHeight = '84px';
+      det.appendChild(iNotes);
+      var okb = el('button', 'primary', '按修改内容确认');
+      okb.type = 'button';
+      okb.style.marginTop = '8px';
+      okb.addEventListener('click', function () {
+        var patch = {};
+        if (iTitle.value.trim()) patch.title = iTitle.value.trim();
+        if (iDate.value.trim()) patch.date = iDate.value.trim();
+        if (iNotes.value.trim()) patch.notes = iNotes.value.trim();
+        if (!Object.keys(patch).length) { setMsg('reviewMsg', '先改点什么再确认。', 'err'); return; }
+        okb.disabled = true;
+        api('/m/api/review/decide', { method: 'POST', body: JSON.stringify({ item_key: it.item_key, action: 'revise_confirm', patch: patch }) })
+          .then(function (r) { setMsg('reviewMsg', r.result_label || '已修改并确认', 'ok'); archReview($('archiveBody')); })
+          .catch(function (e) { okb.disabled = false; setMsg('reviewMsg', '失败：' + e.message, 'err'); });
+      });
+      det.appendChild(okb);
+      card.appendChild(det);
+    }
+    if (it.item_type === 'conflict') {
+      var chk = el('label', 'hint');
+      var cb = el('input');
+      cb.type = 'checkbox';
+      cb.style.width = 'auto';
+      chk.appendChild(cb);
+      chk.appendChild(document.createTextNode(' 同时把选定版本写回事件日期'));
+      card.appendChild(chk);
+      var origAct = act;
+      act('confirm', '以新版为准', { apply_to_entity: undefined });
+    }
+    if (it.draft && it.draft.event_id) {
+      var jump = el('button', 'link', '查看这条草稿的档案详情');
+      jump.type = 'button';
+      jump.addEventListener('click', function () { go('#/archive/event/' + it.draft.event_id); });
+      row.appendChild(jump);
+    }
+    card.appendChild(row);
+    box.appendChild(card);
+  }
+
+  // ---------------- 全局搜索 ----------------
   function archSearch(body) {
+    var box = el('div');
+    box.appendChild(el('h1', null, '搜索全部资料'));
+    box.appendChild(el('p', 'hint', '一次搜遍：我的原话、原始资料、事件与人物、证据、分析结果与冲突。'));
     var inp = el('input');
     inp.type = 'search';
-    inp.placeholder = '关键词搜索事件、人物与文档';
-    inp.setAttribute('aria-label', '关键词搜索');
-    var btn = el('button', 'ghost', '搜索');
-    btn.type = 'button';
-    var row = el('div', 'row');
-    row.appendChild(inp); row.appendChild(btn);
-    body.appendChild(row);
+    inp.placeholder = '输入关键词，例如 2021 考试 / 母亲 / 文化宫 / 青羊';
+    box.appendChild(inp);
     var out = el('div');
-    body.appendChild(out);
+    box.appendChild(out);
+    body.appendChild(box);
+    var timer = null;
     function run() {
       var q = inp.value.trim();
-      if (!q) { out.textContent = ''; out.appendChild(emptyBox('请输入关键词。')); return; }
+      if (q.length < 1) { out.textContent = ''; return; }
       out.textContent = '';
       out.appendChild(emptyBox('搜索中…'));
-      api('/m/api/archive/search?q=' + encodeURIComponent(q) + '&limit=15').then(function (d) {
+      api('/m/api/archive/search-all?q=' + encodeURIComponent(q)).then(function (d) {
         out.textContent = '';
-        var r = d.results || {};
-        var any = false;
-        Object.keys(r).forEach(function (k) {
-          var arr = Array.isArray(r[k]) ? r[k] : [];
-          if (!arr.length) return;
-          any = true;
-          out.appendChild(el('h2', null, (LAYER_CN[k] || k) + '（' + arr.length + '）'));
+        var found = 0;
+        (d.groups || []).forEach(function (g) {
+          if (!(g.items || []).length) return;
+          found += g.items.length;
+          out.appendChild(el('h2', null, g.label + '（' + g.items.length + '）'));
+          out.appendChild(el('div', 'hint', g.note || ''));
           var ul = el('ul', 'list');
-          arr.forEach(function (x) {
+          g.items.forEach(function (x) {
             var li = el('li');
             var b = el('button', 'item');
             b.type = 'button';
-            b.appendChild(el('div', 't', x.title || x.canonical_name || x.name || x.evd_id || '命中条目'));
-            var meta = [];
-            if (x.event_id) meta.push(x.event_id);
-            if (x.per_id) meta.push(x.per_id);
-            if (x.doc_id) meta.push(x.doc_id);
-            if (x.date) meta.push(x.date);
-            if (x.v4_path || x.path) meta.push(x.v4_path || x.path);
-            if (meta.length) b.appendChild(el('div', 'id', meta.join(' · ')));
-            var target = x.event_id ? '#/archive/event/' + encodeURIComponent(x.event_id)
-              : x.doc_id ? '#/archive/document/' + encodeURIComponent(x.doc_id)
-              : x.per_id ? '#/archive/person/' + encodeURIComponent(x.per_id) : null;
-            if (target) b.addEventListener('click', function () { go(target); }); else b.disabled = true;
+            b.appendChild(el('div', 't', x.title || x.id));
+            b.appendChild(el('div', 'd', [x.date, x.snippet].filter(Boolean).join(' · ')));
+            var chips = el('div', 'chips');
+            chips.appendChild(credChip(x.cred_state, x.cred_label));
+            b.appendChild(chips);
+            b.appendChild(el('div', 'id', x.id));
+            b.addEventListener('click', function () { if (x.route) go(x.route); });
             li.appendChild(b);
             ul.appendChild(li);
           });
           out.appendChild(ul);
         });
-        if (!any) out.appendChild(emptyBox('云端未检索到与该关键词相关的记录。这不代表没有发生，只代表尚未整理进来。'));
+        if (!found) out.appendChild(emptyBox('云端资料里搜不到这个词。找不到不等于没发生，只代表还没整理进云端。'));
+        out.appendChild(el('p', 'note', (d.note || '') + (d.took_ms ? (' 本次检索 ' + d.took_ms + 'ms') : '')));
       }).catch(function (e) { out.textContent = ''; out.appendChild(emptyBox('搜索失败：' + e.message)); });
     }
-    btn.addEventListener('click', run);
-    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+    inp.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 400); });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { clearTimeout(timer); run(); } });
+    var last = lsGet('lifeos_last_query_v1');
+    if (last && last.q) {
+      var lr = el('p', 'hint');
+      var lb = el('button', 'link', '上次搜的是「' + last.q + '」，再看一次');
+      lb.type = 'button';
+      lb.addEventListener('click', function () { inp.value = last.q; run(); });
+      lr.appendChild(lb);
+      box.insertBefore(lr, out);
+    }
+    try { inp.focus(); } catch (e) {}
   }
 
-  // ---------------- 我的 ----------------
-  function renderMe() {
-    var body = $('meBody');
-    body.textContent = '';
-    var loading = el('div', 'hint', '加载中…');
-    body.appendChild(loading);
-    Promise.all([
-      api('/m/api/ai/status').catch(function () { return null; }),
-      api('/m/api/ai/resources').catch(function () { return null; }),
-      api('/m/api/ai/usage?days=30').catch(function () { return null; }),
-      api('/m/api/sync/status').catch(function () { return null; })
-    ]).then(function (res) {
-      body.textContent = '';
-      var status = res[0], resources = res[1], usage = res[2], sync = res[3];
-
-      body.appendChild(el('h2', null, '系统状态'));
-      var sysGrid = el('div', 'grid');
-      [['Worker', status ? '在线' : '不可达'],
-       ['D1', status && status.providers ? '权威数据源' : '未知'],
-       ['KV', status ? '缓存/统计' : '未知'],
-       ['AI Gateway', status && status.budget ? '已启用' : '未知']]
-        .forEach(function (kv) {
-          var s = el('div', 'stat');
-          s.appendChild(el('div', 'k', kv[0]));
-          s.appendChild(el('div', 'v', kv[1]));
-          sysGrid.appendChild(s);
-        });
-      body.appendChild(sysGrid);
-
-      body.appendChild(el('h2', null, 'AI 模型与路由'));
-      if (!status) {
-        body.appendChild(emptyBox('模型状态读取失败。'));
-      } else {
+  function archRecentView(body) {
+    loading(body);
+    var box = el('div');
+    box.appendChild(el('h1', null, '最近新增与最近浏览'));
+    var ul1 = el('ul', 'list');
+    box.appendChild(el('h2', null, '我在本机读过'));
+    box.appendChild(ul1);
+    var list = recentReads();
+    if (!list.length) ul1.appendChild(el('li', 'empty', '这台设备还没有阅读记录。'));
+    list.forEach(function (x) {
+      var li = el('li');
+      var b = el('button', 'item');
+      b.type = 'button';
+      b.appendChild(el('div', 't', x.title));
+      b.appendChild(el('div', 'd', (x.kind || '') + ' · ' + (x.at || '').slice(0, 16)));
+      b.addEventListener('click', function () {
+        go(x.kind === 'raw' ? ('#/archive/raw/' + x.id) : ('#/archive/' + (x.kind === 'event' ? 'event/' : (x.kind === 'person' ? 'person/' : 'document/')) + x.id));
+      });
+      li.appendChild(b);
+      ul1.appendChild(li);
+    });
+    body.appendChild(box);
+    api('/m/api/archive/recent?days=30&limit=20').then(function (d) {
+      box.appendChild(el('h2', null, '云端最近新增（30 天）'));
+      var g = el('div');
+      var mkList = function (rows, kind, label) {
+        if (!rows.length) return;
+        g.appendChild(el('h3', null, label));
         var ul = el('ul', 'list');
-        (status.providers || []).forEach(function (p) {
+        rows.forEach(function (x) {
           var li = el('li');
-          li.appendChild(el('div', 't', p.name));
-          var chips = el('div', 'chips');
-          chips.appendChild(el('span', 'chip ' + (p.free ? 'free' : 'paid'), p.free ? '免费' : (p.paid ? '付费' : '未知')));
-          chips.appendChild(el('span', 'chip ' + (p.configured ? 'confirmed' : 'unknown'), p.configured ? '已配置' : '未配置'));
-          chips.appendChild(el('span', 'chip ' + (p.archive_allowed ? 'confirmed' : 'conflict'), p.archive_allowed ? '可读档案' : '禁止档案'));
-          li.appendChild(chips);
-          li.appendChild(el('div', 'd', '额度：' + ((p.limits && p.limits.free_quota) || '未知') + ' · 核实 ' + (p.verified || '—')));
-          if (p.models && p.models.length) {
-            li.appendChild(el('div', 'd', p.models.map(function (m) {
-              return m.model + (m.cooling ? '（冷却中）' : '');
-            }).join('、')));
-          }
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', x.title || x.excerpt || x.event_id || x.doc_id));
+          b.appendChild(el('div', 'd', (x.date || x.received_at || x.updated_at || '') + (x.cred_label ? (' · ' + x.cred_label) : '')));
+          b.addEventListener('click', function () { go('#/archive/' + kind + '/' + (x.event_id || x.doc_id || x.inbox_id)); });
+          li.appendChild(b);
           ul.appendChild(li);
         });
-        body.appendChild(ul);
-        var bud = status.budget || {};
-        body.appendChild(el('p', 'note', '付费预算：日 ¥' + ((bud.limits || {}).daily) + '、月 ¥' + ((bud.limits || {}).monthly) +
-          '；已用 日 ¥' + ((bud.spend || {}).daily_cny) + '、月 ¥' + ((bud.spend || {}).monthly_cny) +
-          '；' + (bud.paid_allowed ? '当前允许付费调用' : '已达上限，付费调用已停止（免费模型仍可用）') + '。'));
-      }
-
-      body.appendChild(el('h2', null, '额度与成本（区分数据来源）'));
-      if (resources && resources.resources) {
-        var rl = el('ul', 'list');
-        resources.resources.forEach(function (r) {
-          var li = el('li');
-          li.appendChild(el('div', 't', r.name));
-          var chips = el('div', 'chips');
-          chips.appendChild(el('span', 'chip', r.cls_label));
-          chips.appendChild(el('span', 'chip ' + (r.quota.exact ? 'confirmed' : 'unknown'), r.quota.source_label));
-          li.appendChild(chips);
-          li.appendChild(el('div', 'd', r.quota.display));
-          li.appendChild(el('div', 'd', '本地统计：' + r.local_usage.calls + ' 次调用、' + r.local_usage.tokens + ' tokens、¥' + fmtMoney(r.local_usage.cost_cny)));
-          li.appendChild(el('div', 'note', r.local_usage.scope_note));
-          rl.appendChild(li);
-        });
-        body.appendChild(rl);
-        body.appendChild(el('p', 'note', (resources.legend && resources.legend.rule) || ''));
-        if (resources.reminders && resources.reminders.length) {
-          body.appendChild(el('h2', null, '提醒（需人工处理）'));
-          var bu = el('ul', 'list');
-          resources.reminders.forEach(function (m) {
-            var li = el('li');
-            li.appendChild(el('div', 'd', m.text));
-            if (m.url) li.appendChild(el('div', 'id', m.url));
-            bu.appendChild(li);
-          });
-          body.appendChild(bu);
-        }
-      } else {
-        body.appendChild(emptyBox('资源目录读取失败。'));
-      }
-
-      body.appendChild(el('h2', null, 'DeepSeek Flash 实际费用'));
-      if (usage && usage.totals) {
-        var t = usage.totals;
-        var g = el('div', 'grid');
-        [['总调用', t.calls], ['成功', t.ok_calls], ['失败', t.failed],
-         ['免费调用', t.free_calls], ['付费调用', t.paid_calls],
-         ['付费费用 CNY', fmtMoney(t.cost_cny)]]
-          .forEach(function (kv) {
-            var s = el('div', 'stat');
-            s.appendChild(el('div', 'k', kv[0]));
-            s.appendChild(el('div', 'v', kv[1]));
-            g.appendChild(s);
-          });
-        body.appendChild(g);
-        body.appendChild(el('p', 'note', '费用只统计经过 LifeOS Gateway 的调用；账号在其他处的消耗需看供应商控制台。'));
-      } else body.appendChild(emptyBox('用量读取失败。'));
-
-      body.appendChild(el('h2', null, '同步与整理'));
-      if (sync && sync.counts) {
-        var sc = sync.counts;
-        var g2 = el('div', 'grid');
-        [['已同步', sc.synced], ['同步失败', sc.failed], ['待 AI 整理', sc.organize_pending],
-         ['已整理', sc.organize_archived], ['待你确认', sc.needs_review]]
-          .forEach(function (kv) {
-            var s = el('div', 'stat');
-            s.appendChild(el('div', 'k', kv[0]));
-            s.appendChild(el('div', 'v', kv[1]));
-            g2.appendChild(s);
-          });
-        body.appendChild(g2);
-        body.appendChild(el('p', 'note', sync.states_note + ' 最近整理心跳：' +
-          ((sync.worker_heartbeat && sync.worker_heartbeat.at) || '无记录')));
-      } else body.appendChild(emptyBox('同步状态读取失败。'));
-
-      body.appendChild(el('h2', null, '隐私与权限'));
-      var priv = el('ul', 'list');
-      [
-        '个人档案只发送给资源目录标记为"可读档案"的模型（Workers AI 与 DeepSeek）。',
-        '第三方中转与未核实资源一律禁止读取档案与 KV 个人上下文。',
-        '模型池权限由资源目录推导，目录缺项时默认拒绝。',
-        'API Key 只存在服务端 Secrets，页面与日志都不出现。',
-        '用量表只记录元数据，不保存提示词与档案原文。'
-      ].forEach(function (t2) { priv.appendChild(el('li', 'd', t2)); });
-      body.appendChild(priv);
-      if (resources && resources.isolation) {
-        body.appendChild(el('p', 'note', '隔离自检：' + (resources.isolation.ok ? '通过' : '发现问题 ' + JSON.stringify(resources.isolation.problems))));
-      }
-
-      body.appendChild(el('h2', null, '档案库健康'));
-      api('/m/api/archive/overview').then(function (ov) {
-        var box = el('div');
-        var c = ov.counts || {};
-        var total = (c.events || 0);
-        var g3 = el('div', 'grid');
-        [['事件', c.events], ['已确认', c.events_confirmed], ['AI 草稿待审', c.events_draft],
-         ['无日期', c.events_no_date], ['未裁决冲突', ov.open_conflicts],
-         ['仅索引文档', ov.documents_without_body]]
-          .forEach(function (kv) {
-            var s = el('div', 'stat');
-            s.appendChild(el('div', 'k', kv[0]));
-            s.appendChild(el('div', 'v', kv[1] == null ? '—' : kv[1]));
-            if (kv[0] === '已确认' && total) {
-              var bar = el('div', 'bar');
-              var i = el('i');
-              i.style.width = Math.round((kv[1] || 0) / total * 100) + '%';
-              bar.appendChild(i);
-              s.appendChild(bar);
-            }
-            g3.appendChild(s);
-          });
-        box.appendChild(g3);
-        box.appendChild(el('p', 'note', (ov.completeness || {}).note || ''));
-        body.appendChild(box);
-      }).catch(function () { body.appendChild(emptyBox('档案健康读取失败。')); });
-    });
+        g.appendChild(ul);
+      };
+      mkList(d.raw_notes || [], 'raw', '原话');
+      mkList(d.events || [], 'event', '事件');
+      mkList(d.documents || [], 'document', '文档');
+      box.appendChild(g);
+      box.appendChild(el('p', 'note', d.note || ''));
+    }).catch(function () { box.appendChild(el('p', 'note', '云端最近新增读取失败。')); });
   }
+
+  function archFavoritesView(body) {
+    var box = el('div');
+    box.appendChild(el('h1', null, '我的收藏'));
+    var list = favorites();
+    if (!list.length) box.appendChild(emptyBox('还没有收藏。在任意详情页点「收藏」就会存在这台设备上。'));
+    var ul = el('ul', 'list');
+    list.forEach(function (x) {
+      var li = el('li');
+      var row = el('div', 'row');
+      var b = el('button', 'item');
+      b.type = 'button';
+      b.appendChild(el('div', 't', x.title));
+      b.appendChild(el('div', 'd', (x.kind || '') + ' · ' + (x.at || '').slice(0, 16)));
+      b.addEventListener('click', function () {
+        go(x.kind === 'raw' ? ('#/archive/raw/' + x.id) : ('#/archive/' + (x.kind === 'event' ? 'event/' : (x.kind === 'person' ? 'person/' : 'document/')) + x.id));
+      });
+      row.appendChild(b);
+      var rm = el('button', 'link', '移除');
+      rm.type = 'button';
+      rm.addEventListener('click', function () { toggleFav(x.kind, x.id, x.title); archFavoritesView(body); });
+      row.appendChild(rm);
+      li.appendChild(row);
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    body.appendChild(box);
+  }
+
+  // ---------------- 我的：极简 ----------------
+  function statePill(state) {
+    var m = { ok: 'pill ok', attention: 'pill', bad: 'pill err' };
+    return m[state] || 'pill';
+  }
+
+  function renderMe() {
+    var box = $('meBody');
+    box.textContent = '';
+    loading(box, '读取中…');
+
+    var head = el('div');
+    head.appendChild(el('h1', null, '我的'));
+    box.appendChild(head);
+
+    // 1) 系统状态（极简一行 + 可展开）
+    api('/m/api/system/checks').then(function (h) {
+      box.textContent = '';
+      box.appendChild(head);
+      var st = el('div', 'statline');
+      st.appendChild(el('h2', null, '系统状态'));
+      st.appendChild(el('div', 'row wraprow', ''));
+      var pills = el('div', 'chips');
+      var pick = function (k) { return (h.checks || []).filter(function (c) { return c.key === k; })[0] || {}; };
+      [['db', '数据库'], ['kv', '缓存'], ['ai_recent', 'AI 服务'], ['inbox_pending', '同步'], ['awaiting_user', '待确认'], ['assets_not_imported', '数据保护']]
+        .forEach(function (p) {
+          var c = pick(p[0]);
+          var pill = el('span', statePill(c.state || 'ok'), p[1] + '：' + (c.state === 'bad' ? '异常' : (c.count != null && c.count ? c.count : (c.state === 'attention' ? '可补充' : '正常'))));
+          pills.appendChild(pill);
+        });
+      st.appendChild(pills);
+      st.appendChild(el('div', 'hint', (h.summary || '') + '　' + (h.safety_note || '')));
+      var det = el('details', 'sec');
+      det.appendChild(el('summary', null, '技术详情（' + (h.checks || []).length + ' 项检查）'));
+      var txt = '';
+      (h.checks || []).forEach(function (c) {
+        txt += (c.state === 'bad' ? '✗ ' : c.state === 'attention' ? '! ' : '✓ ') + c.label +
+          (c.count != null ? ('：' + c.count) : '') + (c.detail ? ('　' + c.detail) : '') + '\n';
+      });
+      det.appendChild(el('div', 'sec-body', txt));
+      st.appendChild(det);
+      box.appendChild(st);
+    }).catch(function (e) {
+      box.appendChild(el('p', 'msg err', '系统状态读取失败：' + e.message));
+    });
+
+    // 2) 模型与额度（三列 + 配置入口）
+    var mbox = el('div');
+    mbox.appendChild(el('h2', null, '模型与额度'));
+    mbox.appendChild(el('p', 'hint', '有哪些模型、配好了没有、还剩多少额度。'));
+    var mt = el('div', 'mt');
+    mbox.appendChild(mt);
+    box.appendChild(mbox);
+    api('/m/api/models/overview').then(function (d) {
+      mt.textContent = '';
+      var th = el('div', 'mt-row mt-head');
+      th.appendChild(el('span', null, '模型'));
+      th.appendChild(el('span', null, '状态'));
+      th.appendChild(el('span', null, '额度'));
+      mt.appendChild(th);
+      (d.models || []).forEach(function (m) {
+        var r = el('div', 'mt-row');
+        r.appendChild(el('span', 'mt-name', m.name));
+        var s = el('span', m.configured ? 'pill ok' : 'pill', m.state_label);
+        r.appendChild(s);
+        r.appendChild(el('span', 'mt-q', m.quota.text));
+        mt.appendChild(r);
+        var sub = el('div', 'hint');
+        sub.textContent = m.usage_today.label + (m.can_read_archive ? ' · 可读个人档案' : ' · 不读个人档案');
+        mt.appendChild(sub);
+        if (!m.configured) {
+          var g = el('button', 'link', '如何配置 ' + m.provider_name);
+          g.type = 'button';
+          g.addEventListener('click', function () { showGuide(m.provider); });
+          mt.appendChild(g);
+        }
+      });
+      var sum = el('p', 'note');
+      sum.textContent = '已配置 ' + d.summary.configured + ' / ' + d.summary.providers + ' 家；其余未配置。' + (d.note || '');
+      mt.appendChild(sum);
+      function showGuide(provider) {
+        var holder = $('guideBox');
+        holder.textContent = '';
+        api('/m/api/models/guide?provider=' + encodeURIComponent(provider)).then(function (g) {
+          var it = (g.guides || [])[0];
+          if (!it) { holder.appendChild(el('p', 'msg err', '没有这个提供商的指南。')); return; }
+          var card = el('div', 'guide');
+          card.appendChild(el('h3', null, it.title + '　' + (it.configured ? '已配置' : '未配置')));
+          card.appendChild(el('div', 'hint', it.what));
+          card.appendChild(el('div', 'hint', '在 LifeOS 里的用途：' + it.use_in_lifeos));
+          card.appendChild(el('div', 'hint', (it.archive_allowed ? '允许读取个人档案' : '不允许读取个人档案') + (it.archive_note ? ('　' + it.archive_note) : '')));
+          var lines = [];
+          lines.push('需要注册：' + it.conditions.signup);
+          lines.push('免费：' + it.conditions.free);
+          lines.push('付费：' + it.conditions.paid);
+          lines.push('限制：' + it.conditions.limits);
+          lines.push('资格要求：' + it.conditions.eligibility);
+          lines.push('支付方式：' + it.conditions.card);
+          card.appendChild(el('div', 'meta', lines.join('\n')));
+          var links = [];
+          Object.keys(it.official).forEach(function (k) {
+            if (/^https?:/.test(String(it.official[k]))) links.push(k + '：' + it.official[k]);
+            else links.push(k + '：' + it.official[k]);
+          });
+          card.appendChild(el('div', 'sec-body', links.join('\n')));
+          card.appendChild(el('h3', null, '配置步骤'));
+          card.appendChild(el('div', 'sec-body', (it.steps || []).map(function (s, i) { return (i + 1) + '. ' + s; }).join('\n')));
+          card.appendChild(el('div', 'hint', '验证方式：' + (it.verify || '')));
+          if (it.missing && it.missing.length) card.appendChild(el('div', 'hint', '当前缺少：' + it.missing.join('、')));
+          card.appendChild(el('p', 'note', (g.safety || []).join('\n')));
+          holder.appendChild(card);
+        }).catch(function (e) { holder.appendChild(el('p', 'msg err', '指南读取失败：' + e.message)); });
+        try { holder.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      }
+    }).catch(function (e) { mt.appendChild(el('p', 'msg err', '模型状态读取失败：' + e.message)); });
+
+    var guideBox = el('div');
+    guideBox.id = 'guideBox';
+    box.appendChild(guideBox);
+
+    // 3) 同步与待确认
+    var sbox = el('div');
+    sbox.appendChild(el('h2', null, '记录与同步'));
+    sbox.appendChild(el('div', 'hint', ''));
+    box.appendChild(sbox);
+    api('/m/api/sync/status').then(function (d) {
+      var c = d.counts || {};
+      sbox.querySelector('.hint').textContent = '已在云端 ' + (c.saved || 0) + ' · 待整理 ' + (c.organize_pending || 0) + ' · 整理失败 ' + (c.organize_failed || 0) + ' · 待你确认 ' + (c.awaiting_user || 0);
+      var ul = el('ul', 'list');
+      (d.records || []).slice(0, 6).forEach(function (r) {
+        var li = el('li');
+        var b = el('button', 'item');
+        b.type = 'button';
+        b.appendChild(el('div', 't', String(r.inbox_id)));
+        var chips = el('div', 'chips');
+        chips.appendChild(el('span', 'chip ' + (r.sync_state === 'saved' ? 'confirmed' : 'conflict'), r.sync_label));
+        chips.appendChild(el('span', 'chip ' + (r.organize_state === 'done' ? 'confirmed' : 'incomplete'), r.organize_label));
+        if (r.confirm_state === 'awaiting_user') chips.appendChild(el('span', 'chip pending_review', r.confirm_label));
+        b.appendChild(chips);
+        b.appendChild(el('div', 'id', (r.received_at || '') + ' · ' + (r.source_platform || '')));
+        b.addEventListener('click', function () { go('#/archive/raw/' + r.inbox_id); });
+        li.appendChild(b);
+        ul.appendChild(li);
+      });
+      sbox.appendChild(ul);
+      if ((d.counts && d.counts.awaiting_user) || (d.counts && d.counts.open_conflicts)) {
+        var gv = el('button', 'ghost', '打开待确认队列');
+        gv.type = 'button';
+        gv.addEventListener('click', function () { go('#/archive/review'); });
+        sbox.appendChild(gv);
+      }
+      sbox.appendChild(el('p', 'note', (d.states_note || '') + ' ' + (d.cron_note || '')));
+    }).catch(function () { sbox.appendChild(el('p', 'msg err', '同步状态读取失败。')); });
+
+    // 4) 回顾（手动，不通知）
+    var dbox = el('div');
+    dbox.appendChild(el('h2', null, '回顾'));
+    dbox.appendChild(el('p', 'hint', '只汇总你自己记录的内容，不贴标签，不自动发通知。'));
+    var seg = el('div', 'seg');
+    var b1 = el('button', 'on', '今天');
+    var b2 = el('button', null, '本周');
+    b1.type = 'button';
+    b2.type = 'button';
+    seg.appendChild(b1);
+    seg.appendChild(b2);
+    dbox.appendChild(seg);
+    var dout = el('div');
+    dbox.appendChild(dout);
+    box.appendChild(dbox);
+    function loadDigest(scope, btn) {
+      [b1, b2].forEach(function (x) { x.classList.remove('on'); });
+      btn.classList.add('on');
+      dout.textContent = '';
+      dout.appendChild(emptyBox('汇总中…'));
+      api('/m/api/archive/digest?scope=' + scope).then(function (d) {
+        dout.textContent = '';
+        if (!(d.new_raw_notes || []).length && !(d.new_or_edited_archive_rows || []).length) {
+          dout.appendChild(emptyBox('这段时间没有新增记录。'));
+          return;
+        }
+        if ((d.new_raw_notes || []).length) {
+          dout.appendChild(el('h3', null, '新增原话 ' + d.new_raw_notes.length + ' 条'));
+          var ul = el('ul', 'list');
+          d.new_raw_notes.forEach(function (x) {
+            var li = el('li');
+            li.appendChild(el('div', 'd', String(x.excerpt || '')));
+            li.appendChild(el('div', 'id', (x.received_at || '') + ' · ' + x.inbox_id));
+            ul.appendChild(li);
+          });
+          dout.appendChild(ul);
+        }
+        if ((d.new_or_edited_archive_rows || []).length) {
+          dout.appendChild(el('h3', null, '云端新增/变动的档案记录 ' + d.new_or_edited_archive_rows.length + ' 条'));
+          var ul2 = el('ul', 'list');
+          d.new_or_edited_archive_rows.forEach(function (e) {
+            var li = el('li');
+            var b = el('button', 'item');
+            b.type = 'button';
+            b.appendChild(el('div', 't', (e.date || '时间待补') + '　' + e.title));
+            b.appendChild(el('div', 'd', e.cred_label || ''));
+            b.addEventListener('click', function () { go('#/archive/event/' + e.event_id); });
+            li.appendChild(b);
+            ul2.appendChild(li);
+          });
+          dout.appendChild(ul2);
+        }
+        if ((d.theme_counts || []).length) {
+          dout.appendChild(el('div', 'hint', '主题分布：' + d.theme_counts.map(function (x) { return x.theme + ' ' + x.n; }).join('、')));
+        }
+        dout.appendChild(el('div', 'hint', '待确认 ' + (d.pending_confirm || 0) + ' 项 · 冲突 ' + (d.open_conflicts || 0) + ' 项'));
+        dout.appendChild(el('p', 'note', d.note || ''));
+      }).catch(function () { dout.textContent = ''; dout.appendChild(emptyBox('回顾读取失败。')); });
+    }
+    b1.addEventListener('click', function () { loadDigest('day', b1); });
+    b2.addEventListener('click', function () { loadDigest('week', b2); });
+    loadDigest('day', b1);
+
+    // 5) 隐私 + 系统文档
+    var pbox = el('div');
+    pbox.appendChild(el('h2', null, '隐私'));
+    pbox.appendChild(el('p', 'hint', '个人档案正文只发给允许读档案的通道；第三方免费模型即使配了 Key 也拿不到档案，需要显式开启开关才允许它处理通用问题。'));
+    var det2 = el('details', 'sec');
+    det2.appendChild(el('summary', null, '谁能读你的档案'));
+    det2.appendChild(el('div', 'sec-body', ''));
+    pbox.appendChild(det2);
+    box.appendChild(pbox);
+    api('/m/api/ai/status').then(function (s) {
+      var txt = '';
+      (s.providers || []).forEach(function (p) {
+        txt += (p.archive_allowed ? '✓ ' : '✗ ') + p.name + '：' + (p.configured ? '已配置' : '未配置') +
+          (p.archive_allowed ? '，允许读档案' : '，不允许读档案') + '\n';
+      });
+      txt += '\n第三方通道参与通用问题的开关：AI_ALLOW_THIRD_PARTY_GENERAL（默认关闭）。';
+      det2.querySelector('.sec-body').textContent = txt;
+    }).catch(function () { det2.querySelector('.sec-body').textContent = '状态读取失败。'; });
+
+    var sdoc = el('div');
+    sdoc.appendChild(el('h2', null, '系统文档'));
+    var sb = el('button', 'ghost', '查看部署/迁移/验收/AI 运行报告');
+    sb.type = 'button';
+    sb.addEventListener('click', function () { go('#/archive/system'); });
+    sdoc.appendChild(sb);
+    sdoc.appendChild(el('p', 'note', '这些是系统运行产物，不属于个人档案主体。'));
+    box.appendChild(sdoc);
+
+    // 6) 操作记录
+    var hbox = el('div');
+    hbox.appendChild(el('h2', null, '你的确认与纠正记录'));
+    box.appendChild(hbox);
+    api('/m/api/review/history?limit=15').then(function (d) {
+      var ul = el('ul', 'list');
+      (d.entries || []).forEach(function (x) {
+        var li = el('li');
+        li.appendChild(el('div', 'd', ({ confirm: '确认', reject: '拒绝', revise_confirm: '修改后确认', normalize: '状态归位', correct_name: '姓名更正', apply_to_entity: '写回档案字段' })[x.action] || x.action));
+        li.appendChild(el('div', 'id', x.entity_type + ' ' + x.entity_id + ' · ' + (x.created_at || '')));
+        if (x.reason) li.appendChild(el('div', 'hint', x.reason));
+        ul.appendChild(li);
+      });
+      if (!(d.entries || []).length) ul.appendChild(el('li', 'empty', '还没有确认操作记录。'));
+      hbox.appendChild(ul);
+    }).catch(function () { hbox.appendChild(el('p', 'note', '操作记录读取失败。')); });
+
+    // 7) 个性化
+    var kbox = el('div');
+    kbox.appendChild(el('h2', null, '你的偏好与原则'));
+    box.appendChild(kbox);
+    api('/m/api/archive/personalization').then(function (d) {
+      var groups = [d.explicit_preferences, d.wide_time_method, d.observed_tendencies];
+      groups.forEach(function (g) {
+        var items = g.hits || g.items || [];
+        kbox.appendChild(el('h3', null, g.label + '（' + items.length + '）'));
+        kbox.appendChild(el('div', 'hint', g.note || ''));
+        var ul = el('ul', 'list');
+        items.slice(0, 8).forEach(function (x) {
+          var li = el('li');
+          if (!x.title && x.action) {
+            li.appendChild(el('div', 'd', (x.action || '') + ' · ' + (x.entity_id || '')));
+            li.appendChild(el('div', 'id', x.created_at || ''));
+            ul.appendChild(li);
+            return;
+          }
+          var b = el('button', 'item');
+          b.type = 'button';
+          b.appendChild(el('div', 't', x.title || x.id));
+          if (x.excerpt) b.appendChild(el('div', 'd', String(x.excerpt).replace(/\n+/g, ' ').slice(0, 160)));
+          b.addEventListener('click', function () { if (x.route) go(x.route); });
+          li.appendChild(b);
+          ul.appendChild(li);
+        });
+        if (!items.length) ul.appendChild(el('li', 'empty', '还没有这类内容。'));
+        kbox.appendChild(ul);
+      });
+    }).catch(function () { kbox.appendChild(el('p', 'note', '偏好内容读取失败。')); });
+  }
+
 
   // ---------------- 绑定 ----------------
   Object.keys(NAVBTN).forEach(function (k) {
     $(NAVBTN[k]).addEventListener('click', function () {
-      go('#/' + k + (k === 'archive' ? '/timeline' : ''));
+      go('#/' + k);
     });
   });
   window.addEventListener('hashchange', route);
@@ -1280,7 +2118,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   $('assistantInput').addEventListener('input', count);
   $('send').addEventListener('click', send);
   $('refreshRecent').addEventListener('click', loadRecent);
-  $('assistantSend').addEventListener('click', assistantSend);
+  $('assistantSend').addEventListener('click', function () { assistantSend(false); });
   $('assistantConfirm').addEventListener('click', assistantConfirm);
   $('assistantPlanCancel').addEventListener('click', assistantCancelPlan);
   $('modeLight').addEventListener('click', function () { setMode('light'); });

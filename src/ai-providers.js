@@ -7,6 +7,20 @@
 // 判定依据是平台归属与官方数据条款，而不是"它免费"。
 // 个人档案（事件/文档/财务/健康/关系）默认只走 archiveAllowed=true 的提供商。
 
+// 档案权限的唯一真相来源是资源目录（第 2 步）。
+// 模型池里每个提供商的 archiveAllowed 由目录推导，避免两处配置漂移：
+// 目录说不行，这里就不行。
+import { AI_RESOURCE_CATALOG, canTouchArchive } from "./ai-resources.js";
+
+const _archiveByProvider = {};
+for (const r of AI_RESOURCE_CATALOG) {
+  _archiveByProvider[r.provider] = canTouchArchive(sanitizeForGate(r));
+}
+function sanitizeForGate(r) {
+  // 目录条目已是清洗后的形状；这里只做防御性取值。
+  return { archive_allowed: r.archive_allowed, status: r.status, cls: r.cls };
+}
+
 export const AI_PROVIDERS = {
   workersai: {
     id: "workersai",
@@ -109,10 +123,17 @@ export function modelsForTask(task, opts) {
   const o = opts || {};
   return AI_MODEL_POOL.filter((m) => {
     if (!m.tasks.includes(task)) return false;
-    if (o.archiveContext && !m.archiveAllowed) return false;
+    // 档案上下文必须同时通过模型声明与资源目录两道闸门；目录缺项时一律拒绝（fail closed）。
+    const gateAllowed = _archiveByProvider[m.provider] === true && m.archiveAllowed !== false;
+    if (o.archiveContext && !gateAllowed) return false;
     if (o.needJson && m.jsonMode === false) return false;
     return true;
   });
+}
+
+// 供第 2 步的隔离自检使用：返回某提供商当前是否可接触档案。
+export function providerArchiveGate(provider) {
+  return _archiveByProvider[provider] === true;
 }
 
 export function providerOf(model) {

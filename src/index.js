@@ -14,6 +14,12 @@ import {
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS } from "./ai-gateway.js";
+// V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
+import {
+  AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
+  quotaSourceLabel, canTouchArchive
+} from "./ai-resources.js";
+import { AI_MODEL_POOL } from "./ai-providers.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -2786,6 +2792,239 @@ async function aiUsageEndpoint(env, url) {
   }
 }
 
+// ================================================================
+// V5 第 2 步：AI 资源目录、额度追踪与签到提醒
+//
+// 目录静态事实来自 src/ai-resources.js（带官方来源与核实日期）；
+// 可变状态（额度、领取、有效期）存 lifeos_ai_resource。
+// 这里只管理"资源元数据"，不存任何凭据，也不存个人档案。
+// ================================================================
+
+async function aiResourceSeed(env) {
+  const now = inboxNow();
+  for (const raw of AI_RESOURCE_CATALOG) {
+    const r = sanitizeResource(raw);
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO lifeos_ai_resource (resource_key, provider, name, cls, official, has_api, needs_key, free, status," +
+      " quota_source, quota_total, quota_used, quota_remaining, quota_unit, quota_period, reset_at, expires_at," +
+      " last_verified_at, verified_source, checkin_supported, checkin_cycle, checkin_method, auto_claim_allowed," +
+      " claim_url, last_claim_at, next_claim_at, claim_state, archive_allowed, kv_context_allowed, privacy_risk," +
+      " notes, source_url, created_at, updated_at) VALUES " +
+      "(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)"
+    ).bind(
+      r.resource_key, r.provider, r.name, r.cls, r.official, r.has_api, r.needs_key, r.free, r.status,
+      r.quota_source, r.quota_total ?? null, r.quota_used ?? null, r.quota_remaining ?? null,
+      r.quota_unit ?? null, r.quota_period ?? null, r.reset_at ?? null, r.expires_at ?? null,
+      r.last_verified_at ?? null, r.verified_source ?? null,
+      r.checkin_supported ?? null, r.checkin_cycle ?? null, r.checkin_method ?? null, r.auto_claim_allowed,
+      r.claim_url ?? null, r.last_claim_at ?? null, r.next_claim_at ?? null, r.claim_state ?? "none",
+      r.archive_allowed, r.kv_context_allowed, r.privacy_risk,
+      r.notes ?? null, r.source_url ?? null, now, now
+    ).run();
+  }
+}
+
+async function aiResourceRows(env) {
+  const r = await env.DB.prepare("SELECT * FROM lifeos_ai_resource ORDER BY cls, resource_key").all();
+  return r.results || [];
+}
+
+// 隔离自检：D1 里标了不允许碰档案的资源，绝不能出现在 Gateway 的模型池里。
+function aiIsolationCheck(rows) {
+  const poolProviders = new Set(AI_MODEL_POOL.map((m) => m.provider));
+  const problems = [];
+  for (const row of rows) {
+    const inPool = poolProviders.has(row.provider);
+    if (Number(row.archive_allowed) !== 1 && inPool) {
+      const leaked = AI_MODEL_POOL.filter((m) => m.provider === row.provider && m.archiveAllowed);
+      if (leaked.length) problems.push({ resource_key: row.resource_key, reason: "资源禁止档案但模型池允许", models: leaked.map((m) => m.model) });
+    }
+    if (["C", "D"].includes(row.cls) && inPool) {
+      problems.push({ resource_key: row.resource_key, reason: "C/D 类资源不应进入模型池" });
+    }
+    if (row.status === "unverified" && Number(row.archive_allowed) === 1) {
+      problems.push({ resource_key: row.resource_key, reason: "未核实资源却拥有档案权限" });
+    }
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+function aiResourceView(row, usageByProvider) {
+  const u = (usageByProvider || {})[row.provider] || {};
+  const srcLabel = quotaSourceLabel(row.quota_source);
+  const exact = row.quota_source === "provider_api";
+  return {
+    resource_key: row.resource_key,
+    provider: row.provider,
+    name: row.name,
+    cls: row.cls,
+    cls_label: (RESOURCE_CLASS[row.cls] || {}).label || row.cls,
+    official: !!row.official,
+    has_api: !!row.has_api,
+    needs_key: !!row.needs_key,
+    free: !!row.free,
+    status: row.status,
+    quota: {
+      source: row.quota_source,
+      source_label: srcLabel,
+      exact,                       // 只有供应商实际数据才算精确
+      total: row.quota_total,
+      used: row.quota_used,
+      remaining: row.quota_remaining,
+      unit: row.quota_unit,
+      period: row.quota_period,
+      reset_at: row.reset_at,
+      expires_at: row.expires_at,
+      last_verified_at: row.last_verified_at,
+      verified_source: row.verified_source,
+      display: row.quota_total === null
+        ? "额度：待核实"
+        : (exact
+            ? `额度：${row.quota_remaining ?? "?"}/${row.quota_total} ${row.quota_unit || ""}（${row.quota_period || ""}，供应商数据）`
+            : `额度：官方公布 ${row.quota_total} ${row.quota_unit || ""}（${row.quota_period || ""}）；剩余为${srcLabel}，非供应商实测`)
+    },
+    checkin: {
+      supported: row.checkin_supported,
+      cycle: row.checkin_cycle,
+      method: row.checkin_method,
+      auto_claim_allowed: !!row.auto_claim_allowed,
+      url: row.claim_url,
+      last_claim_at: row.last_claim_at,
+      next_claim_at: row.next_claim_at,
+      state: row.claim_state
+    },
+    permissions: {
+      archive_allowed: !!row.archive_allowed,
+      kv_context_allowed: !!row.kv_context_allowed,
+      privacy_risk: row.privacy_risk
+    },
+    local_usage: {
+      calls: Number(u.calls) || 0,
+      ok_calls: Number(u.ok_calls) || 0,
+      tokens: (Number(u.pin) || 0) + (Number(u.pout) || 0),
+      cost_cny: Number(u.cny) || 0,
+      scope_note: "仅统计经过 LifeOS Gateway 的调用，不代表账号总消耗"
+    },
+    notes: row.notes,
+    source_url: row.source_url,
+    updated_at: row.updated_at
+  };
+}
+
+async function aiUsageByProvider(env, days) {
+  try {
+    const since = new Date(Date.now() - (days || 30) * 86400000).toISOString().slice(0, 10);
+    const r = await env.DB.prepare(
+      "SELECT provider, COUNT(*) AS calls, SUM(ok) AS ok_calls, SUM(COALESCE(prompt_tokens,0)) AS pin," +
+      " SUM(COALESCE(completion_tokens,0)) AS pout, ROUND(SUM(cost_cny),6) AS cny" +
+      " FROM lifeos_ai_usage WHERE substr(ts,1,10) >= ?1 GROUP BY provider"
+    ).bind(since).all();
+    const map = {};
+    (r.results || []).forEach((x) => { map[x.provider] = x; });
+    return map;
+  } catch { return {}; }
+}
+
+async function aiResourcesEndpoint(env, url) {
+  await aiResourceSeed(env);
+  const rows = await aiResourceRows(env);
+  const usage = await aiUsageByProvider(env, Number(url.searchParams.get("days")) || 30);
+  const views = rows.map((r) => aiResourceView(r, usage));
+  const reminders = computeReminders(rows);
+  return json({
+    ok: true,
+    generated_at: inboxNow(),
+    counts: {
+      total: views.length,
+      by_class: views.reduce((a, v) => { a[v.cls] = (a[v.cls] || 0) + 1; return a; }, {}),
+      available: views.filter((v) => v.status === "available").length,
+      unverified: views.filter((v) => v.status === "unverified").length,
+      archive_allowed: views.filter((v) => v.permissions.archive_allowed).length
+    },
+    legend: {
+      cls: Object.keys(RESOURCE_CLASS).map((k) => ({ cls: k, label: RESOURCE_CLASS[k].label, usable: RESOURCE_CLASS[k].usable })),
+      quota_source: ["provider_api", "local_usage", "manual", "estimated", "unknown"].map((k) => ({ value: k, label: quotaSourceLabel(k) })),
+      rule: "只有 quota_source=provider_api 才是供应商实测数据；其余一律标注来源，不合并成看似精确的剩余值。"
+    },
+    isolation: aiIsolationCheck(rows),
+    reminders,
+    resources: views
+  });
+}
+
+async function aiResourceQuotaUpdate(request, env) {
+  const rl = await mobileRateLimit(env, request, "ai_quota", 20);
+  if (!rl.allowed) return json({ error: "rate_limited" }, 429);
+  let body; try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const key = String(body.resource_key || "").trim();
+  if (!key) return err("missing_field", 400, { field: "resource_key" });
+  const existing = await env.DB.prepare("SELECT * FROM lifeos_ai_resource WHERE resource_key=?1").bind(key).first();
+  if (!existing) return err("resource_not_found", 404);
+  const src = ["provider_api", "local_usage", "manual", "estimated", "unknown"].includes(body.quota_source)
+    ? body.quota_source : "manual";
+  const merged = sanitizeResource(Object.assign({}, existing, {
+    quota_source: src,
+    quota_total: body.quota_total === undefined ? existing.quota_total : body.quota_total,
+    quota_used: body.quota_used === undefined ? existing.quota_used : body.quota_used,
+    quota_remaining: body.quota_remaining === undefined ? existing.quota_remaining : body.quota_remaining,
+    quota_unit: body.quota_unit === undefined ? existing.quota_unit : body.quota_unit,
+    quota_period: body.quota_period === undefined ? existing.quota_period : body.quota_period,
+    reset_at: body.reset_at === undefined ? existing.reset_at : body.reset_at,
+    expires_at: body.expires_at === undefined ? existing.expires_at : body.expires_at,
+    last_verified_at: inboxNow().slice(0, 10),
+    verified_source: body.verified_source === undefined ? existing.verified_source : String(body.verified_source).slice(0, 300),
+    status: body.status === undefined ? existing.status : body.status
+  }));
+  await env.DB.prepare(
+    "UPDATE lifeos_ai_resource SET quota_source=?2, quota_total=?3, quota_used=?4, quota_remaining=?5, quota_unit=?6," +
+    " quota_period=?7, reset_at=?8, expires_at=?9, last_verified_at=?10, verified_source=?11, status=?12," +
+    " archive_allowed=?13, kv_context_allowed=?14, auto_claim_allowed=?15, privacy_risk=?16, updated_at=?17 WHERE resource_key=?1"
+  ).bind(key, merged.quota_source, merged.quota_total ?? null, merged.quota_used ?? null, merged.quota_remaining ?? null,
+    merged.quota_unit ?? null, merged.quota_period ?? null, merged.reset_at ?? null, merged.expires_at ?? null,
+    merged.last_verified_at ?? null, merged.verified_source ?? null, merged.status,
+    merged.archive_allowed, merged.kv_context_allowed, merged.auto_claim_allowed, merged.privacy_risk, inboxNow()).run();
+  const rows = await aiResourceRows(env);
+  const row = rows.find((r) => r.resource_key === key);
+  return json({ ok: true, resource: aiResourceView(row, {}), note: "额度来源已记录为 " + quotaSourceLabel(merged.quota_source) + "；非供应商实测不会显示为精确剩余值。" });
+}
+
+async function aiResourceClaim(request, env) {
+  const rl = await mobileRateLimit(env, request, "ai_claim", 20);
+  if (!rl.allowed) return json({ error: "rate_limited" }, 429);
+  let body; try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const key = String(body.resource_key || "").trim();
+  const state = ["claimed", "pending_manual", "failed", "none"].includes(body.state) ? body.state : "pending_manual";
+  if (!key) return err("missing_field", 400, { field: "resource_key" });
+  const row = await env.DB.prepare("SELECT * FROM lifeos_ai_resource WHERE resource_key=?1").bind(key).first();
+  if (!row) return err("resource_not_found", 404);
+  const now = inboxNow();
+  // 下次可领取时间只在周期有官方依据时才推算；"待核实"一律留空，不编造周期。
+  let next = null;
+  const cyc = String(row.checkin_cycle || "");
+  if (state === "claimed" && /^daily$/i.test(cyc)) next = new Date(Date.now() + 86400000).toISOString();
+  await env.DB.prepare(
+    "UPDATE lifeos_ai_resource SET claim_state=?2, last_claim_at=?3, next_claim_at=?4, notes=COALESCE(?5, notes), updated_at=?6 WHERE resource_key=?1"
+  ).bind(key, state, now, next, body.note ? String(body.note).slice(0, 300) : null, now, ).run();
+  return json({
+    ok: true, resource_key: key, claim_state: state,
+    next_claim_at: next,
+    note: next ? "已按官方 daily 周期推算下次领取时间" :
+      "该资源的领取周期没有官方依据，未推算下次时间；请在官方入口人工确认",
+    auto_claim_allowed: false,
+    claim_url: row.claim_url || ""
+  });
+}
+
+async function aiRemindersEndpoint(env) {
+  await aiResourceSeed(env);
+  const rows = await aiResourceRows(env);
+  return json({
+    ok: true, generated_at: inboxNow(),
+    reminders: computeReminders(rows),
+    note: "系统不做自动领取：所有资源都需要账号凭据或违反服务条款风险，只提供提醒与官方入口。"
+  });
+}
+
 // 运维探针：用固定合成文本验证路由是否真的可用。
 // 刻意不含任何个人档案内容；只用于确认"免费池能否调用、能否兜底"。
 async function aiProbeEndpoint(request, env) {
@@ -3118,6 +3357,10 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ai/status" && method === "GET") return aiStatusEndpoint(env);
       if (path === "/m/api/ai/usage" && method === "GET") return aiUsageEndpoint(env, url);
       if (path === "/m/api/ai/probe" && method === "POST") return aiProbeEndpoint(request, env);
+      if (path === "/m/api/ai/resources" && method === "GET") return aiResourcesEndpoint(env, url);
+      if (path === "/m/api/ai/reminders" && method === "GET") return aiRemindersEndpoint(env);
+      if (path === "/m/api/ai/resources/quota" && method === "POST") return aiResourceQuotaUpdate(request, env);
+      if (path === "/m/api/ai/resources/claim" && method === "POST") return aiResourceClaim(request, env);
       return err("not_found", 404);
     }
 

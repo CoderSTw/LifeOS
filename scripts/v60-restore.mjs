@@ -18,7 +18,14 @@ const CWD = "C:/Users/13071/Documents/LifeOS-Cloud";
 const DIR = (process.argv[2] && !process.argv[2].startsWith("--")) ? process.argv[2]
   : "C:/Users/13071/Documents/lifeos-backups/2026-11-02/dump";
 const VERIFY_ONLY = process.argv.includes("--verify-only");
+// 只重跑某几张表（用于修完某个缺陷后快速复验，不必再等二十多分钟全量）
+const ONLY = (process.argv.find((a) => a.startsWith("--only=")) || "").slice(7).split(",").map((s) => s.trim()).filter(Boolean);
+const allTables = Object.keys(JSON.parse(fs.readFileSync(path.join((process.argv[2] && !process.argv[2].startsWith("--")) ? process.argv[2] : "C:/Users/13071/Documents/lifeos-backups/2026-11-02/dump", "manifest.json"), "utf8")).tables);
+const TARGETS = ONLY.length ? allTables.filter((t) => ONLY.some((o) => t === o || t.endsWith(o))) : allTables;
+if (ONLY.length) console.log("只处理这些表：", TARGETS.join(", "));
 const MAX_SQL_CHARS = Number(process.env.MAX_SQL || 40000);      // 单条语句上限
+const MAX_STMT_BYTES = Number(process.env.MAX_STMT || 48000);    // 单条语句字节上限（避开 SQLITE_TOOBIG）
+const MAX_FILE_BYTES = Number(process.env.MAX_FILE || 512000);   // 每个 .sql 文件上限（避开 SQLITE_TOOBIG）
 const SQLDIR = path.join(DIR, "restore-sql");
 const t0 = Date.now();
 
@@ -30,7 +37,57 @@ function local(sql) {
   if (j[0] && j[0].error) throw new Error(j[0].error.text || JSON.stringify(j[0].error));
   return (j[0] && j[0].results) || [];
 }
-// 大批量写入走 --file：命令行长度不再是限制
+// 大批量写入走 --file：命令行长度不再是限制。
+// 但本地 miniflare 对"整个文件当一次执行"有 SQLITE_TOOBIG 上限（实测 1MB 级就炸，
+// lifeos_document 4MB 一个文件直接失败），所以再按 maxBytes 切成多个小文件依次执行。
+function localFileParts(label, stmtsArr, maxBytes) {
+  const parts = [];
+  let cur = [], curBytes = 0;
+  const flush = () => { if (cur.length) { parts.push(cur); cur = []; curBytes = 0; } };
+  for (const s of stmtsArr) {
+    const size = Buffer.byteLength(s, "utf8") + 2;
+    if (cur.length && curBytes + size > maxBytes) flush();
+    cur.push(s); curBytes += size;
+  }
+  flush();
+  let bytes = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const r = localFile(label + "-part" + String(i + 1).padStart(3, "0"), parts[i]);
+    bytes += r.bytes;
+    if (!r.ok) return { ok: false, parts: parts.length, bytes, error: r.error };
+  }
+  return { ok: true, parts: parts.length, bytes };
+}
+// 本地 miniflare 的单条语句大小上限（SQLITE_TOOBIG）实测在几十 KB 量级：
+// 281KB 的单行（长正文）会被拒。处理方式与 V4 导入器一致——先插前一段，再用
+// UPDATE body = body || 下一段 逐段补齐，最终内容逐字节还原，哈希才会一致。
+function rowStatements(t, cols, row, capBytes) {
+  const vals = (map) => "(" + cols.map((c) => lit(map[c] === undefined ? null : map[c])).join(",") + ")";
+  const full = "INSERT OR REPLACE INTO " + t + " (" + cols.map((c) => '"' + c + '"').join(",") + ") VALUES " + vals(row);
+  const pk = cols[0];
+  if (Buffer.byteLength(full, "utf8") <= capBytes) return [full];
+  // 找最长的字符串列（通常是 body_md / snapshot_json / previous_claim）
+  let bigCol = null, bigLen = 0;
+  for (const c of cols) { const v = row[c]; if (typeof v === "string" && v.length > bigLen) { bigLen = v.length; bigCol = c; } }
+  if (!bigCol) return [full];                                    // 没有可分列的大字段：只能整条交给 D1
+  const text = row[bigCol];
+  // 按字节切段（中文 3 字节/字），每段留足转义与 SQL 开销余量
+  const perChars = Math.max(2000, Math.floor(capBytes / 3) - 2000);
+  const head = "INSERT OR REPLACE INTO " + t + " (" + cols.map((c) => '"' + c + '"').join(",") + ") VALUES ";
+  const first = {};
+  for (const c of cols) first[c] = row[c];
+  first[bigCol] = text.slice(0, perChars);
+  const out = [head + vals(first)];
+  const setCol = '"' + bigCol + '" = "' + bigCol + '" || ';
+  // 不能用 cols[0] 当主键：lifeos_record_version 这类表没有唯一键，按 entity_type 回写会一次改到一批行。
+  // 刚插入的这行一定是表里 rowid 最大的一条，用它定位才安全（恢复演练是单写入顺序执行）。
+  const lastRow = " WHERE rowid = (SELECT MAX(rowid) FROM " + t + ")";
+  for (let off = perChars; off < text.length; off += perChars) {
+    out.push("UPDATE " + t + " SET " + setCol + lit(text.slice(off, off + perChars)) + lastRow);
+  }
+  return out;
+}
+
 function localFile(label, stmts) {
   fs.mkdirSync(SQLDIR, { recursive: true });
   const p = path.join(SQLDIR, label.replace(/[^\w.-]/g, "_") + ".sql");
@@ -72,35 +129,21 @@ if (!VERIFY_ONLY) {
   console.log("== 结构重建 ==", structural.length, "条 DDL，一次文件执行", r1.ok ? "成功" : "失败", "（" + (r1.bytes / 1024).toFixed(0) + " KB）");
 
   console.log("== 数据导入 ==");
-  for (const t of Object.keys(manifest.tables)) {
+  for (const t of TARGETS) {
     const file = path.join(DIR, t + ".jsonl");
     if (!fs.existsSync(file)) { console.log("跳过（无文件）", t); continue; }
     const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
-    try { local("DROP TABLE IF EXISTS " + t); } catch (e) { fail("DROP " + t + "：" + String(e.message).slice(0, 120)); }
-    if (ddlByTable[t]) { try { local(ddlByTable[t]); } catch (e) { fail("重建 " + t + "：" + String(e.message).slice(0, 160)); } }
-    const ins = [];
-    let cur = [], curBytes = 0;
-    const push = () => {
-      if (!cur.length) return;
-      const cols = Object.keys(cur[0]).filter((c) => c !== "__rowid");
-      const head = "INSERT OR REPLACE INTO " + t + " (" + cols.map((c) => '"' + c + '"').join(",") + ") VALUES ";
-      ins.push(head + cur.map((r) => "(" + cols.map((c) => lit(r[c])).join(",") + ")"));
-      cur = []; curBytes = 0;
-    };
-    for (const line of lines) {
-      const row = JSON.parse(line);
-      const size = line.length + 4;
-      if (cur.length && curBytes + size > MAX_SQL_CHARS) push();
-      cur.push(row); curBytes += size;
-      // 单行本身就超限时（长正文）不跳过：它自己成为一条语句，交给 --file 执行，
-      // 命令行长度限制已经不再是问题
-      if (curBytes > MAX_SQL_CHARS) push();
-    }
-    push();
-    if (!ins.length) { console.log("   →", t, "0 行"); continue; }
-    const r = localFile(t, ins);
+    const perTable = [];
+    perTable.push("DROP TABLE IF EXISTS " + t);
+    if (ddlByTable[t]) perTable.push(ddlByTable[t]);
+    const rowsAll = lines.map((l) => JSON.parse(l));
+    const cols = rowsAll.length ? Object.keys(rowsAll[0]).filter((c) => c !== "__rowid") : [];
+    for (const row of rowsAll) for (const s of rowStatements(t, cols, row, MAX_STMT_BYTES)) perTable.push(s);
+    if (perTable.length <= 1 && !lines.length) { console.log("   →", t, "0 行"); continue; }
+    const r = localFileParts(t, perTable, MAX_FILE_BYTES);
     if (!r.ok) fail(t + " 导入失败：" + r.error);
-    console.log("   →", t, lines.length, "行 /", ins.length, "条语句 /", (r.bytes / 1024).toFixed(0) + " KB", r.ok ? "" : "（失败）");
+    console.log("   →", t, lines.length, "行 /", perTable.length - 1, "条语句 /", r.parts, "个文件 /", (r.bytes / 1024).toFixed(0) + " KB",
+      r.ok ? "" : "（失败：" + String(r.error).slice(0, 120) + "）");
   }
 
   // 重建表会丢索引：导入完成后再执行一遍全部 DDL（IF NOT EXISTS）
@@ -111,12 +154,25 @@ if (!VERIFY_ONLY) {
 
 console.log("\n== 回读校验（数量 + 逐表内容 sha256）==");
 const WIDE = new Set(["lifeos_document", "lifeos_document_version", "lifeos_record_version", "lifeos_sync_item", "lifeos_operation", "lifeos_task", "lifeos_inbox"]);
+// 数量一次查完：每张表都要起一次 wrangler 进程，31 次合 1 次能省好几分钟
+const tableNames = TARGETS;
+const liveCount = {};
+try {
+  const counts = local(tableNames.map((t) => "SELECT '" + t + "' AS t, COUNT(*) AS n FROM " + t).join(" UNION ALL "));
+  for (const c of counts) liveCount[c.t] = Number(c.n);
+} catch (e) {
+  fail("合并计数查询失败，退回逐表计数：" + String(e.message).slice(0, 120));
+  for (const t of tableNames) {
+    try { liveCount[t] = Number(((local("SELECT COUNT(*) AS n FROM " + t)[0]) || {}).n || 0); }
+    catch (e2) { liveCount[t] = 0; fail(t + " 计数失败：" + String(e2.message).slice(0, 100)); }
+  }
+}
 let allOk = true;
 const report = { checked_at: new Date().toISOString(), target: "local D1 lifeos-mvp-db（隔离环境）", minutes: null, tables: {}, failures };
-for (const t of Object.keys(manifest.tables)) {
+for (const t of tableNames) {
   const meta = manifest.tables[t];
-  const total = Number(((local("SELECT COUNT(*) AS n FROM " + t)[0]) || {}).n || 0);
-  const page = WIDE.has(t) ? 25 : 200;
+  const total = liveCount[t] || 0;
+  const page = WIDE.has(t) ? 150 : 1000;
   const hash = crypto.createHash("sha256");
   let offset = 0, written = 0;
   while (offset < total) {
@@ -144,7 +200,8 @@ report.ok = allOk;
 report.minutes = Number(((Date.now() - t0) / 60000).toFixed(1));
 report.total_rows = Object.values(manifest.tables).reduce((a, b) => a + b.rows, 0);
 report.sql_dir = SQLDIR;
-fs.writeFileSync(path.join(DIR, "restore-verify.json"), JSON.stringify(report, null, 2));
+report.only = ONLY.length ? TARGETS : null;
+fs.writeFileSync(path.join(DIR, ONLY.length ? "restore-verify-partial.json" : "restore-verify.json"), JSON.stringify(report, null, 2));
 console.log("\n结论：", allOk ? "隔离环境恢复演练通过（数量、正文、关系逐表哈希一致）" : "存在不一致，详见 restore-verify.json",
   "　用时", report.minutes, "分钟，", report.total_rows, "行");
 process.exitCode = allOk ? 0 : 1;

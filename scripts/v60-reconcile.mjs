@@ -23,6 +23,13 @@ const OUT_MD = path.join(DUMP, "reconcile.md");
 function sha(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
 function normRel(p) { return p.split(path.sep).join("/").replace(/^\.\//, ""); }
 function textHash(s) { return sha(Buffer.from(String(s || "").replace(/\r\n/g, "\n").trim(), "utf8")); }
+// V4 导入有一部分是把 YAML frontmatter 去掉之后才存正文并算哈希的：
+// 口径不同不等于内容冲突，必须分开写，否则对账表会虚报"不一致"。
+function stripFrontmatter(s) {
+  const t = String(s || "").replace(/\r\n/g, "\n");
+  const m = t.match(/^---\n[\s\S]*?\n---\n?/);
+  return textHash(m ? t.slice(m[0].length) : t);
+}
 
 const rows = (f) => fs.existsSync(path.join(DUMP, f))
   ? fs.readFileSync(path.join(DUMP, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
@@ -82,8 +89,15 @@ for (const d of docs) {
   const cloudSha = String(d.sha256 || "");
   if (cloudSha && cloudSha === l.sha) { same.push({ doc_id: d.doc_id, path: rel, bytes: l.bytes }); continue; }
   if (l.sha_body && cloudSha && (cloudSha === l.sha_body)) { bodySameOnly.push({ doc_id: d.doc_id, path: rel, why: "内容一致，云端存的是正文文本哈希" }); continue; }
+  // 都不等于：分清是"本地更新过"还是"云端只存去 frontmatter 的正文"还是"真的对不上"
+  let why = "内容确实不同（需逐条定夺）";
+  try {
+    const raw = fs.readFileSync(path.join(ROOT, rel));
+    if (cloudSha && cloudSha === stripFrontmatter(raw.toString("utf8"))) why = "口径差异：云端 sha256 是去掉 YAML frontmatter 后的正文哈希";
+    else if (String(d.updated_at || "") && String(l.mtime || "") && l.mtime > String(d.updated_at)) why = "本地在云端导入之后又改过";
+  } catch { why = "本地文件读不到（路径已变）"; }
   contentDiff.push({
-    doc_id: d.doc_id, path: rel, cloud_sha: cloudSha.slice(0, 16), local_sha: l.sha.slice(0, 16),
+    doc_id: d.doc_id, path: rel, cloud_sha: cloudSha.slice(0, 16), local_sha: l.sha.slice(0, 16), why,
     local_mtime: l.mtime, cloud_updated: d.updated_at || d.created_at,
     local_bytes: l.bytes, cloud_body_len: String(d.body_md || "").length,
     cloud_has_body: Number(d.body_included) ? 1 : 0
@@ -157,9 +171,12 @@ md.push("| 内部引用断链 | " + relBroken.length + " | 关系不一致，逐
 md.push("\n## 覆盖度\n");
 md.push("```json\n" + JSON.stringify(coverage, null, 2) + "\n```\n");
 md.push("## 内容不一致明细（前 20）\n");
-md.push("| 路径 | 本地哈希 | 云端哈希 | 本地改动时间 | 云端更新时间 | 本地字节 | 云端正文字数 |");
-md.push("|---|---|---|---|---|---:|---:|");
-for (const c of contentDiff.slice(0, 20)) md.push("| " + c.path + " | " + c.local_sha + " | " + c.cloud_sha + " | " + (c.local_mtime || "").slice(0, 16) + " | " + String(c.cloud_updated || "").slice(0, 16) + " | " + c.local_bytes + " | " + c.cloud_body_len + " |");
+const whyCount = {};
+for (const c of contentDiff) whyCount[c.why] = (whyCount[c.why] || 0) + 1;
+md.push("按原因分类：" + Object.entries(whyCount).map(([k, v]) => k + " " + v + " 条").join("；") + "\n");
+md.push("| 路径 | 本地哈希 | 云端哈希 | 原因 | 本地改动时间 | 云端更新时间 | 本地字节 | 云端正文字数 |");
+md.push("|---|---|---|---|---|---|---:|---:|");
+for (const c of contentDiff.slice(0, 20)) md.push("| " + c.path + " | " + c.local_sha + " | " + c.cloud_sha + " | " + c.why + " | " + (c.local_mtime || "").slice(0, 16) + " | " + String(c.cloud_updated || "").slice(0, 16) + " | " + c.local_bytes + " | " + c.cloud_body_len + " |");
 md.push("\n## 本地有、云端无（前 40）\n");
 for (const l of localOnly.slice(0, 40)) md.push("- " + l.path + "（" + l.bytes + " B，" + (l.mtime || "").slice(0, 10) + "）");
 md.push("\n共 " + localOnly.length + " 条，完整清单见 `reconcile.json` 的 `localOnly`。\n");

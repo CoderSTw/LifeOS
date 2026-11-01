@@ -219,6 +219,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 <button id="send" class="primary" type="button">保存到云端</button>
 </div>
 <p id="writeMsg" class="msg"></p>
+<p id="queueBadge" class="msg err hidden"></p>
 <div id="lastResult" class="result hidden"></div>
 <h2>最近记录</h2>
 <p class="hint">三个状态是分开的：原话已保存、AI 整理进度、是否需要你定夺。原话永远不需要审批。</p>
@@ -362,6 +363,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       setMsg('setupMsg', '', '');
       showApp();
       route();
+      // 连上了就先把本机待同步的补传上去（服务端按内容去重，重复提交不会重复建档）
+      if (readQueue().length) flushQueue();
     }).catch(function (e) {
       setConn(false, '未连接');
       if (e.message !== 'unauthorized') setMsg('setupMsg', '连接失败：' + e.message, 'err');
@@ -412,6 +415,52 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   }
   function clearDraft() { try { localStorage.removeItem(pendingDraftKey); } catch (e) {} }
 
+  // 本机待同步队列：提交不成功时绝不把内容丢掉，也不假装已保存。
+  // 队列只在浏览器本机 localStorage 里；同步成功才出队；界面必须显式显示"待同步 N 条"。
+  var offlineQueueKey = 'lifeos_offline_queue_v1';
+  function readQueue() {
+    try { var arr = JSON.parse(localStorage.getItem(offlineQueueKey) || '[]'); return Array.isArray(arr) ? arr : []; }
+    catch (e) { return []; }
+  }
+  function writeQueue(arr) {
+    try { localStorage.setItem(offlineQueueKey, JSON.stringify(arr || [])); } catch (e) {}
+    updateQueueBadge();
+  }
+  function enqueueOffline(content, why) {
+    var arr = readQueue();
+    arr.push({ content: String(content), queued_at: new Date().toISOString(), why: String(why || '') });
+    writeQueue(arr);
+    return arr.length;
+  }
+  function updateQueueBadge() {
+    var n = readQueue().length;
+    var badge = $('queueBadge');
+    if (!badge) return;
+    badge.textContent = n ? ('本机待同步 ' + n + ' 条（还没进云端，不算已保存）') : '';
+    badge.classList.toggle('hidden', !n);
+    var s = $('syncQueueHint');
+    if (s) s.textContent = n ? ('这 ' + n + ' 条还在本机，没有成为云端正式数据。联网后点"立即重试"，或在有密钥时自动补传。') : '本机没有待同步内容。';
+  }
+  var flushing = false;
+  function flushQueue(done) {
+    var arr = readQueue();
+    if (flushing || !arr.length || !activeKey) { if (done) done({ sent: 0, left: arr.length }); updateQueueBadge(); return; }
+    flushing = true;
+    var sent = 0, failed = 0;
+    var item = arr[0];
+    api('/m/api/inbox', {
+      method: 'POST',
+      body: JSON.stringify({ content: item.content, created_at: item.queued_at || new Date().toISOString(), source_platform: 'offline-queue' })
+    }).then(function (d) {
+      if (d && d.inbox_id) { sent = 1; arr.shift(); writeQueue(arr); }
+      else { failed = 1; }
+    }).catch(function (e) { failed = 1; }).finally(function () {
+      flushing = false;
+      if (sent && readQueue().length) { setTimeout(function () { flushQueue(done); }, 400); }
+      else { updateQueueBadge(); if (done) done({ sent: sent, failed: failed, left: readQueue().length }); }
+    });
+  }
+
   function send() {
     var content = $('content').value.trim();
     if (!content) { setMsg('writeMsg', '写点什么再提交。', 'err'); return; }
@@ -450,15 +499,20 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       } else {
         box.textContent = '服务端没有返回记录编号，因此不能算保存成功。';
         box.classList.remove('hidden');
-        setMsg('writeMsg', '没有保存成功，内容还留在输入框，可直接重试。', 'err');
+        var n1 = enqueueOffline(content, '服务端未确认');
+        setMsg('writeMsg', '没有保存成功，内容已进本机待同步队列（当前 ' + n1 + ' 条），联网后可自动补传。', 'err');
         saveDraft();
       }
     }).catch(function (e) {
       if (e.message !== 'unauthorized') {
-        setMsg('writeMsg', '保存失败：' + e.message + '。内容已留在输入框，可直接重试。', 'err');
+        var n2 = enqueueOffline(content, e.message);
+        setMsg('writeMsg', '保存失败：' + e.message + '。内容已存入本机待同步队列（当前 ' + n2 + ' 条），不是已保存。', 'err');
+        $('content').value = '';
+        clearDraft();
+        count();
         saveDraft();
       }
-    }).finally(function () { $('send').disabled = false; });
+    }).finally(function () { $('send').disabled = false; updateQueueBadge(); });
   }
 
   function loadRecent() {
@@ -2184,6 +2238,34 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     var sbox = el('div');
     sbox.appendChild(el('h2', null, '记录与同步'));
     sbox.appendChild(el('div', 'hint', ''));
+    // 本机待同步队列：明确区分"已同步 / 待同步 / 同步失败"，不把本机存着说成已上云
+    var qbox = el('div', 'sec');
+    qbox.appendChild(el('h3', null, '本机待同步'));
+    qbox.appendChild(el('p', 'hint', ''));
+    var qHint = qbox.querySelector('p');
+    qHint.id = 'syncQueueHint';
+    var qBtn = el('button', 'ghost', '立即重试补传');
+    qBtn.type = 'button';
+    qBtn.addEventListener('click', function () {
+      qHint.textContent = '补传中…';
+      flushQueue(function (r) {
+        qHint.textContent = '本次补传成功 ' + (r && r.sent ? r.sent : 0) + ' 条，本机仍剩 ' + ((r && r.left) || 0) + ' 条。' +
+          ((r && r.failed) ? '有失败：服务端没确认的一律留在本机，不会假装已保存。' : '');
+      });
+    });
+    qbox.appendChild(qBtn);
+    var qClear = el('button', 'link', '这些我反悔了，清空本机队列');
+    qClear.type = 'button';
+    qClear.addEventListener('click', function () {
+      var arr = readQueue();
+      if (!arr.length) { qHint.textContent = '本机队列本来就是空的。'; return; }
+      if (!window.confirm('确定丢掉本机暂存的 ' + arr.length + ' 条？它们从未进入云端，也不会被 AI 整理。')) return;
+      writeQueue([]);
+      qHint.textContent = '已清空本机队列（' + arr.length + ' 条从未上云，云端数据未受影响）。';
+    });
+    qbox.appendChild(qClear);
+    sbox.appendChild(qbox);
+    updateQueueBadge();
     box.appendChild(sbox);
     api('/m/api/sync/status').then(function (d) {
       var c = d.counts || {};
@@ -2363,6 +2445,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     });
   });
   window.addEventListener('hashchange', route);
+  // 恢复联网就自动补传本机队列（有密钥才补，没密钥只更新角标）
+  window.addEventListener('online', function () { if (activeKey) flushQueue(); else updateQueueBadge(); });
   $('saveKey').addEventListener('click', connect);
   $('key').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); connect(); } });
   $('content').addEventListener('input', function () { count(); saveDraft(); });

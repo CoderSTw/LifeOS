@@ -3,6 +3,8 @@
 //       R2 = 可选对象存储，未绑定不影响任何核心能力
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
+import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON } from "./mobile-page.js";
+
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
 const R2_KEY_PREFIX = "phase2d/";
@@ -1039,8 +1041,25 @@ async function inboxProcess(env, limit = 5) {
 }
 
 // ---- /api/ask：检索网关 ----
+const ASK_CONTEXT_MAX = 16000;
 const ASK_STOP_CHARS = new Set(("我你他她它的了吗呢是在和有什时候怎么为何如哪多少请帮能可以关于一下介绍说说讲讲"
   + "最早开始以及还就把被让给对从到向往这那些个一不也都很更最会要想做去过来说看听觉得因为所以但是如果").split(""));
+
+// 少量主题同义词：只覆盖当前档案里高频、容易因口语差异漏检的考公主题。
+// 不做通用同义词库，避免把检索扩大成噪声。
+const ASK_TOPIC_SYNONYMS = [
+  { test: /考公|公考|国考|省考|公务员考试|上岸|体制内/, add: ["公务员", "考公"] }
+];
+
+// 提取 4 位年份；只用于事件 date 匹配，不把 20/02/22 这类碎片当检索词。
+function askYears(q) {
+  const out = new Set();
+  const s = String(q || "");
+  const re = /(?:19|20)\d{2}/g;
+  let m;
+  while ((m = re.exec(s)) !== null) out.add(m[0]);
+  return Array.from(out).slice(0, 3);
+}
 
 // 关键词抽取：先剥掉停用字，剩下的连续片段就是内容词；再补 2-gram 兜底
 function askTerms(q) {
@@ -1063,7 +1082,21 @@ function askTerms(q) {
       }
     }
   }
-  return Array.from(out).slice(0, 8);
+
+  // 同义词放前面，保证长问题被截断时仍然保留主题词。
+  const expanded = new Set();
+  const raw = String(q || "");
+  for (const rule of ASK_TOPIC_SYNONYMS) {
+    if (rule.test.test(raw)) {
+      for (const t of rule.add) expanded.add(t);
+    }
+  }
+  for (const t of out) {
+    if (/^\d{2}$/.test(t) || /^\d{2}年$/.test(t)) continue; // 去掉 20/02/22/22年 噪声
+    expanded.add(t);
+  }
+  for (const y of askYears(raw)) expanded.add(y);
+  return Array.from(expanded).slice(0, 12);
 }
 
 function scoreRow(row, terms) {
@@ -1083,6 +1116,7 @@ async function askHandler(request, env) {
     ? String(body.mode) : "factual";
 
   const terms = askTerms(question);
+  const years = askYears(question);
   const sources = [];
   const conflicts = [];
   const missing = [];
@@ -1097,15 +1131,34 @@ async function askHandler(request, env) {
     return { sql: parts.join(" OR "), binds: ts.map(like) };
   };
 
-  // 事件
+  // 事件：先取足够候选（本库共 125 个事件，200 足够全量），再评分；
+  // 年份词额外匹配 date 字段，并让该年份事件优先进入前 8。
   let events = [];
-  if (terms.length) {
+  if (terms.length || years.length) {
     const bo = buildOr(["title", "notes", "category"], terms);
+    const binds = terms.map(like);
+    let where = bo.sql || "1=0";
+    if (years.length) {
+      const yc = years.map((y) => {
+        binds.push(y + "%");
+        return "date LIKE ?" + binds.length;
+      });
+      where = "(" + where + " OR " + yc.join(" OR ") + ")";
+    }
     const sql = "SELECT event_id, title, date, date_precision, life_stage, category, status, " +
-      "notes, v4_path FROM lifeos_event WHERE " + bo.sql + " LIMIT 40";
-    const r = await env.DB.prepare(sql).bind(...bo.binds).all();
-    events = (r.results || []).map((x) => ({ ...x, _score: scoreRow(x, terms) }))
-      .filter((x) => x._score > 0).sort((a, b) => b._score - a._score).slice(0, 8);
+      "source_ref, notes, v4_path FROM lifeos_event WHERE " + where + " LIMIT 200";
+    const r = await env.DB.prepare(sql).bind(...binds).all();
+    const scored = (r.results || []).map((x) => ({
+      ...x,
+      _score: scoreRow(x, terms) + (years.some((y) => String(x.date || "").startsWith(y)) ? 5 : 0)
+    })).filter((x) => x._score > 0);
+    const yearHits = years.length
+      ? scored.filter((x) => years.some((y) => String(x.date || "").startsWith(y)))
+        .sort((a, b) => b._score - a._score)
+      : [];
+    const rest = scored.filter((x) => !yearHits.includes(x))
+      .sort((a, b) => b._score - a._score);
+    events = yearHits.concat(rest).slice(0, 8);
   }
 
   // 人物
@@ -1119,26 +1172,66 @@ async function askHandler(request, env) {
       .filter((x) => x._score > 0).sort((a, b) => b._score - a._score).slice(0, 5);
   }
 
-  // 文档（标题优先，正文次之）
+  // 文档：正文进入主检索；有正文的真实文档优先，资产索引只作补充，
+  // 避免 28 张“考公相关图片”把时间线/成绩单挤出候选。
   let docs = [];
   if (terms.length) {
-    const bo = buildOr(["title", "path"], terms);
-    const sql = "SELECT doc_id, path, title, category, body_included, " +
-      "substr(body_md, 1, 600) AS snippet FROM lifeos_document " +
-      "WHERE entity_type IS NULL AND (" + bo.sql + ") LIMIT 30";
+    // 主题指向"成绩单/时间线/考公/公务员"的实质文档，优先于泛化的"考试"文档。
+    const specificDoc = (title) => /考公|公务员|成绩单|时间线/.test(String(title || "")) ? 1 : 0;
+    const bo = buildOr(["title", "path", "body_md"], terms);
+    const sql = "SELECT doc_id, path, title, category, body_included, LENGTH(body_md) AS body_len, " +
+      "substr(body_md, 1, 1200) AS snippet FROM lifeos_document " +
+      "WHERE body_included = 1 AND (" + bo.sql + ") LIMIT 60";
     const r = await env.DB.prepare(sql).bind(...bo.binds).all();
-    docs = (r.results || []).map((x) => ({ ...x, _score: scoreRow(x, terms) + 1 }))
-      .sort((a, b) => b._score - a._score).slice(0, 6);
-    if (docs.length < 3) {
-      const sql2 = "SELECT doc_id, path, title, category, body_included, " +
-        "substr(body_md, 1, 400) AS snippet FROM lifeos_document " +
-        "WHERE entity_type IS NULL AND body_md LIKE ?1 LIMIT 6";
-      const r2 = await env.DB.prepare(sql2).bind(like(terms[0])).all();
-      for (const x of (r2.results || [])) {
-        if (!docs.find((d) => d.doc_id === x.doc_id)) docs.push(x);
-      }
-      docs = docs.slice(0, 6);
+    const substantive = (r.results || []).map((x) => ({
+      ...x, _score: scoreRow(x, terms) + 2 + specificDoc(x.title)
+    }));
+
+    const bo2 = buildOr(["title", "path"], terms);
+    const sql2 = "SELECT doc_id, path, title, category, body_included, 0 AS body_len, " +
+      "substr(body_md, 1, 1200) AS snippet FROM lifeos_document " +
+      "WHERE body_included = 0 AND (" + bo2.sql + ") LIMIT 10";
+    const r2 = await env.DB.prepare(sql2).bind(...bo2.binds).all();
+    const assets = (r2.results || []).map((x) => ({
+      ...x, _score: scoreRow(x, terms) - 1 + specificDoc(x.title)
+    }));
+
+    const byId = new Map();
+    for (const d of substantive.concat(assets)) {
+      if (!byId.has(d.doc_id)) byId.set(d.doc_id, d);
     }
+    docs = Array.from(byId.values()).sort((a, b) => b._score - a._score).slice(0, 6);
+
+    // 关键文档取全文前 5,000 字，确保中后段事实（录用/入职/体检等）能传给 AI；
+    // 其余文档保留 1,200 字片段。上下文总上限见 ASK_CONTEXT_MAX。
+    if (docs.length) {
+      const ids = docs.slice(0, 2).map((d) => d.doc_id);
+      const ph = ids.map((_, i) => "?" + (i + 1)).join(",");
+      const fr = await env.DB.prepare(
+        "SELECT doc_id, body_md FROM lifeos_document WHERE doc_id IN (" + ph + ")"
+      ).bind(...ids).all();
+      const bodyMap = new Map((fr.results || []).map((x) => [x.doc_id, x.body_md || ""]));
+      docs.forEach((d, i) => {
+        if (i < 2 && bodyMap.has(d.doc_id)) {
+          d.snippet = bodyMap.get(d.doc_id).slice(0, 4000);
+        }
+      });
+    }
+  }
+
+  // 证据卡（含扫描件索引/证书摘要；补足只查事件/人物/文档的盲区）
+  let evidences = [];
+  if (terms.length) {
+    const bo = buildOr(["title", "notes", "evidence_type"], terms);
+    const sql = "SELECT evd_id, title, evidence_type, date, notes, v4_path " +
+      "FROM lifeos_evidence WHERE " + bo.sql + " LIMIT 20";
+    const r = await env.DB.prepare(sql).bind(...bo.binds).all();
+    evidences = (r.results || []).map((x) => {
+      const blob = [x.title, x.notes, x.evidence_type].filter(Boolean).join(" ");
+      let n = 0;
+      for (const t of terms) if (blob.includes(t)) n++;
+      return { ...x, _score: n };
+    }).filter((x) => x._score > 0).sort((a, b) => b._score - a._score).slice(0, 5);
   }
 
   // 冲突
@@ -1155,20 +1248,28 @@ async function askHandler(request, env) {
     lines.push("【事件】" + e.event_id + "｜" + (e.date || "时间未定") +
       (e.date_precision ? "（" + e.date_precision + "）" : "") + "｜" + e.title +
       (e.status ? "｜状态:" + e.status : "") +
+      (e.source_ref ? "｜来源:" + e.source_ref : "") +
       (e.notes ? "\n" + String(e.notes).slice(0, 300) : ""));
-    sources.push({ type: "event", id: e.event_id, title: e.title, source_path: e.v4_path });
+    sources.push({ type: "event", id: e.event_id, title: e.title, source_path: e.v4_path, source_ref: e.source_ref || null });
   }
   for (const p of persons) {
     lines.push("【人物】" + p.per_id + "｜" + p.canonical_name + "｜" + (p.relation || ""));
     sources.push({ type: "person", id: p.per_id, title: p.canonical_name, source_path: p.v4_path });
   }
-  for (const d of docs) {
-    lines.push("【文档】" + (d.title || d.path) + "\n" + String(d.snippet || "").slice(0, 300));
+  docs.forEach((d, i) => {
+    const snippet = String(d.snippet || "").slice(0, i < 2 ? 4000 : 1000);
+    lines.push("【文档】" + (d.title || d.path) + "\n" + snippet);
     sources.push({ type: "document", id: d.doc_id, title: d.title || d.path, source_path: d.path });
+  });
+  for (const ev of evidences) {
+    lines.push("【证据】" + ev.evd_id + "｜" + (ev.evidence_type || "") + "｜" +
+      (ev.title || "") + (ev.date ? "｜" + ev.date : "") +
+      (ev.notes ? "\n" + String(ev.notes).slice(0, 300) : ""));
+    sources.push({ type: "evidence", id: ev.evd_id, title: ev.title, source_path: ev.v4_path });
   }
 
   if (!lines.length) {
-    missing.push("按当前关键词未检索到相关档案（V4 中可能确实没有，或表述与档案用词不同）");
+    missing.push("本次检索未找到相关档案（不代表全库没有；可能是关键词或覆盖范围限制）");
   }
 
   let cov = null;
@@ -1189,11 +1290,34 @@ async function askHandler(request, env) {
   let synthesis = null;
   if (aiConfig(env) && mode !== "factual" && lines.length) {
     const sys = "你是 LifeOS 的档案分析助手。只能基于用户提供的档案片段作答；" +
-      "必须区分事实、归纳和推测；资料不足要直说；不要编造用户经历。输出 JSON：" +
-      '{"answer":"","evidence":["档案ID"],"uncertainty":"","confidence":"high|medium|low"}';
-    const ai = await aiChatJson(env, sys,
-      "问题：" + question + "\n模式：" + mode + "\n\n档案片段：\n" + context.slice(0, 12000), 1200);
-    if (ai.ok) synthesis = ai.json;
+      "必须区分事实、归纳和推测；不要编造用户经历。\n" +
+      "必须区分三种情况：\n" +
+      "1) 档案中明确记载：给出事实和来源 ID；\n" +
+      "2) 本次检索片段未包含：明确说“本次检索到的片段未包含”，不得说“档案没有/全库没有”；\n" +
+      "3) 已检查足够范围仍无法确认：说明检索范围和缺口。\n" +
+      "“本次片段没有”不等于“全库没有”。如果只看到标题/元信息、正文未展开，" +
+      "必须说“检索到了条目，但片段不足”，不能断言不存在。\n" +
+      "不得把最早考试记录年份直接当成备考起点；备考起点只在有明确记录时陈述。\n" +
+      "不同招考/职位必须分开陈述；不要把某一场考试的“未体检/职位取消”推广到其他考试或所有公务员序列。\n" +
+      "如果检索到入职体检、面试、拟录用等流程环节，必须作为间接证据单独列出，并说明它不能单独证明最终录用/入职；" +
+      "不得说“没有任何相关记载”。\n" +
+      "输出 JSON：{\"answer\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\"}";
+    const firstUser = "本轮检索：事件 " + events.length + " 条、人物 " + persons.length + " 条、文档 " +
+      docs.length + " 条、证据 " + evidences.length + " 条。以下只是检索片段，不是全库。\n\n" +
+      "问题：" + question + "\n模式：" + mode + "\n\n档案片段：\n" + context.slice(0, ASK_CONTEXT_MAX);
+    const ai = await aiChatJson(env, sys, firstUser, 1800);
+    const validSynthesis = (x) => x && typeof x.answer === "string" && x.answer.trim();
+    if (ai.ok && validSynthesis(ai.json)) {
+      synthesis = ai.json;
+    } else {
+      // 长回答偶尔会被模型截断成非法 JSON；用更短约束重试一次，避免手机端直接空白。
+      const sys2 = "你是 LifeOS 档案分析助手。只依据片段，不编造；区分“明确记载 / 本次片段未包含 / 无法确认”；" +
+        "不得把片段没有说成全库没有；不同招考分开；入职体检等间接证据单独列出；不把最早考试年份当备考起点。" +
+        "只输出 JSON：{\"answer\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\"}；answer 不超过 600 字。";
+      const ai2 = await aiChatJson(env, sys2,
+        "问题：" + question + "\n\n档案片段：\n" + context.slice(0, 12000), 900);
+      if (ai2.ok && validSynthesis(ai2.json)) synthesis = ai2.json;
+    }
   }
 
   return json({
@@ -1205,6 +1329,7 @@ async function askHandler(request, env) {
     missing_information: missing,
     coverage_note: coverageNote,
     terms_used: terms,
+    counts: { events: events.length, persons: persons.length, docs: docs.length, evidences: evidences.length },
     synthesis,
     synthesis_note: synthesis
       ? "由服务端模型基于上述档案片段归纳，仅供参考"
@@ -1215,6 +1340,168 @@ async function askHandler(request, env) {
   });
 }
 
+
+// ================================================================
+// 手机端最小入口（/m）
+//
+// 设计：
+//   * 页面公开，但页面本身不含密钥；密钥只存本机 localStorage
+//   * 独立 MOBILE_ACCESS_KEY_SHA256 secret，只授权 /m/api/inbox 与 /m/api/ask
+//   * 复用现有 inboxCreate / askHandler，不新建第二套知识库
+//   * 写入仍走 lifeos_inbox；自动整理仍由既有 Cron + DeepSeek 完成
+// ================================================================
+
+const MOBILE_MAX_CONTENT = 20000;
+const MOBILE_MAX_QUESTION = 1000;
+const MOBILE_INBOX_PER_MIN = 30;
+const MOBILE_ASK_PER_MIN = 12;
+
+function mobileExpectedHash(env) {
+  const h = String(env.MOBILE_ACCESS_KEY_SHA256 || "").trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(h) ? h : "";
+}
+
+async function mobileAuthorize(env, request) {
+  const expected = mobileExpectedHash(env);
+  if (!expected) return { ok: false, status: 503, code: "mobile_not_configured" };
+  const header = request.headers.get("authorization") || "";
+  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (!m) return { ok: false, status: 401, code: "missing_mobile_key" };
+  const key = m[1].trim();
+  if (key.length < 16 || key.length > 200) {
+    return { ok: false, status: 401, code: "invalid_mobile_key" };
+  }
+  const hash = await sha256Hex(key);
+  if (!constantTimeEqual(hash, expected)) {
+    return { ok: false, status: 401, code: "invalid_mobile_key" };
+  }
+  return { ok: true, mask: maskToken(key) };
+}
+
+// 轻量防滥用：KV 按 IP + 分钟计数；KV 异常时 fail-open，不阻断手机使用。
+async function mobileRateLimit(env, request, scope, limit) {
+  if (!env.KV) return { allowed: true, reason: "no_kv" };
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const minute = Math.floor(Date.now() / 60000);
+  const key = "rl:mobile:" + scope + ":" + ip + ":" + minute;
+  try {
+    const raw = await env.KV.get(key);
+    const n = raw ? parseInt(raw, 10) : 0;
+    if (Number.isFinite(n) && n >= limit) {
+      return { allowed: false, retry_after_seconds: 60 };
+    }
+    await env.KV.put(key, String((Number.isFinite(n) ? n : 0) + 1), { expirationTtl: 70 });
+    return { allowed: true };
+  } catch {
+    return { allowed: true, reason: "kv_error" };
+  }
+}
+
+function mobilePage() {
+  return new Response(MOBILE_HTML, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    }
+  });
+}
+
+function mobileManifest() {
+  return new Response(JSON.stringify(MOBILE_MANIFEST), {
+    status: 200,
+    headers: {
+      "content-type": "application/manifest+json; charset=utf-8",
+      "cache-control": "public, max-age=3600",
+      "x-content-type-options": "nosniff"
+    }
+  });
+}
+
+function mobileIcon() {
+  return new Response(MOBILE_ICON, {
+    status: 200,
+    headers: {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": "public, max-age=86400",
+      "x-content-type-options": "nosniff"
+    }
+  });
+}
+
+async function mobileInbox(request, env) {
+  const rl = await mobileRateLimit(env, request, "inbox", MOBILE_INBOX_PER_MIN);
+  if (!rl.allowed) {
+    return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  }
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const content = typeof body.content === "string" ? body.content.trim() : "";
+  if (!content) return err("missing_field", 400, { field: "content" });
+  if (content.length > MOBILE_MAX_CONTENT) {
+    return err("content_too_large", 413, { max_chars: MOBILE_MAX_CONTENT });
+  }
+  const source = content.startsWith("[TEST]") ? "QCode-Mobile-Test" : "iPhone/PWA";
+  const createdAt = typeof body.created_at === "string" && body.created_at.trim()
+    ? body.created_at.trim().slice(0, 40) : new Date().toISOString();
+  // 复用现有 Inbox 写入逻辑；不直接写 D1 业务表。
+  const upstream = new Request("https://mobile.internal/api/inbox", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content, source, created_at: createdAt })
+  });
+  return inboxCreate(upstream, env, { clientId: "mobile-web", role: "write", mask: "(mobile)" });
+}
+
+async function mobileAsk(request, env) {
+  const rl = await mobileRateLimit(env, request, "ask", MOBILE_ASK_PER_MIN);
+  if (!rl.allowed) {
+    return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  }
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (!question) return err("missing_field", 400, { field: "question" });
+  if (question.length > MOBILE_MAX_QUESTION) {
+    return err("question_too_large", 413, { max_chars: MOBILE_MAX_QUESTION });
+  }
+  // 复用现有 /api/ask 检索 + DeepSeek 归纳；analysis 模式才会调用模型。
+  const upstream = new Request("https://mobile.internal/api/ask", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question, mode: "analysis" })
+  });
+  const res = await askHandler(upstream, env);
+  let data;
+  try { data = await res.json(); } catch { return err("bad_upstream", 502); }
+  if (!res.ok) return json(data, res.status);
+  const synth = data.synthesis || null;
+  const answer = synth && typeof synth.answer === "string" ? synth.answer.trim() : null;
+  const allSources = Array.isArray(data.sources) ? data.sources.slice() : [];
+  const orderedSources = allSources.filter((s) => s && s.type === "evidence")
+    .concat(allSources.filter((s) => !s || s.type !== "evidence"));
+  return json({
+    ok: true,
+    question: data.question,
+    mode: data.mode,
+    answer: answer || null,
+    evidence: synth && Array.isArray(synth.evidence) ? synth.evidence.slice(0, 10) : [],
+    uncertainty: synth && synth.uncertainty ? synth.uncertainty : null,
+    confidence: synth && synth.confidence ? synth.confidence : null,
+    sources: orderedSources.slice(0, 30),
+    missing_information: Array.isArray(data.missing_information) ? data.missing_information : [],
+    coverage_note: data.coverage_note || "",
+    context_excerpt: answer ? null : String(data.context || "").slice(0, 2400),
+    terms_used: Array.isArray(data.terms_used) ? data.terms_used : [],
+    counts: data.counts || null,
+    note: answer ? null : "未生成归纳答案；以下为检索结果，请以依据为准。",
+    generated_at: data.generated_at || inboxNow()
+  });
+}
 
 // ================================================================
 // 文档读写 + 乐观锁（并发安全）
@@ -1436,7 +1723,8 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.5.0-cloud-mvp",
+        version: "0.6.1-queryfix",
+        mobile_entry: "/m",
         // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）
         environment: env.ENVIRONMENT || "unknown",
         // 暴露生效中的认证后端，便于部署后立刻确认"生产是否真的走 d1"。
@@ -1449,6 +1737,41 @@ async function handleRequest(request, env, requestId) {
         storage_roles: { d1: "authoritative", kv: "cache_and_ai_context", r2: "optional_objects" },
         request_id: requestId
       });
+    }
+
+    // ---- 手机端入口：公开页面 + 独立最小权限 API（不经过全局 admin/write token） ----
+    if (path === "/m" || path === "/m/" || path === "/m/index.html") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return mobilePage();
+    }
+    if (path === "/m/manifest.webmanifest") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return mobileManifest();
+    }
+    if (path === "/m/icon.svg") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return mobileIcon();
+    }
+    if (path.startsWith("/m/api/")) {
+      const ma = await mobileAuthorize(env, request);
+      if (!ma.ok) {
+        try {
+          await audit(env, {
+            mask: "(mobile)", role: "mobile", action: "read",
+            path, method, result: ma.code, clientId: "mobile-web"
+          });
+        } catch { /* 审计失败不影响鉴权响应 */ }
+        return json({ error: ma.code }, ma.status);
+      }
+      if (path === "/m/api/ping" && method === "GET") {
+        return json({
+          ok: true, service: "lifeos-mobile",
+          ai_configured: !!aiConfig(env), now: inboxNow()
+        });
+      }
+      if (path === "/m/api/inbox" && method === "POST") return mobileInbox(request, env);
+      if (path === "/m/api/ask" && method === "POST") return mobileAsk(request, env);
+      return err("not_found", 404);
     }
 
     // ---- 认证：每个请求只做一次（d1 模式下即 1 次 D1 读） ----

@@ -196,9 +196,23 @@ export function createMobileArchive(deps) {
     if (!id) return err("missing_field", 400, { field: "id" });
     const maxChars = clampInt(url.searchParams.get("max_chars"), 6000, 20000);
     const out = await callTool(env, "lifeos_get_document", { path_or_id: id, max_chars: maxChars });
-    return json(out.ok
-      ? Object.assign({ ok: true, body_note: "正文为云端已入库内容；未入库文档只返回标题与路径。" }, out.data)
-      : { ok: false, code: out.code });
+    if (out.ok) {
+      return json(Object.assign({ ok: true, body_note: "正文为云端已入库内容；未入库文档只返回标题与路径。" }, out.data));
+    }
+    // 工具层只返回有正文的文档。这里回退到索引查询，让"仅索引"的文档仍能显示
+    // 标题、路径与未入库原因，而不是只丢一个 not_found 给用户。
+    const idx = await env.DB.prepare(
+      "SELECT doc_id, title, path, category, body_included, LENGTH(body_md) AS body_len, v4_path" +
+      " FROM lifeos_document WHERE doc_id=?1 OR path=?1 LIMIT 1"
+    ).bind(id, id).first().catch(() => null);
+    if (!idx) return json({ ok: false, code: out.code || "not_found" });
+    return json({
+      ok: true, doc_id: idx.doc_id, title: idx.title, path: idx.path, category: idx.category,
+      body_included: idx.body_included, v4_path: idx.v4_path, body_md: null,
+      body_state: "仅索引（正文未入库）",
+      note: "该文档在云端只有索引条目，正文未入库，因此无法阅读内容；这里显示的是索引信息，不是正文。",
+      body_note: "工具层不返回未入库正文，避免把标题当作已读内容。"
+    });
   }
 
   async function evidence(env, url) {

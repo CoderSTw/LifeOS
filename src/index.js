@@ -3360,7 +3360,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.9.1-resourcecatalog",
+        version: "1.0.1-archive-index-fallback",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料

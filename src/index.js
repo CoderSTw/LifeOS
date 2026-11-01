@@ -20,6 +20,13 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
+// V5 第 3—4 步：档案库与同步状态接口（复用 callTool 与 lifeos_inbox）
+import { createMobileArchive } from "./mobile-archive.js";
+
+// 档案库接口的依赖装配（函数声明已提升，可在此安全引用）
+const archive = createMobileArchive({
+  json, err, callTool, inboxNow, inboxRetry, mobileRateLimit
+});
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -1574,6 +1581,17 @@ const ASSISTANT_SYSTEM = [
   "输出 JSON：{\"answer\":\"\",\"detail\":\"\",\"evidence\":[\"档案ID\"],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[\"\"]}。"
 ].join("\n");
 
+// 严格重试版：只要结论，禁止思考过程外溢。用于模型把推理当答案返回的情况。
+const ASSISTANT_L1_STRICT_SYSTEM = [
+  "你是 LifeOS 档案助理。直接回答，不要复述任务、不要解释你的分析步骤、不要列提纲。",
+  "第一句话就是结论。问年份就给年份；问人物就给关系；档案里没有就直说没有。",
+  "answer 不超过 160 字，不出现编号、Token、模型名。",
+  "detail 用 2—5 条短句说明依据来自哪份资料、记载了什么，附档案 ID。",
+  "严格区分考试发生时间、报名时间、备考开始时间、入职时间；不得互相替代，不得编造。",
+  "只输出这个 JSON，不要任何前后缀：",
+  "{\"answer\":\"\",\"detail\":\"\",\"evidence\":[],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[]}"
+].join("\n");
+
 const ASSISTANT_OUTLINE_SYSTEM = [
   "你是 LifeOS 的 AI 助理。先为复杂档案任务制定分析提纲，不要写最终回答。",
   "只依据提供的云端统计和片段；区分事实、归纳、推测；指出覆盖范围和缺口。",
@@ -2050,7 +2068,7 @@ function parseAssistantAnswer(ai) {
   return { answer: String(a || "").trim().slice(0, 2500), detail: String(dt || "").slice(0, 6000), evidence: ev, uncertainty: un, confidence: cf, recommended: rn };
 }
 
-async function assistantL1(env, question, history) {
+async function assistantL1(env, question, history, mode) {
   const stats = await assistantBaseStats(env);
   const years = await assistantYearStats(env);
   const sources = [];
@@ -2064,6 +2082,9 @@ async function assistantL1(env, question, history) {
   let cost = { usd: 0, cny: 0, estimated: true, note: "L1 快速查询；未调用模型" };
   let l1TaskId = null;
   let l1Model = null;
+  let l1Provider = null;
+  let l1Free = false;
+  let l1FellBack = false;
   let readSources = [];
   let unreadableSources = [];
   let contextChars = 0;
@@ -2086,6 +2107,9 @@ async function assistantL1(env, question, history) {
     cost,
     task_id: l1TaskId,
     model: l1Model,
+    provider: l1Provider,
+    free: l1Free,
+    fell_back: l1FellBack,
     context_chars: contextChars,
     counts: null
   });
@@ -2187,7 +2211,10 @@ async function assistantL1(env, question, history) {
   const estOutput = 800;
   const est = estimateCallCost(estInput, estOutput, model.canonical, peak, 0);
 
-  if (est.cny > l1AutoLimit) {
+  // 轻量模式会先落到免费池，实际成本通常为 0；只有免费池不可用时才可能花钱，
+  // 那种情况由 Gateway 自己的预算闸门处理，这里不按付费估算强行升级为确认流程。
+  const gateCny = (mode === "light" && env.AI) ? 0 : est.cny;
+  if (gateCny > l1AutoLimit) {
     // 超出自动额度：不擅自花钱，转成需要确认的 L2 计划。
     const escalated = await assistantCreatePlan(env, question, history, "L2");
     if (escalated && escalated.ok !== false) {
@@ -2217,16 +2244,45 @@ async function assistantL1(env, question, history) {
     l1TaskId = taskId;
   } catch { /* 记录失败不阻断回答 */ }
 
-  const ai = await aiChatJson(env, ASSISTANT_L1_SYSTEM, userMsg, 900);
-  if (ai.ok && ai.usage) {
-    const real = costFromUsage(ai.usage, model.canonical, peak);
-    usage = { calls: 1, prompt_tokens: real.prompt_tokens, completion_tokens: real.completion_tokens, total_tokens: real.total_tokens, cache_hit_tokens: real.cache_hit_tokens || 0, cache_miss_tokens: real.cache_miss_tokens || 0, estimated: false };
-    cost = { usd: real.usd, cny: real.cny, estimated: false, auto_limit_cny: l1AutoLimit, note: "L1 一次归纳调用；实际用量来自 API usage" };
-  } else if (ai.ok) {
-    usage = { calls: 1, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, estimated: true };
-    cost = { usd: est.usd, cny: est.cny, estimated: true, auto_limit_cny: l1AutoLimit, note: "API 未返回 usage，按估算计费" };
+  // 轻量模式优先官方免费模型；深度模式直接按 DeepSeek Flash 规划。
+  // token 预算给到 1500：推理型模型会把额度烧在思考上，太小会导致 JSON 出不来。
+  const routeTask = mode === "light" ? "light" : "deep";
+  let ai = await aiChatJson(env, ASSISTANT_L1_SYSTEM, userMsg, 1500, { task: routeTask });
+  // 有些模型会把思考过程直接当答案吐出来（JSON 解析失败 + 正文像提纲）。
+  // 这种情况用更严的短提示重试一次，只重试一次，成本有界。
+  const looksLikeReasoningDump = (x) => {
+    if (!x || !x.ok) return false;
+    if (x.json && typeof x.json.answer === "string") return false;
+    const t = String(x.text || "");
+    return t.length > 420 && !/^s*{/.test(t);
+  };
+  if (looksLikeReasoningDump(ai)) {
+    ai = await aiChatJson(env, ASSISTANT_L1_STRICT_SYSTEM, userMsg, 1200, { task: routeTask });
+    ai.retried_strict = true;
   }
-  l1Model = { requested: env.AI_MODEL || "(unset)", priced_as: model.canonical, display: model.display };
+  if (ai.ok && ai.usage) {
+    const priced = ai.tier === "free" ? null : model.canonical;
+    const real = ai.tier === "free"
+      ? { usd: 0, cny: 0, prompt_tokens: Number(ai.usage.prompt_tokens) || 0, completion_tokens: Number(ai.usage.completion_tokens) || 0, total_tokens: Number(ai.usage.total_tokens) || 0, cache_hit_tokens: Number(ai.usage.cache_hit_tokens) || 0, cache_miss_tokens: Number(ai.usage.cache_miss_tokens) || 0 }
+      : costFromUsage(ai.usage, model.canonical, peak);
+    usage = { calls: ai.retried_strict ? 2 : 1, prompt_tokens: real.prompt_tokens, completion_tokens: real.completion_tokens, total_tokens: real.total_tokens, cache_hit_tokens: real.cache_hit_tokens || 0, cache_miss_tokens: real.cache_miss_tokens || 0, estimated: false };
+    cost = { usd: real.usd, cny: real.cny, estimated: false, basis: ai.tier === "free" ? "free" : "api_usage", auto_limit_cny: l1AutoLimit, note: ai.tier === "free" ? "L1 由免费模型完成，零费用" : "L1 一次归纳调用；实际用量来自 API usage" };
+  } else if (ai.ok) {
+    usage = { calls: ai.retried_strict ? 2 : 1, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, estimated: true };
+    cost = { usd: est.usd, cny: est.cny, estimated: true, basis: "estimated", auto_limit_cny: l1AutoLimit, note: "API 未返回 usage，按估算计费" };
+  }
+  l1Provider = ai.provider || null;
+  l1Free = ai.tier === "free";
+  l1FellBack = !!ai.fell_back || !!ai.retried_strict;
+  l1Model = {
+    requested: env.AI_MODEL || "(unset)",
+    priced_as: model.canonical,
+    display: ai.model || model.display,
+    provider: ai.provider || null,
+    tier: ai.tier || null,
+    route_task: routeTask,
+    note: ai.retried_strict ? "首次返回的不是结论而是思考过程，已用严格短提示重试一次" : null
+  };
 
   if (!ai.ok || !ai.json && !ai.text) {
     // 调用失败：退回"有资料无结论"，不编造。
@@ -2265,9 +2321,17 @@ async function assistantL1(env, question, history) {
   return baseReturn();
 }
 
-async function assistantCreatePlan(env, question, history, forceLevel) {
-  const level = forceLevel || assistantLevel(question);
-  if (level === "L1") return assistantL1(env, question, history);
+export function assistantLevelForMode(question, mode) {
+  const lvl = assistantLevel(question);
+  // 轻量模式不产生需要确认的深度任务；深度模式至少走一次有计划的分析。
+  if (mode === "light") return "L1";
+  if (mode === "deep") return lvl === "L3" ? "L3" : "L2";
+  return lvl;
+}
+
+async function assistantCreatePlan(env, question, history, forceLevel, mode) {
+  const level = forceLevel || assistantLevelForMode(question, mode);
+  if (level === "L1") return assistantL1(env, question, history, mode);
   const built = await assistantBuildContext(env, question, level);
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -2362,8 +2426,10 @@ async function assistantChat(request, env) {
     return err("question_too_large", 413, { max_chars: ASSISTANT_MAX_QUESTION });
   }
   const history = sanitizeAssistantHistory(body.history);
+  // 模式：light=优先免费模型的快速回答；deep=先出计划与费用估算再执行。
+  const mode = body.mode === "light" || body.mode === "deep" ? body.mode : "auto";
   try {
-    const out = await assistantCreatePlan(env, question, history);
+    const out = await assistantCreatePlan(env, question, history, null, mode);
     return json(out);
   } catch (e) {
     return err("assistant_error", 500, { detail: String(e).slice(0, 200) });
@@ -3361,6 +3427,18 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ai/reminders" && method === "GET") return aiRemindersEndpoint(env);
       if (path === "/m/api/ai/resources/quota" && method === "POST") return aiResourceQuotaUpdate(request, env);
       if (path === "/m/api/ai/resources/claim" && method === "POST") return aiResourceClaim(request, env);
+      if (path === "/m/api/archive/overview" && method === "GET") return archive.overview(env);
+      if (path === "/m/api/archive/timeline" && method === "GET") return archive.timeline(env, url);
+      if (path === "/m/api/archive/search" && method === "GET") return archive.search(env, url);
+      if (path === "/m/api/archive/persons" && method === "GET") return archive.persons(env, url);
+      if (path === "/m/api/archive/person" && method === "GET") return archive.person(env, url);
+      if (path === "/m/api/archive/event" && method === "GET") return archive.event(env, url);
+      if (path === "/m/api/archive/document" && method === "GET") return archive.document(env, url);
+      if (path === "/m/api/archive/evidence" && method === "GET") return archive.evidence(env, url);
+      if (path === "/m/api/archive/conflicts" && method === "GET") return archive.conflicts(env, url);
+      if (path === "/m/api/archive/list" && method === "GET") return archive.list(env, url);
+      if (path === "/m/api/sync/status" && method === "GET") return archive.syncStatus(env);
+      if (path === "/m/api/sync/retry" && method === "POST") return archive.syncRetry(request, env);
       return err("not_found", 404);
     }
 

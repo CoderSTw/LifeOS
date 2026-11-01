@@ -25,6 +25,8 @@ import { AI_MODEL_POOL } from "./ai-providers.js";
 import { createMobileArchive } from "./mobile-archive.js";
 // V5.1：待确认队列与真实确认操作（写库 + 操作日志）
 import { createMobileReview } from "./mobile-review.js";
+// V6：云端唯一权威写入协议（版本、幂等、并发冲突、缓存失效、派生重算）
+import { createAuthority, ENTITIES as AUTH_ENTITIES } from "./authority.js";
 // V5.1/V5.2：助理工具执行层（结构化任务调度 + 权限三档）与统一可信度
 import {
   TOOL_DEFS, toolNames, toolCatalogText, validateToolCall, executeTool,
@@ -43,6 +45,9 @@ const archive = createMobileArchive({
 const review = createMobileReview({
   json, err, callTool, inboxNow, inboxRetry, mobileRateLimit
 });
+
+// 统一写入口的依赖装配（函数声明已提升，可在此安全引用）
+const authority = createAuthority({ json, err, callTool, sha256Hex, inboxNow });
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -3984,6 +3989,15 @@ export default {
     } catch {
       // 定时任务失败不向运行时抛出，避免产生告警风暴
     }
+    // V6：先处理缓存待重建任务（D1 权威、KV 只做缓存；失败下轮继续，不静默丢弃）
+    try {
+      const cr = await authority.cacheRebuild(env, 20);
+      const cd = await cr.json();
+      if (cd && (cd.rebuilt || cd.still_pending)) console.log("cache_rebuild", JSON.stringify({ rebuilt: cd.rebuilt, still_pending: cd.still_pending, pending_total: cd.pending_total }));
+    } catch (e) {
+      console.log("cache_rebuild_error", String(e).slice(0, 200));
+    }
+
     // Phase 6：每轮 cron 处理一小批 Inbox（无 AI 配置时只写心跳，不伪造结果）
     try {
       const r = await inboxProcess(env, 5);
@@ -4135,6 +4149,28 @@ async function handleRequest(request, env, requestId) {
     }
 
     // ================= 身份信息 =================
+    // ---- V6 云端唯一权威写入协议（沿用现有 token/角色与审计，不新建一套认证） ----
+    if (path === "/api/authority/upsert" && method === "POST") return authority.upsert(request, env);
+    if (path === "/api/authority/revert" && method === "POST") return authority.revert(request, env);
+    if (path === "/api/authority/supersede" && method === "POST") return authority.supersede(request, env);
+    if (path === "/api/authority/delete-mark" && method === "POST") return authority.deleteMark(request, env);
+    if (path === "/api/authority/import-batch" && method === "POST") return authority.importBatch(request, env);
+    if (path === "/api/authority/alias" && method === "POST") return authority.aliasAdd(request, env);
+    if (path === "/api/authority/merge" && method === "POST") return authority.mergeRecord(request, env);
+    if (path === "/api/authority/relation-change" && method === "POST") return authority.relationChange(request, env);
+    if (path === "/api/authority/versions" && method === "GET") return authority.versions(env, url);
+    if (path === "/api/authority/version" && method === "GET") return authority.versionDetail(env, url);
+    if (path === "/api/authority/manifest" && method === "GET") return authority.manifest(env);
+    if (path === "/api/authority/changes" && method === "GET") return authority.changes(env, url);
+    if (path === "/api/authority/cache-tasks" && method === "GET") return authority.cacheTasks(env, url);
+    if (path === "/api/authority/stale-derived" && method === "GET") return authority.staleDerived(env);
+    if (path === "/api/authority/cache-rebuild" && method === "POST") return authority.cacheRebuild(env, (await readJsonBody(request).catch(() => ({}))).limit);
+    if (path === "/api/authority/entities" && method === "GET") {
+      return json({ ok: true, entities: Object.keys(AUTH_ENTITIES).map((k) => ({
+        entity: k, table: AUTH_ENTITIES[k].table, pk: AUTH_ENTITIES[k].pk, writable: AUTH_ENTITIES[k].writable
+      })), note: "客户端只需要这些稳定契约，不需要理解 D1 表结构。" });
+    }
+
     if (path === "/api/whoami") {
       return json({
         role: auth.role,
@@ -5607,6 +5643,40 @@ const MCP_TOOLS = [
     description: "云端档案完整性总览：人生档案/系统档案/文档正文/版本/外部文件/待同步，以及覆盖率。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     permission: "read"
+  },
+  {
+    name: "lifeos_sync_manifest",
+    description: "云端权威状态清单：各实体数量、最新版本、待重建缓存、待重算派生结论。客户端动手同步前先读它。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    permission: "read"
+  },
+  {
+    name: "lifeos_record_versions",
+    description: "列出某条档案记录的历史版本（变更前快照哈希、谁改的、为什么改、操作 ID）。",
+    inputSchema: { type: "object", properties: { entity: { type: "string" }, id: { type: "string" } }, required: ["entity", "id"] },
+    permission: "read"
+  },
+  {
+    name: "lifeos_changes",
+    description: "按时间游标增量拉取云端变更记录，供客户端断点续传与对账。",
+    inputSchema: { type: "object", properties: { since: { type: "string" }, limit: { type: "number" } } },
+    permission: "read"
+  },
+  {
+    name: "lifeos_upsert",
+    description: "经云端唯一权威写入口新增/修改档案：必须带 operation_id（幂等），可带 base_version 做并发检查；每次写入都留版本快照并让相关缓存失效。",
+    inputSchema: { type: "object", properties: { entity: { type: "string" }, id: { type: "string" },
+      fields: { type: "object" }, operation_id: { type: "string" }, base_version: { type: "number" },
+      reason: { type: "string" }, dry_run: { type: "boolean" } },
+      required: ["entity", "id", "fields", "operation_id"] },
+    permission: "write"
+  },
+  {
+    name: "lifeos_import_batch",
+    description: "幂等批量导入：同批次重跑只会得到 duplicate；返回 applied/duplicate/conflict/skipped/failed 与输入清单哈希。",
+    inputSchema: { type: "object", properties: { entity: { type: "string" }, source: { type: "string" },
+      batch_id: { type: "string" }, items: { type: "array" } }, required: ["entity", "items"] },
+    permission: "write"
   }
 ];
 
@@ -5743,6 +5813,27 @@ function searchTermsFromQuery(q) {
     }
   });
   return out.slice(0, 3);
+}
+
+// callTool 返回 {ok,data}，而 authority/review 等实现返回 Response（与 REST 一致）。
+// 这几个小适配器让同一份实现同时服务 REST、MCP 与助理工具，避免第二套语义。
+async function resJson(promise) {
+  try { const r = await promise; return typeof r.json === "function" ? await r.json() : r; }
+  catch { return null; }
+}
+function argsUrl(args) {
+  const u = new URL("https://internal/api/x");
+  Object.keys(args || {}).forEach((k) => {
+    if (args[k] !== undefined && args[k] !== null) u.searchParams.set(k, String(args[k]));
+  });
+  return u;
+}
+function authorityRequest(path, body) {
+  return new Request("https://internal" + path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body || {})
+  });
 }
 
 async function callTool(env, name, args) {
@@ -6037,6 +6128,29 @@ async function callTool(env, name, args) {
     const st = binds.length ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
     const r = await st.all();
     return { ok: true, data: { count: (r.results || []).length, tasks: r.results || [] } };
+  }
+
+  // ---- V6 权威写入与同步：MCP 与 REST 共用同一实现，避免两套语义 ----
+  if (name === "lifeos_sync_manifest") {
+    return { ok: true, data: await resJson(authority.manifest(env)) };
+  }
+  if (name === "lifeos_record_versions") {
+    const d = await resJson(authority.versions(env, argsUrl(args)));
+    return d && d.ok ? { ok: true, data: d } : { ok: false, code: (d && d.error) || "versions_failed", detail: JSON.stringify(d || {}).slice(0, 200) };
+  }
+  if (name === "lifeos_changes") {
+    const d = await resJson(authority.changes(env, argsUrl(args)));
+    return d && d.ok ? { ok: true, data: d } : { ok: false, code: (d && d.error) || "changes_failed" };
+  }
+  if (name === "lifeos_upsert") {
+    const res = await authority.upsert(authorityRequest("/api/authority/upsert", Object.assign({ actor: "mcp", client: "mcp" }, args)), env);
+    const d = await resJson(Promise.resolve(res));
+    return d && d.ok ? { ok: true, data: d } : { ok: false, code: (d && (d.code || d.error)) || "upsert_failed", detail: d };
+  }
+  if (name === "lifeos_import_batch") {
+    const res = await authority.importBatch(authorityRequest("/api/authority/import-batch", Object.assign({ actor: "mcp", client: "mcp" }, args)), env);
+    const d = await resJson(Promise.resolve(res));
+    return d && d.ok ? { ok: true, data: d } : { ok: false, code: (d && (d.code || d.error)) || "import_failed", detail: d };
   }
 
   if (name === "lifeos_archive_health") {

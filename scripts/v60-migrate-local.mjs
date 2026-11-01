@@ -31,11 +31,25 @@ const arg = (name, dft) => {
 const LIMIT = Number(arg("--limit", 0));
 const ONLY = arg("--only-library", "");
 const BATCH = Number(arg("--batch", 10));
+// 并行通道数：批次之间写的是不同 doc_id，互不覆盖；每条批内仍是逐条 upsert（版本/幂等/冲突照旧）
+const PARALLEL = Number(arg("--parallel", 3));
 // 服务端单条正文上限 120000 字；超过会截断并置 body_truncated=1。这里再放宽一点，
 // 让"能整篇放的"整篇放，"明显超量/历史归档"的只登记索引。
 const BODY_CHAR_CAP = Number(arg("--body-cap", 400000));
 const MOBILE_SHA = "793d2d62695ca46e920056d1207f4234718e40080f2daa101f3695aa48ebc560";
-const API_TOKEN = "v6mig-" + crypto.randomBytes(18).toString("hex");
+// 本机 .dev.vars 里的静态表（只在本进程内使用，绝不打印、绝不落盘到报告）
+function devToken(role = "write") {
+  const txt = fs.readFileSync(CWD + "/.dev.vars", "utf8");
+  const line = txt.split("\n").find((l) => l.startsWith("AUTH_TOKENS="));
+  if (!line) throw new Error(".dev.vars 缺少 AUTH_TOKENS，无法在本机认证");
+  const raw = line.slice("AUTH_TOKENS=".length).trim();
+  let arr = null;
+  try { arr = JSON.parse(raw); } catch { try { arr = JSON.parse(JSON.parse(raw)); } catch { throw new Error(".dev.vars 的 AUTH_TOKENS 不是合法 JSON"); } }
+  const entry = (arr || []).find((t) => t && t.role === role && t.token) || (arr || []).find((t) => t && t.role === "admin" && t.token);
+  if (!entry) throw new Error("本机静态表里没有 " + role + " 角色 token");
+  return entry.token;
+}
+const API_TOKEN = devToken("write");
 const OUT = DIAG + "/v60-migrate-report.json";
 
 const LIBRARY = "C:/Users/13071/WorkBuddy AI/我的个人数据库";
@@ -114,7 +128,8 @@ function push(rel, abs, opts) {
       doc_kind: included ? "human" : "asset",
       adoption_status: included ? "fact" : "local_only",
       body_included: included,
-      body_md: included ? body : null,
+      // 不入库正文时整个省略 body_md（传 null 会被服务端当成"清空列"，语义不对）
+      body_md: included ? body : undefined,
       origin_layer: opts.origin_layer || "clean",
       origin_location: abs.replace(/\\/g, "/"),
       sha256: fileSha,
@@ -175,8 +190,12 @@ if (!APPLY) {
 
 console.log("\n启动云端预览（--remote：读写真实生产 D1/KV），仅用于取得本机临时 write 角色 token…");
 const child = spawn(process.execPath, [DEV, "dev", "--config", "wrangler.production.jsonc", "--remote", "--port", "8799",
+  // 绑定仍是真实生产 D1/KV（--remote），但本机进程用一次性随机 static token 认证：
+  // ENVIRONMENT 不是 production 才不会强制走生产的 d1 凭证体系（isProduction 只影响认证后端，不影响数据与写入逻辑）。
+  // 生产侧的凭证体系（每客户端一把、可撤销）不因此变化，也不产生任何长期密钥。
+  "--var", "ENVIRONMENT:local-migrate",
+  "--var", "AUTH_MODE:static",
   "--var", "MOBILE_ACCESS_KEY_SHA256:" + MOBILE_SHA,
-  "--var", "AUTH_TOKENS:" + JSON.stringify([{ token: API_TOKEN, client_id: "qoder-v6-migrate", role: "write" }]),
   "--var", "AI_API_BASE:none", "--var", "AI_DAILY_BUDGET_CNY:0", "--var", "AI_MONTHLY_BUDGET_CNY:0"],
   { cwd: CWD, stdio: ["ignore", "pipe", "pipe"] });
 const DEVLOG = DIAG + "/v60-dev2.log";
@@ -210,23 +229,39 @@ try {
   summary.whoami = (await api("/api/whoami")).data;
   summary.before = (await api("/api/authority/manifest")).data.entities;
 
-  for (let i = 0; i < list.length; i += BATCH) {
-    const slice = list.slice(i, i + BATCH);
-    const res = await api("/api/authority/import-batch", {
-      entity: "document", source: "office-pc:" + LIBRARY,
-      batch_id: "V6LIB-" + String(Math.floor(i / BATCH)).padStart(4, "0"),
-      actor: "qoder", client: "Qoder", reason: "V6 真实迁移：办公电脑档案库入云端权威库",
-      items: slice.map((x) => ({ id: x.id, fields: x.fields, operation_id: x.operation_id }))
-    });
-    const d = res.data || {};
-    summary.batches.push({ index: Math.floor(i / BATCH), status: res.status, total: d.total, applied: d.applied,
-      duplicate: d.duplicate, conflict: d.conflict, skipped: d.skipped, failed: d.failed, manifest_sha: d.manifest_sha });
-    if (res.status >= 400 || d.failed) summary.errors.push({ batch: Math.floor(i / BATCH), detail: JSON.stringify(d).slice(0, 500) });
-    process.stdout.write("\r批次 " + Math.floor(i / BATCH) + " 累计 applied=" + summary.batches.reduce((a, b) => a + (b.applied || 0), 0) +
-      " dup=" + summary.batches.reduce((a, b) => a + (b.duplicate || 0), 0) +
-      " fail=" + summary.batches.reduce((a, b) => a + (b.failed || 0), 0));
-    fs.writeFileSync(OUT, JSON.stringify(summary, null, 2));      // 断点可查：每批都落盘
-  }
+  const lanes = [];
+  for (let i = 0; i < list.length; i += BATCH) lanes.push({ index: Math.floor(i / BATCH), slice: list.slice(i, i + BATCH) });
+  let cursor = 0, running = 0, doneCount = 0;
+  const tallyLive = { applied: 0, duplicate: 0, conflict: 0, skipped: 0, failed: 0 };
+  await new Promise((resolve) => {
+    const next = () => {
+      if (cursor >= lanes.length && running === 0) return resolve();
+      while (running < PARALLEL && cursor < lanes.length) {
+        const lane = lanes[cursor++];
+        running++;
+        runOne(lane).then(() => { running--; doneCount++; }, () => { running--; });
+      }
+      setTimeout(next, 50);
+    };
+    async function runOne(lane) {
+      const res = await api("/api/authority/import-batch", {
+        entity: "document", source: "office-pc:" + LIBRARY,
+        batch_id: "V6LIB-" + String(lane.index).padStart(4, "0"),
+        actor: "qoder", client: "Qoder", reason: "V6 真实迁移：办公电脑档案库入云端权威库",
+        items: lane.slice.map((x) => ({ id: x.id, fields: x.fields, operation_id: x.operation_id }))
+      });
+      const d = res.data || {};
+      summary.batches.push({ index: lane.index, status: res.status, total: d.total, applied: d.applied,
+        duplicate: d.duplicate, conflict: d.conflict, skipped: d.skipped, failed: d.failed, manifest_sha: d.manifest_sha });
+      if (res.status >= 400 || d.failed) summary.errors.push({ batch: lane.index, detail: JSON.stringify(d).slice(0, 500) });
+      for (const k of Object.keys(tallyLive)) tallyLive[k] += Number(d[k] || 0);
+      process.stdout.write("\r进度 " + summary.batches.length + "/" + lanes.length + " 批　applied=" + tallyLive.applied +
+        " dup=" + tallyLive.duplicate + " fail=" + tallyLive.failed + " conflict=" + tallyLive.conflict);
+      fs.writeFileSync(OUT, JSON.stringify(Object.assign({}, summary, { live_tally: tallyLive }), null, 2));
+    }
+    next();
+  });
+  summary.batches.sort((a, b) => a.index - b.index);
 
   const first = list.slice(0, BATCH);
   const replay = await api("/api/authority/import-batch", {

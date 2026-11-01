@@ -117,19 +117,26 @@ export function createAuthority(deps) {
   }
 
   // KV 失效：D1 权威，缓存只能作废或重建；失败必须留下待重建任务。
-  async function invalidateCaches(env, entity, id, spec, reason) {
+  // opts.skipKvDelete：批量导入时同派生键只删一次（KV 免费额度按次计费/限流，
+  // 逐条删除会白耗配额；一致性由批次结束时统一补删保证）。
+  async function invalidateCaches(env, entity, id, spec, reason, opts = {}) {
     const keys = spec.derivedCacheKeys || [];
     const failed = [];
-    for (const k of keys) {
-      try { if (env.KV) await env.KV.delete(k); } catch { failed.push(k); }
+    if (!opts.skipKvDelete) {
+      for (const k of keys) {
+        try { if (env.KV) await env.KV.delete(k); } catch { failed.push(k); }
+      }
     }
     const stamp = NOW();
-    for (const k of keys) {
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO lifeos_cache_task (cache_key, entity_type, entity_id, reason, status, attempts, last_error, created_at, updated_at) " +
-        "VALUES (?1,?2,?3,?4,?5,0,?6,?7,?7)"
-      ).bind(k + ":" + entity + ":" + id, entity, id, clip(reason, 200),
-        failed.length ? "pending" : "done", failed.length ? "kv_delete_failed" : null, stamp).run().catch(() => {});
+    if (!opts.skipTaskRow) {
+      for (const k of keys) {
+        await env.DB.prepare(
+          "INSERT OR REPLACE INTO lifeos_cache_task (cache_key, entity_type, entity_id, reason, status, attempts, last_error, created_at, updated_at) " +
+          "VALUES (?1,?2,?3,?4,?5,0,?6,?7,?7)"
+        ).bind(k + ":" + entity + ":" + id, entity, id, clip(reason, 200),
+          failed.length ? "pending" : (opts.skipKvDelete ? "pending" : "done"),
+          failed.length ? "kv_delete_failed" : (opts.skipKvDelete ? "deferred_to_batch" : null), stamp).run().catch(() => {});
+      }
     }
     // 引用该事实的分析/画像条目：标记为需要重算，不继续冒充当前结论
     await env.DB.prepare(
@@ -141,24 +148,31 @@ export function createAuthority(deps) {
 
   function pickWritable(entity, fields) {
     const spec = ENTITIES[entity];
-    const bad = [];
+    const bad = [];          // 白名单外的字段
+    const invalid = [];      // 字段合法但值类型不对（不是"未知字段"，报错必须区分）
     const out = {};
     let truncated = false;
+    const numeric = spec.numeric || [];
     Object.keys(fields || {}).forEach((k) => {
       if (!spec.writable.includes(k)) { bad.push(k); return; }
       let v = fields[k];
       if (v === undefined) return;
+      if (v === null) {
+        // 显式 null = 清空这一列。开关类与必填类不允许清空，否则会写出无意义行。
+        if (numeric.includes(k) || (spec.required || []).includes(k)) { invalid.push(k); return; }
+        out[k] = null; return;
+      }
       if (k === "body_md") {
-        if (typeof v !== "string") { bad.push(k); return; }
+        if (typeof v !== "string") { invalid.push(k); return; }
         // 超限必须留下痕迹：不能截断了还对外声称是完整正文
         if (v.length > MAX_BODY) { v = v.slice(0, MAX_BODY); truncated = true; }
-      } else if ((spec.numeric || []).includes(k)) v = Number(v) || 0;
+      } else if (numeric.includes(k)) v = Number(v) || 0;
       else if (k === "is_current" || k === "sensitive" || k === "sync_level" || k === "body_included") v = Number(v) ? 1 : 0;
-      else if (v !== null) v = typeof v === "string" ? v.slice(0, 4000) : v;
+      else v = typeof v === "string" ? v.slice(0, 4000) : v;
       out[k] = v;
     });
     if (truncated) out.body_truncated = 1;
-    return { ok: !bad.length, fields: out, unknown: bad, truncated };
+    return { ok: !bad.length && !invalid.length, fields: out, unknown: bad, invalid, truncated };
   }
 
   // 三方合并：客户端给出 base（它上次读到的值）时，只接受它真正改过的字段。
@@ -205,9 +219,14 @@ export function createAuthority(deps) {
 
     const picked = pickWritable(entity, body.fields || {});
     if (!picked.ok) {
+      const isUnknown = picked.unknown.length > 0;
       await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
-        status: "rejected", detail: "未知字段: " + picked.unknown.join(",") });
-      return err("unknown_fields", 400, { fields: picked.unknown, writable: spec.writable });
+        status: "rejected", detail: (isUnknown ? "未知字段: " : "字段值不合法: ") + (isUnknown ? picked.unknown : picked.invalid).join(",") });
+      if (isUnknown) return err("unknown_fields", 400, { fields: picked.unknown, writable: spec.writable });
+      return err("invalid_field_value", 400, {
+        fields: picked.invalid,
+        detail: "这些字段在白名单内，但值不可用：开关列与必填列不接受 null 或非数字。正文（body_md）必须是字符串；不入库就整个省略该字段。"
+      });
     }
     if (Object.keys(picked.fields).length > MAX_FIELDS) return err("too_many_fields", 413);
 
@@ -325,7 +344,8 @@ export function createAuthority(deps) {
     }
 
     const newVersion = await currentVersion(env, entity, id);
-    const cache = await invalidateCaches(env, entity, id, spec, clip(body.reason || "写入", 200));
+    const cache = await invalidateCaches(env, entity, id, spec, clip(body.reason || "写入", 200),
+      { skipKvDelete: body.defer_cache === true, skipTaskRow: body.defer_cache === true });
     const after = await env.DB.prepare("SELECT * FROM " + spec.table + " WHERE " + spec.pk + "=?1").bind(id).first().catch(() => null);
     const out = {
       ok: true, entity, id, created: !existing, version: newVersion,
@@ -490,7 +510,8 @@ export function createAuthority(deps) {
       const sub = new Request("https://internal/api/authority/upsert", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ entity, id, fields: it.fields, operation_id: op, base: it.base, base_version: it.base_version,
-          actor: clip(body.actor || "batch", 40), client: clip(body.client || source, 60), reason: clip(body.reason || "批量导入", 500) })
+          actor: clip(body.actor || "batch", 40), client: clip(body.client || source, 60), reason: clip(body.reason || "批量导入", 500),
+          defer_cache: true })
       });
       const res = await upsert(sub, env);
       let out = null;
@@ -499,7 +520,19 @@ export function createAuthority(deps) {
       else if (out && out.ok) tally.applied++;
       else if (out && (out.code === "version_conflict" || out.code === "field_conflict")) tally.conflict++;
       else tally.failed++;
-      if (detail.length < 40) detail.push({ id, status: out && out.duplicate ? "duplicate" : (out && out.ok ? "applied" : (out && out.code) || "failed") });
+      if (detail.length < 40) detail.push({ id, status: out && out.duplicate ? "duplicate" : (out && out.ok ? "applied" : (out && (out.code || out.error)) || "failed") });
+    }
+    // 批量结束后统一失效派生缓存：同一个键只删一次，删除失败必须落待重建任务
+    const touched = tally.applied > 0 || tally.duplicate > 0 ? Object.keys(ENTITIES[entity].derivedCacheKeys || {}) : [];
+    const batchFail = [];
+    for (const idx of touched) {
+      const k = ENTITIES[entity].derivedCacheKeys[idx];
+      try { if (env.KV) await env.KV.delete(k); } catch { batchFail.push(k); }
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO lifeos_cache_task (cache_key, entity_type, entity_id, reason, status, attempts, last_error, created_at, updated_at) " +
+        "VALUES (?1,?2,?3,?4,?5,0,?6,?7,?7)"
+      ).bind(k + ":" + entity + ":batch:" + batchId, entity, batchId, "批量导入后失效派生缓存",
+        batchFail.length ? "pending" : "done", batchFail.length ? "kv_delete_failed" : null, NOW()).run().catch(() => {});
     }
     const manifestSha = await sha256Hex(JSON.stringify(items.map((x) => [x.id, Object.keys(x.fields || {}).length])));
     await env.DB.prepare(

@@ -4019,7 +4019,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: env.SERVICE_NAME || "lifeos-mvp",
-        version: "1.1.0-v51-ux",
+        version: "1.2.0-v6-authority",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料

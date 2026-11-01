@@ -262,4 +262,15 @@ await t("必填内容缺失：明确拒绝并说明缺哪个字段，不猜测�
   assert.equal(state.insertedEvent, undefined, "拒绝后不应留下任何新行");
 });
 
+await t("未知字段 / 字段值不合法 / 允许清空可空列，三者分开处理", async () => {
+  const { env } = makeEnv({ row: ROW });
+  const a = createAuthority(deps);
+  const okClear = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-n1", fields: { notes: null } }), env);
+  assert.equal(okClear.status, 200, "notes 是可空列，显式 null 表示清空");
+  const badNull = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-n2", fields: { title: null } }), env);
+  assert.equal((await badNull.json()).error, "invalid_field_value", "标题是必填列，不能被清成 null");
+  const badName = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-n3", fields: { body_md: "串台了" } }), env);
+  assert.equal((await badName.json()).error, "unknown_fields", "事件表没有正文列");
+});
+
 console.log("authority: " + n + " 项通过" + (bad ? "，" + bad + " 项失败" : "") );

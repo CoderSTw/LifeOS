@@ -79,8 +79,8 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
 .history .qa{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
 .history .q{font-weight:650;font-size:15px}
 .history .a{white-space:pre-wrap;color:var(--muted);font-size:15px;margin-top:4px}
-.chat{display:flex;flex-direction:column;gap:9px;margin:10px 0 12px;max-height:48vh;overflow:auto;padding:2px}
-.chat .msg{max-width:94%;padding:10px 12px;border-radius:14px;white-space:pre-wrap;font-size:15px;line-height:1.55;word-break:break-word}
+.chat{display:flex;flex-direction:column;gap:9px;margin:10px 0 12px;max-height:48vh;overflow:auto;padding:2px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.chat .msg{flex:0 0 auto;max-width:94%;padding:10px 12px;border-radius:14px;white-space:pre-wrap;font-size:15px;line-height:1.55;word-break:break-word;overflow-wrap:anywhere}
 .chat .msg.user{align-self:flex-end;background:var(--accent);color:#fff}
 .chat .msg.assistant{align-self:flex-start;border:1px solid var(--line);background:var(--card)}
 .chat .msg .meta{font-size:12px;color:var(--muted);margin-top:6px;white-space:pre-wrap}
@@ -88,6 +88,8 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
 .chat details{border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
 .chat .source{font-size:12px;margin:4px 0}
 .plan{white-space:pre-wrap;font-size:14px;line-height:1.55;color:var(--text)}
+/* 计划卡正文自身滚动：否则 390px 视口下"确认执行/取消"会被推到视口外，无法确认。 */
+#assistantPlanText{max-height:32vh;overflow:auto;-webkit-overflow-scrolling:touch}
 .budget{display:flex;align-items:center;gap:8px;margin-top:10px}
 .budget label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
 .budget input{width:100px;min-height:40px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);padding:0 8px;font:inherit;font-size:16px}
@@ -483,6 +485,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     $('assistantBudget').max = d.budget_max_cny;
     $('assistantPlan').classList.remove('hidden');
     currentPlan = d;
+    // 手机上计划卡出现在输入框下方较远处；不滚动就看不到"确认执行"。
+    try { $('assistantPlan').scrollIntoView({ block: 'nearest' }); } catch (e) { $('assistantPlan').scrollIntoView(); }
   }
   function assistantSend() {
     if (currentPlan) {

@@ -8,6 +8,10 @@ import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
 } from "./ai-pricing.js";
+// AI 助理 L1 相关度过滤：指令词剔除与命中判定（纯函数，可单测）。
+import {
+  topicTerms as assistantTopicTerms, relevantSources as assistantRelevantSources
+} from "./assistant-relevance.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -1544,7 +1548,9 @@ const ASSISTANT_OUTLINE_SYSTEM = [
 
 function assistantLevel(question) {
   const q = String(question || "");
-  if (/全面|整体|整个|全部|完整|架构|升级|人生总时间线|人物关系网络|资料利用|下一阶段|长期|系统性|所有/.test(q)) return "L3";
+  // L3 必须是"全库/整档"级别的深度任务。旧规则把裸的「整个/全部/完整」也算 L3，
+  // 导致"梳理我考公的整个过程"这类单主题任务被升级成 2 次模型调用。
+  if (/全面|系统性|长期|架构|升级|人生总时间线|人物关系网络|资料利用|下一阶段|所有年份|所有资料|所有人物|所有事件|整体(梳理|分析|检查|评估|回顾)|整个(档案|人生|时间线|数据库|库)|全部(年份|资料|事件|人物)|完整(人生|时间线|档案|生涯)/.test(q)) return "L3";
   if (/人物关系.*缺口|关系.*缺口|检查.*关系/.test(q)) return "L3";
   const simple = /最新|更新到|最晚|覆盖.*年份|哪些年份|多少|哪一年|谁|基本关系|是什么|状态|多久/.test(q);
   const analytical = /分析|梳理|缺口|补充|变化|充分利用|评估|计划|整理|检查|对比|阶段|关系线|诊断/.test(q);
@@ -1858,12 +1864,54 @@ function assistantZeroUsage() {
   return { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0 };
 }
 
+// 一次只读统计：区分「档案里没有」和「本次检索窗口没排进来」。不调用模型。
+// 逐词统计而不是合并统计：2-gram 兜底会产生「年学」这类碎词，合并计数会把
+// 无关命中说成"资料在库"，逐词列出才能让本人看清是哪个词命中的。
+async function assistantTopicCoverage(env, terms) {
+  // 长的主题词优先：2-gram 兜底会产生「2年」「年参」这类碎词，
+  // 统计口径若被碎词占满，逐词统计就没有参考价值了。
+  const ts = (terms || []).slice().sort((a, b) => b.length - a.length).slice(0, 3);
+  if (!ts.length) return null;
+  const binds = ts.map((t) => "%" + t + "%");
+  const where = (cols, i) => cols.map((c) => c + " LIKE ?" + (i + 1)).join(" OR ");
+  // 用单条 SELECT + 标量子查询，而不是 9 段 UNION ALL：
+  // D1/SQLite 对 compound SELECT 的词数有限制，UNION 版本会直接报
+  // "too many terms in compound SELECT"，被 catch 吞掉后统计就静默消失了。
+  const sel = [];
+  ts.forEach((_, i) => {
+    sel.push("(SELECT COUNT(*) FROM lifeos_event WHERE " + where(["title", "notes", "category"], i) + ") AS e" + i);
+    sel.push("(SELECT COUNT(*) FROM lifeos_document WHERE " + where(["title", "path", "body_md"], i) + ") AS d" + i);
+    sel.push("(SELECT COUNT(*) FROM lifeos_person WHERE " + where(["canonical_name", "relation", "aliases_json"], i) + ") AS p" + i);
+  });
+  try {
+    const r = await env.DB.prepare("SELECT " + sel.join(", ")).bind(...binds).first();
+    if (!r) return null;
+    const byTerm = ts.map((term, i) => ({
+      term, event: Number(r["e" + i]) || 0, document: Number(r["d" + i]) || 0, person: Number(r["p" + i]) || 0
+    }));
+    return { byTerm, anyHits: byTerm.some((x) => x.event + x.document + x.person > 0) };
+  } catch {
+    return null;
+  }
+}
+
+function assistantCoverageText(cov) {
+  if (!cov) return "";
+  return "全库逐词统计：" + cov.byTerm.map((x) =>
+    "「" + x.term + "」事件 " + x.event + "／文档 " + x.document + "／人物 " + x.person).join("；") + "。";
+}
+
+const ASSISTANT_LAYER_LABEL = { event: "事件", document: "文档", person: "人物", evidence: "证据", stat: "统计" };
+
 async function assistantL1(env, question) {
   const stats = await assistantBaseStats(env);
   const years = await assistantYearStats(env);
   const sources = [];
   const add = (s) => { if (s && s.id && !sources.find((x) => x.type === s.type && x.id === s.id)) sources.push(s); };
   let answer = "";
+
+  var l1Uncertainty = "快速查询只读取当前检索范围；未列出的内容不代表不存在。";
+  var l1Next = [];
 
   if (/最新|更新到|最晚/.test(question)) {
     answer = "云端事件日期最新为 " + (stats.latest_event_date || "无") +
@@ -1872,12 +1920,14 @@ async function assistantL1(env, question) {
       "；Inbox 最新处理 " + (stats.latest_inbox_processed || "无") +
       "。注意：事件日期最新不等于资料整理最新；后两者更晚时，说明有文档/Inbox 更新但尚未提炼成事件。";
     add({ type: "stat", id: "archive_overview", title: "LifeOS 云端统计（当前读取）" });
+    l1Uncertainty = "这是云端表的当前统计口径，不代表个人经历本身。";
   } else if (/覆盖.*年份|哪些年份|年份.*覆盖|时间线.*覆盖/.test(question)) {
     answer = years.length
       ? "当前有日期记录的年份：" + years.map((x) => x.year + "（" + x.events + " 条）").join("、") +
         "；无日期事件 " + (stats.events_no_date || 0) + " 条。未列出的年份只表示当前事件表没有日期记录，不代表没有发生。"
       : "当前事件表没有可统计的日期记录；这不代表没有发生，只代表尚未提炼出有日期的事件。";
     add({ type: "stat", id: "timeline_years", title: "年度事件统计（当前读取）" });
+    l1Uncertainty = "统计口径=事件表中带日期的记录；未列出≠没有发生。";
   } else {
     const p = await assistantPersonContext(env, question);
     if (p.persons.length) {
@@ -1886,19 +1936,50 @@ async function assistantL1(env, question) {
         answer = "已找到 " + x.per_id + "｜" + x.canonical_name + "｜关系：" + (x.relation || "未登记") +
           "｜置信：" + (x.confidence || "未填") + "｜审核：" + x.review_status +
           "。相关事件与证据见下方来源；关系描述如为推测，已保留不确定性。";
+        l1Uncertainty = "人物关系按档案登记值原样返回；推测关系不会被当作事实。";
       } else {
         answer = "匹配到多个人物：" + p.persons.map((x) => x.per_id + " " + x.canonical_name).join("、") +
           "。请补充具体姓名或 PER ID，以免把不同人物混在一起。";
+        l1Uncertainty = "同名/近名人物未合并。";
       }
       p.sources.forEach(add);
     } else {
       const ask = await assistantAskFactual(env, question);
-      if (ask && ask.context) {
-        answer = "本次快速检索到 " + (ask.sources ? ask.sources.length : 0) +
-          " 条依据。以下为档案片段，仅供快速查看：\n" + String(ask.context).slice(0, 900);
-        (ask.sources || []).forEach(add);
+      const topicTerms = assistantTopicTerms(
+        ask && ask.terms_used && ask.terms_used.length ? ask.terms_used : askTerms(question));
+      const relevant = assistantRelevantSources(ask && ask.sources, topicTerms);
+      const coverage = await assistantTopicCoverage(env, topicTerms);
+      const covText = assistantCoverageText(coverage);
+
+      if (relevant.length) {
+        const shown = relevant.slice(0, 6);
+        const list = shown.map((s) => "· " + (ASSISTANT_LAYER_LABEL[s.type] || s.type) + " " +
+          s.id + "｜" + (s.title || "") + (s.source_ref ? "｜来源:" + s.source_ref : ""));
+        answer = "本次检索到的相关档案 " + relevant.length + " 条（L1 只列条目，不做归纳）：\n" +
+          list.join("\n") +
+          (relevant.length > shown.length ? "\n· 其余 " + (relevant.length - shown.length) + " 条见下方依据。" : "") +
+          "\n\n" + covText +
+          "\n\n相关度口径：只保留标题/路径命中主题词的条目，已剔除「事件、资料、来源」这类由提问方式带来的指令词；" +
+          "命中少不等于档案少。要判断起点、过程或因果（例如「从哪一年开始准备」），需要 L2 综合分析——" +
+          "我会先给计划和预计费用，确认后才调用模型。";
+        relevant.slice(0, 12).forEach(add);
+        l1Uncertainty = "L1 不判断起点与因果；未列出的条目不代表不存在。";
+        l1Next = ["要归纳过程与起点，改用综合分析（L2，先估算费用）", "如需补充备考经过，可直接口述，我记进 Inbox"];
+      } else if (coverage && coverage.anyHits) {
+        answer = "本次快速检索没有把可引用的条目排进答案，但按这些主题词在全库仍能统计到材料：\n" + covText +
+          "\n\n这属于「资料可能在库、未进入本次快速检索窗口」，不是档案缺失；" +
+          "也可能是命中的是碎词（2-gram 兜底）而非真正的主题词。" +
+          "建议把问题聚焦到具体年份、人名或考试名再问一次；" +
+          "要读取正文并归纳，请用综合分析（L2）：我会先给检索计划、预计 Token 与费用区间，确认后才调用模型。";
+        l1Uncertainty = "已区分：全库按主题词能统计到条目，但本次快速检索未命中；未列出不代表不存在。";
+        l1Next = ["换更具体的关键词（年份/人名/考试名）再问", "改用综合分析（L2）读取正文并归纳"];
       } else {
-        answer = "本次检索未找到相关档案（不代表全库没有；可能是关键词或覆盖范围限制）。";
+        answer = "按主题词" + (topicTerms.length ? "（" + topicTerms.slice(0, 4).join("、") + "）" : "") +
+          "在事件、文档、人物三层都没有检索到记录。" + covText +
+          "\n\n这表示档案目前没有这类记载——是「尚未整理进来」，不是「没有发生」。" +
+          "你可以直接告诉我大致时间和经过，我会原样记进 Inbox，稍后由云端整理成待审核草稿，不会自动改正式档案。";
+        l1Uncertainty = "已区分：全库三层均无该主题记录，属于档案缺口。";
+        l1Next = ["补充大致时间与经过（记进 Inbox 待审核）", "或换一个已知的关键词再查"];
       }
     }
   }
@@ -1910,9 +1991,9 @@ async function assistantL1(env, question) {
     question,
     answer,
     evidence: sources.map((s) => s.id).filter(Boolean),
-    uncertainty: "快速查询只读取当前检索范围；未列出的内容不代表不存在。",
-    confidence: "medium",
-    recommended_next: [],
+    uncertainty: l1Uncertainty,
+    confidence: sources.length ? "medium" : "low",
+    recommended_next: l1Next,
     sources,
     usage: assistantZeroUsage(),
     cost: { usd: 0, cny: 0, estimated: true, note: "L1 快速查询；未调用模型" },
@@ -2616,7 +2697,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.7.0-assistant",
+        version: "0.7.1-assistantfix",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）

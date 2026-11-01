@@ -12,6 +12,8 @@ import {
 import {
   topicTerms as assistantTopicTerms, relevantSources as assistantRelevantSources
 } from "./assistant-relevance.js";
+// V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
+import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS } from "./ai-gateway.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -642,8 +644,9 @@ function newInboxId() {
   return "INB-" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
-// ---- AI Provider（兼容 OpenAI Chat Completions 格式）----
-// 只从 Secrets 读取，绝不写入 D1 / KV / 日志 / 响应
+// ---- AI Provider（V5 第 1 步：统一走 AI Gateway）----
+// 密钥只从 Secrets 读取，绝不写入 D1 / KV / 日志 / 响应。
+// aiConfig 仍表示"DeepSeek 付费通道是否可用"，供既有判断沿用。
 function aiConfig(env) {
   const base = String(env.AI_API_BASE || "").trim().replace(/\/+$/, "");
   const key = String(env.AI_API_KEY || "").trim();
@@ -652,34 +655,28 @@ function aiConfig(env) {
   return { base, key, model };
 }
 
-async function aiChatJson(env, system, user, maxTokens = 1500) {
-  const cfg = aiConfig(env);
-  if (!cfg) return { ok: false, code: "ai_not_configured" };
-  try {
-    const r = await fetch(cfg.base + "/chat/completions", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + cfg.key },
-      body: JSON.stringify({
-        model: cfg.model,
-        messages: [{ role: "system", content: system }, { role: "user", content: user }],
-        temperature: 0.2,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" }
-      })
-    });
-    if (!r.ok) {
-      const t = await r.text();
-      return { ok: false, code: "ai_http_" + r.status, detail: t.slice(0, 200) };
-    }
-    const data = await r.json();
-    const text = (data && data.choices && data.choices[0] && data.choices[0].message
-      && data.choices[0].message.content) || "";
-    let parsed = null;
-    try { parsed = JSON.parse(text); } catch { parsed = null; }
-    return { ok: true, text, json: parsed, usage: data && data.usage ? data.usage : null, model: data && data.model ? data.model : cfg.model };
-  } catch (e) {
-    return { ok: false, code: "ai_fetch_error", detail: String(e).slice(0, 200) };
-  }
+// 是否存在任何可用模型通道（Workers AI 绑定 或 DeepSeek 配置）。
+function aiAvailable(env) {
+  return !!env.AI || !!aiConfig(env);
+}
+
+// 兼容旧签名：内部改由 Gateway 统一路由（免费优先 / 深度走 DeepSeek / 隐私闸门）。
+// opts: { task:'light'|'deep'|'classify', archiveContext:boolean, timeoutMs }
+async function aiChatJson(env, system, user, maxTokens = 1500, opts = {}) {
+  const r = await aiChat(env, {
+    task: opts.task || "deep",
+    system, user, maxTokens,
+    archiveContext: opts.archiveContext !== false,
+    json: opts.json !== false,
+    timeoutMs: opts.timeoutMs
+  });
+  if (!r.ok) return { ok: false, code: r.code, detail: r.detail, attempts: r.attempts, user_message: r.user_message };
+  return {
+    ok: true, text: r.text, json: r.json, usage: r.usage, model: r.model,
+    provider: r.provider, tier: r.tier, free: r.free, task: r.task,
+    cost: r.cost, token_source: r.token_source, fell_back: r.fell_back,
+    attempts: r.attempts, latency_ms: r.latency_ms
+  };
 }
 
 // ---- Inbox：写入 ----
@@ -723,7 +720,7 @@ async function inboxCreate(request, env, auth) {
 
   return json({
     ok: true, duplicate: false, inbox_id: id, status: "pending",
-    received_at: now, source, ai_ready: !!aiConfig(env)
+    received_at: now, source, ai_ready: aiAvailable(env)
   }, 201);
 }
 
@@ -787,7 +784,7 @@ async function inboxStats(env) {
     failed: byStatus.failed || 0,
     last_processed_at: last ? last.last_processed : null,
     last_received_at: last ? last.last_received : null,
-    ai_configured: !!aiConfig(env),
+    ai_configured: aiAvailable(env),
     worker_heartbeat: heartbeat,
     recent: recent.results || []
   });
@@ -857,7 +854,7 @@ async function organizeInboxItem(env, item) {
     ctx
   ].join("\n");
 
-  const ai = await aiChatJson(env, ORGANIZE_SYSTEM, user, 1200);
+  const ai = await aiChatJson(env, ORGANIZE_SYSTEM, user, 1200, { task: "light" });
   if (!ai.ok) return { ok: false, code: ai.code, detail: ai.detail };
   const j = ai.json;
   if (!j || !j.kind) return { ok: false, code: "ai_bad_json" };
@@ -951,14 +948,14 @@ async function taskChange(env, taskId, entityType, entityId, action, detail, bef
 }
 
 async function inboxProcess(env, limit = 5) {
-  const cfg = aiConfig(env);
+  const aiReady = aiAvailable(env);
   const now = inboxNow();
-  if (!cfg) {
+  if (!aiReady) {
     // 不伪造整理结果：只写心跳，条目保持 pending
     try {
       await env.KV.put("meta:inbox_worker", JSON.stringify({
         at: now, ai: "not_configured",
-        note: "缺少 AI_API_BASE / AI_API_KEY / AI_MODEL，Inbox 已接收但暂不整理"
+        note: "没有可用模型（Workers AI 未绑定，且缺少 AI_API_BASE / AI_API_KEY / AI_MODEL），Inbox 已接收但暂不整理"
       }));
     } catch { /* KV 失败不影响接收 */ }
     return { ok: true, ai: false, processed: 0, note: "ai_not_configured" };
@@ -1296,7 +1293,7 @@ async function askHandler(request, env) {
 
   // 可选：服务端 AI 归纳（仅在配置了 AI 且模式不是 factual 时）
   let synthesis = null;
-  if (aiConfig(env) && mode !== "factual" && lines.length) {
+  if (aiAvailable(env) && mode !== "factual" && lines.length) {
     const sys = "你是 LifeOS 的档案分析助手。只能基于用户提供的档案片段作答；" +
       "必须区分事实、归纳和推测；不要编造用户经历。\n" +
       "必须区分三种情况：\n" +
@@ -1341,7 +1338,7 @@ async function askHandler(request, env) {
     synthesis,
     synthesis_note: synthesis
       ? "由服务端模型基于上述档案片段归纳，仅供参考"
-      : (aiConfig(env)
+      : (aiAvailable(env)
           ? "factual 模式不调用模型；如需归纳请用 analysis/advice 或把 context 交给你的 AI"
           : "服务端未配置 AI，本接口只返回检索到的档案上下文；请把 context 交给你的 AI 做分析"),
     generated_at: inboxNow()
@@ -2166,7 +2163,7 @@ async function assistantL1(env, question, history) {
     "\n\n" + covText +
     (read.unreadable.length ? "\n\n未能读取正文：" + read.unreadable.map((u) => "《" + u.title + "》" + u.why).join("；") : "");
 
-  if (!aiConfig(env)) {
+  if (!aiAvailable(env)) {
     answer = "档案里有 " + relevant.length + " 条相关资料，但服务端未配置模型，无法替你归纳结论。";
     detail = fallbackDetail + "\n\n下面是已读到的正文片段（未归纳）：\n" + read.context.slice(0, 1200);
     uncertainty = "未调用模型，因此没有结论，只有资料。";
@@ -2725,6 +2722,92 @@ async function assistantHistory(env, url) {
   }
 }
 
+// ---- V5 第 1 步：AI Gateway 只读运维接口（需手机密钥；只返回元数据，不含密钥与档案内容）----
+async function aiStatusEndpoint(env) {
+  const st = await aiStatus(env);
+  return json(Object.assign({ ok: true, service: "lifeos-ai-gateway", version: 1 }, st));
+}
+
+async function aiUsageEndpoint(env, url) {
+  const days = Math.min(30, Math.max(1, Number(url.searchParams.get("days")) || 7));
+  const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const empty = { ok: true, since_day: since, days, by_day: [], by_provider: [], by_model: [], totals: {}, budget: null };
+  if (!env.DB) return json(empty);
+  try {
+    const r = await env.DB.prepare(
+      "SELECT substr(ts,1,10) AS day, provider, model, tier_or_free, task," +
+      " COUNT(*) AS calls, SUM(ok) AS ok_calls, SUM(fell_back) AS fb," +
+      " SUM(COALESCE(prompt_tokens,0)) AS pin, SUM(COALESCE(completion_tokens,0)) AS pout," +
+      " ROUND(SUM(cost_cny),6) AS cny, ROUND(SUM(cost_usd),8) AS usd" +
+      " FROM (SELECT u.*, CASE WHEN free=1 THEN 'free' ELSE 'paid' END AS tier_or_free FROM lifeos_ai_usage u) " +
+      "WHERE substr(ts,1,10) >= ?1 GROUP BY day, provider, model, tier_or_free, task ORDER BY day DESC, calls DESC LIMIT 400"
+    ).bind(since).all();
+    const rows = r.results || [];
+    const totals = { calls: 0, ok_calls: 0, failed: 0, prompt_tokens: 0, completion_tokens: 0, cost_cny: 0, cost_usd: 0, free_calls: 0, paid_calls: 0, fallbacks: 0 };
+    const byDay = new Map();
+    const byProvider = new Map();
+    const byModel = new Map();
+    for (const x of rows) {
+      const c = Number(x.calls) || 0, okc = Number(x.ok_calls) || 0;
+      totals.calls += c; totals.ok_calls += okc; totals.failed += c - okc;
+      totals.prompt_tokens += Number(x.pin) || 0;
+      totals.completion_tokens += Number(x.pout) || 0;
+      totals.cost_cny = Math.round((totals.cost_cny + (Number(x.cny) || 0)) * 1e6) / 1e6;
+      totals.cost_usd = Math.round((totals.cost_usd + (Number(x.usd) || 0)) * 1e8) / 1e8;
+      if (x.tier_or_free === "free") totals.free_calls += c; else totals.paid_calls += c;
+      totals.fallbacks += Number(x.fb) || 0;
+      const d = byDay.get(x.day) || { day: x.day, calls: 0, free: 0, paid: 0, cost_cny: 0 };
+      d.calls += c; if (x.tier_or_free === "free") d.free += c; else d.paid += c;
+      d.cost_cny = Math.round((d.cost_cny + (Number(x.cny) || 0)) * 1e6) / 1e6;
+      byDay.set(x.day, d);
+      const pv = byProvider.get(x.provider) || { provider: x.provider, calls: 0, ok: 0, cost_cny: 0 };
+      pv.calls += c; pv.ok += okc; pv.cost_cny = Math.round((pv.cost_cny + (Number(x.cny) || 0)) * 1e6) / 1e6;
+      byProvider.set(x.provider, pv);
+      const md = byModel.get(x.model) || { model: x.model, provider: x.provider, tier: x.tier_or_free, task: x.task, calls: 0, ok: 0, cost_cny: 0 };
+      md.calls += c; md.ok += okc; md.cost_cny = Math.round((md.cost_cny + (Number(x.cny) || 0)) * 1e6) / 1e6;
+      byModel.set(x.model + "|" + x.task, md);
+    }
+    const errs = await env.DB.prepare(
+      "SELECT error_code, COUNT(*) AS c FROM lifeos_ai_usage WHERE ok=0 AND substr(ts,1,10) >= ?1 GROUP BY error_code ORDER BY c DESC LIMIT 10"
+    ).bind(since).all().catch(() => null);
+    const budget = await budgetState(env);
+    return json({
+      ok: true, since_day: since, days,
+      totals,
+      by_day: Array.from(byDay.values()).sort((a, b) => (a.day < b.day ? -1 : 1)),
+      by_provider: Array.from(byProvider.values()),
+      by_model: Array.from(byModel.values()),
+      recent_errors: (errs && errs.results) || [],
+      budget,
+      note: "只统计元数据；系统不保存提示词、回答原文或个人档案内容。cost_basis=estimated 的费用为估算，unknown 表示拿不到依据。"
+    });
+  } catch (e) {
+    return json(Object.assign(empty, { note: "用量表暂不可用：" + String(e).slice(0, 80) }));
+  }
+}
+
+// 运维探针：用固定合成文本验证路由是否真的可用。
+// 刻意不含任何个人档案内容；只用于确认"免费池能否调用、能否兜底"。
+async function aiProbeEndpoint(request, env) {
+  const rl = await mobileRateLimit(env, request, "ai_probe", 6);
+  if (!rl.allowed) return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  let body = {};
+  try { body = await request.json().catch(() => ({})); } catch { body = {}; }
+  const task = body.task === "deep" ? "deep" : "light";
+  const sys = "你是连通性探针。只输出 JSON：{\"ok\":true,\"reply\":\"<不超过10字的中文>\"}";
+  const user = "合成测试文本（不含任何个人档案）：请把这句话归类为聊天或事件，并回答一个字。句子：今天天气不错。";
+  const r = await aiChat(env, { task, system: sys, user, maxTokens: 80, archiveContext: false, json: true });
+  return json(Object.assign({
+    ok: r.ok, task, probe: "synthetic-no-personal-data",
+    model: r.model || null, provider: r.provider || null, tier: r.tier || null,
+    free: r.free ?? null, fell_back: r.fell_back ?? false, attempts: r.attempts ?? null,
+    usage: r.usage || null, token_source: r.token_source || null, cost: r.cost || null,
+    latency_ms: r.latency_ms ?? null, error_code: r.code || null, detail: r.detail || null,
+    attempt_log: r.attempt_log || r.attempts || null,
+    budget: r.budget || null
+  }, r.ok ? {} : { user_message: r.user_message }));
+}
+
 async function assistantConfig(env) {
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -2972,9 +3055,15 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: "lifeos-cloud-test",
-        version: "0.8.0-answerfirst",
+        version: "0.9.0-aigateway",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
+        // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料
+        ai_gateway: {
+          free_pool: !!env.AI,
+          paid_pool: !!aiConfig(env),
+          any_available: aiAvailable(env)
+        },
         // 环境标识改为读取配置，默认 unknown（Phase 3 审计 B9）
         environment: env.ENVIRONMENT || "unknown",
         // 暴露生效中的认证后端，便于部署后立刻确认"生产是否真的走 d1"。
@@ -3016,7 +3105,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ping" && method === "GET") {
         return json({
           ok: true, service: "lifeos-mobile",
-          ai_configured: !!aiConfig(env), now: inboxNow()
+          ai_configured: aiAvailable(env), now: inboxNow()
         });
       }
       if (path === "/m/api/inbox" && method === "POST") return mobileInbox(request, env);
@@ -3026,6 +3115,9 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/assistant/cancel" && method === "POST") return assistantCancel(request, env);
       if (path === "/m/api/assistant/history" && method === "GET") return assistantHistory(env, url);
       if (path === "/m/api/assistant/config" && method === "GET") return assistantConfig(env);
+      if (path === "/m/api/ai/status" && method === "GET") return aiStatusEndpoint(env);
+      if (path === "/m/api/ai/usage" && method === "GET") return aiUsageEndpoint(env, url);
+      if (path === "/m/api/ai/probe" && method === "POST") return aiProbeEndpoint(request, env);
       return err("not_found", 404);
     }
 

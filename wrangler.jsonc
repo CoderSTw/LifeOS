@@ -22,6 +22,12 @@
     }
   ],
 
+  // ---- V5 第 1 步：Workers AI 绑定（免费模型池）----
+  // 通过绑定调用无需 API Key，也不产生额外付费服务；免费额度见官方定价页。
+  "ai": {
+    "binding": "AI"
+  },
+
   "kv_namespaces": [
     {
       "binding": "KV",

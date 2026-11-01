@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs"
+    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs && node tests/ai-gateway.test.mjs"
   },
   "keywords": [],
   "author": "",

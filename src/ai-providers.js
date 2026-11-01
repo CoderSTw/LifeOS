@@ -1,0 +1,138 @@
+// LifeOS V5 · AI 模型注册表（纯数据 + 判定，不访问网络/存储）
+//
+// 核实说明：以下"免费额度/限流"只在能从官方文档或官方目录直接确认时才填写；
+// 无法确认的一律标 "待核实"，不编造数字。核实日期见 verified 字段。
+//
+// 隐私闸门 archiveAllowed 的含义：该提供商是否允许接收 LifeOS 的个人档案正文。
+// 判定依据是平台归属与官方数据条款，而不是"它免费"。
+// 个人档案（事件/文档/财务/健康/关系）默认只走 archiveAllowed=true 的提供商。
+
+export const AI_PROVIDERS = {
+  workersai: {
+    id: "workersai",
+    name: "Cloudflare Workers AI",
+    kind: "binding",                       // 通过 Worker 的 ai 绑定调用，无需 API Key
+    free: true,
+    paid: false,
+    archiveAllowed: true,                  // 与 D1/KV 同属 Cloudflare 平台，不新增数据出境
+    needsKey: false,
+    limits: { free_quota: "10,000 neurons/天（官方 Free plan）", rpm: "待核实", rpd: "待核实" },
+    docs: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+    verified: "2026-11-01",
+    note: "免费额度按 neuron 计，不是按请求数；不同模型每次消耗不同。"
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek（付费，唯一付费模型）",
+    kind: "openai",
+    free: false,
+    paid: true,
+    archiveAllowed: true,
+    needsKey: true,
+    keyEnv: "AI_API_KEY",
+    baseEnv: "AI_API_BASE",
+    limits: { free_quota: "无免费额度", rpm: "官方按账号动态", rpd: "待核实" },
+    docs: "https://api-docs.deepseek.com/quick_start/pricing/",
+    verified: "2026-11-01",
+    note: "当前只有 Flash 档；不存在 DeepSeek Pro 的可用付费通道，不得路由到 Pro。"
+  },
+  groq: {
+    id: "groq",
+    name: "GroqCloud",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: false,                 // 第三方平台，个人档案默认不发
+    needsKey: true,
+    keyEnv: "GROQ_API_KEY",
+    baseEnv: "GROQ_API_BASE",
+    limits: { free_quota: "有免费档，具体额度待核实", rpm: "待核实", rpd: "待核实" },
+    docs: "https://console.groq.com/docs/rates",
+    verified: "2026-11-01",
+    note: "未配置 GROQ_API_KEY 时不参与路由。"
+  },
+  openrouter: {
+    id: "openrouter",
+    name: "OpenRouter（含 :free 模型）",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: false,                 // 免费模型常带数据再利用条款，档案内容不发
+    needsKey: true,
+    keyEnv: "OPENROUTER_API_KEY",
+    baseEnv: "OPENROUTER_API_BASE",
+    limits: { free_quota: ":free 模型按模型限额，逐模型待核实", rpm: "待核实", rpd: "待核实" },
+    docs: "https://openrouter.ai/docs",
+    verified: "2026-11-01",
+    note: "需要账号与 Key；未配置时不参与路由。"
+  },
+  siliconflow: { id: "siliconflow", name: "SiliconFlow", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "SILICONFLOW_API_KEY", baseEnv: "SILICONFLOW_API_BASE", limits: { free_quota: "注册赠送额度，规则待核实" }, docs: "https://docs.siliconflow.cn/", verified: "2026-11-01", note: "暂不启用：额度与数据条款未核实。" },
+  zhipu: { id: "zhipu", name: "智谱 BigModel", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "ZHIPU_API_KEY", baseEnv: "ZHIPU_API_BASE", limits: { free_quota: "有免费体验额度，规则待核实" }, docs: "https://open.bigmodel.cn/pricing/", verified: "2026-11-01", note: "暂不启用：需实名与额度规则未核实。" },
+  alibaba: { id: "alibaba", name: "阿里云百炼", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "DASHSCOPE_API_KEY", baseEnv: "DASHSCOPE_API_BASE", limits: { free_quota: "新用户 token 包，规则待核实" }, docs: "https://help.aliyun.com/zh/model-studio/", verified: "2026-11-01", note: "暂不启用：额度规则与有效期未逐项核实。" },
+  cerebras: { id: "cerebras", name: "Cerebras Inference", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "CEREBRAS_API_KEY", baseEnv: "CEREBRAS_API_BASE", limits: { free_quota: "有免费档，限额待核实" }, docs: "https://inference.cerebras.ai/", verified: "2026-11-01", note: "暂不启用：限额与数据条款未核实。" }
+};
+
+// 模型池。tier: free | paid；tasks: light | deep | classify
+// Workers AI 模型 id 取自 2026-11-01 的官方目录（wrangler ai models list）。
+export const AI_MODEL_POOL = [
+  {
+    provider: "workersai", model: "@cf/zai-org/glm-4.7-flash", display: "GLM-4.7-Flash (Workers AI)",
+    tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
+    contextChars: 120000, jsonMode: true,
+    note: "官方目录描述为 fast and efficient multilingual；中文可用，优先用于轻量任务。",
+    verified: "2026-11-01"
+  },
+  {
+    provider: "workersai", model: "@cf/qwen/qwen3-30b-a3b-fp8", display: "Qwen3-30B-A3B (Workers AI)",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: true,
+    contextChars: 120000, jsonMode: true,
+    note: "中文能力强；neuron 消耗高于 8B 档，作为免费池的次选。",
+    verified: "2026-11-01"
+  },
+  {
+    provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8", display: "Llama-3.1-8B (Workers AI)",
+    tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
+    contextChars: 120000, jsonMode: false,
+    note: "便宜、快；中文与 JSON 稳定性不如上面两个，仅兜底用。",
+    verified: "2026-11-01"
+  },
+  {
+    provider: "deepseek", model: "env:AI_MODEL", display: "DeepSeek Flash（配置决定）",
+    tier: "paid", tasks: ["deep", "light"], archiveAllowed: true,
+    contextChars: 64000, jsonMode: true,
+    note: "唯一付费模型；深度任务与免费池失败时的兜底。",
+    verified: "2026-11-01"
+  }
+];
+
+export function modelsForTask(task, opts) {
+  const o = opts || {};
+  return AI_MODEL_POOL.filter((m) => {
+    if (!m.tasks.includes(task)) return false;
+    if (o.archiveContext && !m.archiveAllowed) return false;
+    if (o.needJson && m.jsonMode === false) return false;
+    return true;
+  });
+}
+
+export function providerOf(model) {
+  return AI_PROVIDERS[model.provider] || null;
+}
+
+export function registrySummary() {
+  return AI_MODEL_POOL.map((m) => ({
+    provider: m.provider,
+    provider_name: (AI_PROVIDERS[m.provider] || {}).name || m.provider,
+    model: m.model,
+    display: m.display,
+    tier: m.tier,
+    free: m.tier === "free",
+    tasks: m.tasks,
+    archive_allowed: m.archiveAllowed,
+    context_chars: m.contextChars,
+    json_mode: m.jsonMode !== false,
+    note: m.note,
+    verified: m.verified,
+    needs_key: !!(AI_PROVIDERS[m.provider] || {}).needsKey
+  }));
+}

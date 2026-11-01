@@ -32,9 +32,14 @@ function makeEnv(opts = {}) {
         },
         async all() { return { results: [] }; },
         async run() {
-          if (/INTO lifeos_operation/.test(sql)) state.ops.push({ operation_id: binds[0], actor: binds[1], client: binds[2], action: binds[3], entity_type: binds[4], entity_id: binds[5], status: binds[6], result_json: binds[7], base_version: binds[8], created_at: binds[10] });
+          if (/INTO lifeos_operation/.test(sql)) {
+            // INSERT OR REPLACE 语义：同一 operation_id 只留最新状态（真实 D1 也是主键覆盖）
+            const rec = { operation_id: binds[0], actor: binds[1], client: binds[2], action: binds[3], entity_type: binds[4], entity_id: binds[5], status: binds[6], result_json: binds[7], base_version: binds[8], created_at: binds[10] };
+            const at = state.ops.findIndex((o) => o.operation_id === binds[0]);
+            if (at >= 0) state.ops[at] = rec; else state.ops.push(rec);
+          }
           else if (/INSERT INTO lifeos_record_version/.test(sql)) state.versions.push({ entity_type: binds[0], entity_id: binds[1], version: binds[2], snapshot_json: binds[3], change_kind: binds[5], change_reason: binds[6], actor: binds[7], operation_id: binds[9] });
-          else if (/INSERT OR REPLACE INTO lifeos_conflict/.test(sql)) state.conflictWrites.push({ key: binds[0], prev: binds[4], cur: binds[5] });
+          else if (/INSERT OR REPLACE INTO lifeos_conflict/.test(sql)) state.conflictWrites.push({ key: binds[0], con_id: binds[1], seq: binds[4], prev: binds[5], cur: binds[6], source: binds[7], note: binds[8], content_hash: binds[9] });
           else if (/UPDATE lifeos_derivation SET needs_recompute=1/.test(sql)) state.derivationUpdates.push({ source: binds[0] + ":" + binds[1], reason: binds[3] });
           else if (/INSERT OR REPLACE INTO lifeos_cache_task/.test(sql)) state.cacheTasks.push({ key: binds[0], status: binds[4], error: binds[5] });
           else if (/UPDATE lifeos_event SET/.test(sql)) state.updatedEvent = { sql, binds };
@@ -112,6 +117,11 @@ await t("base_version 不一致 → 409 且两版都保留，服务端内容不�
   assert.equal(d.code, "version_conflict");
   assert.equal(state.updatedEvent, undefined, "冲突时绝不能执行 UPDATE");
   assert.equal(state.conflictWrites.length, 1, "冲突必须留下可回查的两版记录");
+  const cw = state.conflictWrites[0];
+  assert.ok(cw.content_hash, "lifeos_conflict.content_hash 是 NOT NULL，缺了会在生产里静默写失败");
+  assert.match(cw.prev, /原标题/, "旧内容必须完整登记");
+  assert.match(cw.cur, /覆盖尝试/, "客户端主张也必须完整登记");
+  assert.equal(d.conflict_registered, true, "响应必须如实说明冲突是否登记成功");
 });
 
 await t("同字段双方都改 → 字段级冲突，不自动取舍", async () => {
@@ -271,6 +281,19 @@ await t("未知字段 / 字段值不合法 / 允许清空可空列，三者分�
   assert.equal((await badNull.json()).error, "invalid_field_value", "标题是必填列，不能被清成 null");
   const badName = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-n3", fields: { body_md: "串台了" } }), env);
   assert.equal((await badName.json()).error, "unknown_fields", "事件表没有正文列");
+});
+
+await t("被拒的 operation_id 必须可以重试，只有成功的才幂等", async () => {
+  const { env } = makeEnv({ row: ROW });
+  const a = createAuthority(deps);
+  const first = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-rt", fields: { 不存在的字段: 1 } }), env);
+  assert.equal((await first.json()).error, "unknown_fields");
+  const second = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-rt", fields: { title: "重试改名" } }), env);
+  const d2 = await second.json();
+  assert.equal(d2.ok, true, "上一次只是被拒绝，没有真的写入，必须允许用同一个 key 重试");
+  assert.equal(d2.retry_of_status, "rejected");
+  const third = await a.upsert(req({ entity: "event", id: "EVT-T-1", operation_id: "op-rt", fields: { title: "再改一次" } }), env);
+  assert.equal((await third.json()).duplicate, true, "已经成功的同一 operation_id 不重复写入");
 });
 
 console.log("authority: " + n + " 项通过" + (bad ? "，" + bad + " 项失败" : "") );

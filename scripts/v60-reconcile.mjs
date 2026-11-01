@@ -74,13 +74,22 @@ const eventIds = new Set(events.map((e) => e.event_id));
 const evdIds = new Set(evidence.map((e) => e.evd_id));
 
 // ---------- 3. 逐条比对 ----------
-const same = [], bodySameOnly = [], contentDiff = [], localOnly = [], cloudOnly = [], bigOnly = [];
+const same = [], bodySameOnly = [], contentDiff = [], localOnly = [], cloudOnly = [], bigOnly = [], cloudExternal = [];
 for (const d of docs) {
   const rel = normRel(String(d.path || ""));
   if (!rel) { cloudOnly.push({ doc_id: d.doc_id, title: d.title, why: "云端记录没有 path，无法定位本地原件" }); continue; }
   const l = byRel.get(rel);
   if (!l) {
-    // 云端"云端文档/…"这类前缀是云端自产物（手机原话、AI 报告），本地本来就没有原件
+    // 云端命名路径（外部导入 / 云端自产）在库内本来就没有同名文件：改按 origin_location 回到真实原件核对
+    const loc = String(d.origin_location || "").replace(/\\/g, "/");
+    if (loc && fs.existsSync(loc)) {
+      let fileSha = null;
+      try { fileSha = sha(fs.readFileSync(loc)); } catch { fileSha = null; }
+      const sameSha = !!fileSha && String(d.sha256 || "") === fileSha;
+      cloudExternal.push({ doc_id: d.doc_id, path: rel, origin_location: loc, content_match: sameSha,
+        why: sameSha ? "外部导入：原件已按真实路径核对，内容哈希一致" : "外部导入：原件在，但哈希与云端登记不同（需定夺）" });
+      continue;
+    }
     if (/^云端文档|^00_随手记录收件箱/.test(rel)) { cloudOnly.push({ doc_id: d.doc_id, title: d.title, path: rel, why: "云端自产（手机/系统写入），无本地原件，属正常" }); }
     else cloudOnly.push({ doc_id: d.doc_id, title: d.title, path: rel, why: "云端有、本地无 → 可能本地已改名/移动/删除，不自动删云端" });
     continue;
@@ -148,12 +157,14 @@ const summary = {
     content_diff: contentDiff.length, local_only: localOnly.length,
     local_only_md: localOnly.filter((r) => r.path.endsWith(".md")).length,
     cloud_only: cloudOnly.length, cloud_only_no_local_by_design: cloudOnly.filter((c) => /云端自产/.test(c.why)).length,
+    external_imported_verified: cloudExternal.length,
+    external_imported_content_match: cloudExternal.filter((c) => c.content_match).length,
     too_big_to_hash: bigOnly.length
   },
   relation_broken: relBroken.length, relation_broken_sample: relBroken.slice(0, 20),
   coverage
 };
-fs.writeFileSync(OUT_JSON, JSON.stringify({ summary, same, bodySameOnly, contentDiff, localOnly, cloudOnly, bigOnly }, null, 2));
+fs.writeFileSync(OUT_JSON, JSON.stringify({ summary, same, bodySameOnly, contentDiff, localOnly, cloudOnly, cloudExternal, bigOnly }, null, 2));
 
 const md = [];
 md.push("# LifeOS 本地库 ↔ 云端逐条对账（" + summary.generated_at.slice(0, 16).replace("T", " ") + "）\n");
@@ -166,6 +177,7 @@ md.push("| 正文文本哈希一致（云端只存正文哈希） | " + bodySame
 md.push("| 路径一致但内容不一致 | " + contentDiff.length + " | 需按 mtime/updated_at 判定，只补不删 |");
 md.push("| 本地有、云端无 | " + localOnly.length + "（其中 md " + summary.match.local_only_md + "） | 待补传 |");
 md.push("| 云端有、本地无 | " + cloudOnly.length + "（其中云端自产 " + summary.match.cloud_only_no_local_by_design + "） | 自产属正常，其余保留不动 |");
+md.push("| 外部导入（云端命名路径）按真实原件核对 | " + cloudExternal.length + "（内容哈希一致 " + summary.match.external_imported_content_match + "） | 原件在 Downloads，云端按 origin_location 可回溯 |");
 md.push("| 超过 8MB 未参与哈希比对 | " + bigOnly.length + " | 只登记原件指纹 |");
 md.push("| 内部引用断链 | " + relBroken.length + " | 关系不一致，逐条修复 |");
 md.push("\n## 覆盖度\n");

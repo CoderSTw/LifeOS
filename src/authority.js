@@ -209,13 +209,16 @@ export function createAuthority(deps) {
     const client = clip(body.client || "", 60);
 
     const prev = await opFind(env, operationId);
-    if (prev) {
+    if (prev && prev.status === "applied") {
       let stored = null;
       try { stored = JSON.parse(prev.result_json || "null"); } catch { stored = null; }
-      return json(Object.assign({ ok: prev.status !== "failed", duplicate: true, operation_id: operationId,
+      return json(Object.assign({ ok: true, duplicate: true, operation_id: operationId,
         first_status: prev.status, first_at: prev.created_at, result: stored,
-        note: "该 operation_id 已经执行过，本次没有重复写入。" }), prev.status === "failed" ? 500 : 200);
+        note: "该 operation_id 已经成功执行，本次没有重复写入。" }), 200);
     }
+    // 之前失败/被拒/冲突过的同一 operation_id 允许重试：幂等只保护"已经成功的写入"，
+    // 否则一次校验失败就会把这行永久钉死，重跑也修不好。
+    const retryOf = prev ? prev.status : null;
 
     const picked = pickWritable(entity, body.fields || {});
     if (!picked.ok) {
@@ -238,14 +241,15 @@ export function createAuthority(deps) {
     if (existing && body.base_version != null && Number(body.base_version) !== ver) {
       await snapshotVersion(env, { entity, id, row: existing, kind: "conflict_hold",
         reason: "客户端 base_version=" + body.base_version + " 与服务端 v" + ver + " 不一致，未覆盖", actor, client, operationId });
-      const ck = entity + ":" + id + ":v" + ver;
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO lifeos_conflict (conflict_key, entity_type, entity_id, seq, previous_claim, current_claim, correction_source, resolution_status, note, created_at, updated_at) " +
-        "VALUES (?1,?2,?3,?4,?5,?6,?7,'open',?8,?9,?9)"
-      ).bind(ck, entity, id, 900 + ver, JSON.stringify(existing), JSON.stringify(body.fields || {}),
-        "client:" + (client || actor), "版本冲突：两版并存，等待人工定夺", now).run().catch(() => {});
+      const reg = await registerConflict(env, {
+        key: entity + ":" + id + ":v" + ver, entity, id, seq: 900 + ver,
+        previous: existing, current: body.fields || {}, actor, client,
+        note: "版本冲突：两版并存，等待人工定夺", now
+      });
       const out = { ok: false, code: "version_conflict", entity, id, server_version: ver,
-        client_base_version: Number(body.base_version), note: "服务端内容未被覆盖；两版已并存，请在待确认里定夺。" };
+        client_base_version: Number(body.base_version), conflict_registered: reg.ok, conflict_key: reg.key,
+        note: reg.ok ? "服务端内容未被覆盖；两版已并存，请在待确认里定夺。"
+          : "服务端内容未被覆盖，但冲突登记写入失败（" + reg.error + "）：这条冲突目前查不到，需要人工补登记。" };
       await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
         status: "conflict", result_json: JSON.stringify(out), base_version: body.base_version });
       return json(out, 409);
@@ -254,14 +258,16 @@ export function createAuthority(deps) {
     const merged = existing && body.base ? mergeThree(existing, body.base, picked.fields)
       : { changed: picked.fields, conflicts: [] };
     if (merged.conflicts.length) {
+      const reg = await registerConflict(env, {
+        key: entity + ":" + id + ":field", entity, id, seq: 999,
+        previous: merged.conflicts.map((c) => ({ field: c.field, server: c.server })),
+        current: merged.conflicts.map((c) => ({ field: c.field, client: c.client })),
+        actor, client, note: "字段级并发冲突", now
+      });
       const out = { ok: false, code: "field_conflict", entity, id, conflicts: merged.conflicts,
-        note: "同一字段双方都改且结果不同：系统不自动取舍，两版都保留，等本人定夺。" };
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO lifeos_conflict (conflict_key, entity_type, entity_id, seq, previous_claim, current_claim, correction_source, resolution_status, note, created_at, updated_at) " +
-        "VALUES (?1,?2,?3,?4,?5,?6,?7,'open',?8,?9,?9)"
-      ).bind(entity + ":" + id + ":field", entity, id, 999, JSON.stringify(merged.conflicts.map((c) => ({ field: c.field, server: c.server }))),
-        JSON.stringify(merged.conflicts.map((c) => ({ field: c.field, client: c.client }))), "client:" + (client || actor),
-        "字段级并发冲突", now).run().catch(() => {});
+        conflict_registered: reg.ok, conflict_key: reg.key,
+        note: reg.ok ? "同一字段双方都改且结果不同：系统不自动取舍，两版都保留，等本人定夺。"
+          : "同一字段双方都改：服务端未取舍也未覆盖，但冲突登记写入失败（" + reg.error + "），需要人工补登记。" };
       await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
         status: "conflict", result_json: JSON.stringify(out), base_version: ver });
       return json(out, 409);
@@ -355,6 +361,7 @@ export function createAuthority(deps) {
       cache, operation_id: operationId,
       note: outNote || "已写入云端权威库（D1）；变更前快照与操作日志都可回查。"
     };
+    if (retryOf) { out.retry_of_status = retryOf; out.note = "本次是对此前 " + retryOf + " 的同 key 重试，已成功写入。"; }
     if (out.body_truncated) out.note = "正文超过单条上限 " + MAX_BODY + " 字，云端只保存了前 " + MAX_BODY + " 字（body_truncated=1）；完整原文仍在本地原件路径。";
     await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
       status: "applied", result_json: JSON.stringify(out), base_version: ver });
@@ -485,6 +492,25 @@ export function createAuthority(deps) {
     await opWrite(env, { operation_id: operationId, actor: clip(body.actor, 40), client: clip(body.client, 60),
       action: "delete_mark", entity_type: entity, entity_id: id, status: "applied", result_json: JSON.stringify(out) });
     return json(out);
+  }
+
+  // 冲突登记：lifeos_conflict.content_hash 是 NOT NULL，之前漏掉导致"409 报了但冲突查不到"。
+  // 现在补齐必填列，并把写入结果如实带回响应——登记失败不允许假装"两版已并存"。
+  async function registerConflict(env, { key, entity, id, seq, previous, current, actor, client, note, now }) {
+    const prevJson = JSON.stringify(previous == null ? {} : previous);
+    const curJson = JSON.stringify(current == null ? {} : current);
+    const hash = await sha256Hex(key + "|" + prevJson + "|" + curJson);
+    try {
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO lifeos_conflict (conflict_key, con_id, entity_type, entity_id, seq, previous_claim, current_claim, " +
+        "correction_source, resolution_status, note, content_hash, created_at, updated_at) " +
+        "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'open',?9,?10,?11,?11)"
+      ).bind(key, "CONF-" + hash.slice(0, 12), entity, id, Number(seq) || 0, prevJson, curJson,
+        "client:" + clip(client || actor, 60), clip(note, 300), hash, now || NOW()).run();
+      return { ok: true, key };
+    } catch (e) {
+      return { ok: false, key, error: String(e && e.message || e).slice(0, 160) };
+    }
   }
 
   // 幂等批量导入：同一批次重跑只产生 duplicate

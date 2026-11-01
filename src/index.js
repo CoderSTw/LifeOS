@@ -2812,6 +2812,14 @@ async function finishAssistantTask(env, taskId, status, summary, error, extra) {
   } catch { /* ignore */ }
 }
 
+// 轻量通用问答用纯文本提示词：这类模型在 JSON 约束下会把大量额度花在思考过程上，
+// 反而把正文截断，用户只看到一串分析步骤。改成直接输出正文，既快又可读。
+const ASSISTANT_LIGHT_GENERAL_SYSTEM = [
+  "用自然中文直接回答，不要输出 JSON、不要代码围栏、不要复述任务、不要展示推理过程。",
+  "不要写「分析请求」「起草内容」「优化内容」这类过程性小标题；第一句就给结论。",
+  "控制在 400 字以内，除非用户明确要求长文；不确定的事直接说不确定。",
+  "本轮没有提供个人档案数据：涉及用户亲身经历时，说明可以改用档案库查询或深度模式，不要编造经历。"
+].join("\n");
 // 有些免费模型会把"分析步骤"当成答案吐出来。检测到这种情况用严格短提示重试一次，
 // 只重试一次，成本有界；仍失败就把原文降级展示，不编造结论。
 const ASSISTANT_GENERAL_STRICT_SYSTEM = [
@@ -2857,10 +2865,14 @@ async function assistantLightGeneral(env, question, history) {
       archive_read: false, free: false
     };
   }
-  let ai = await aiChatJson(env, ASSISTANT_GENERAL_SYSTEM, userMsg, 700, { task: "light", timeoutMs: 25000 });
-  if (ai.ok && looksLikeReasoningDump(ai.text, ai.json)) {
-    ai = await aiChatJson(env, ASSISTANT_GENERAL_STRICT_SYSTEM, "用户：" + question, 500, { task: "light", timeoutMs: 20000 });
-    ai.retried_strict = true;
+  const first = await aiChatJson(env, ASSISTANT_LIGHT_GENERAL_SYSTEM, userMsg, 700, { task: "light", json: false, timeoutMs: 25000 });
+  let ai = first;
+  // 有些免费模型会把推理步骤当答案返回；重试一次严格短提示。
+  // 重试失败或重试返回空内容时，仍保留第一次的可用文本，而不是把答案清成空白。
+  if (first.ok && looksLikeReasoningDump(first.text, first.json)) {
+    const retry = await aiChatJson(env, ASSISTANT_LIGHT_GENERAL_SYSTEM, "用户：" + question, 500, { task: "light", json: false, timeoutMs: 20000 });
+    if (retry.ok) { ai = Object.assign({}, retry, { retried_strict: true }); }
+    else ai = Object.assign({}, first, { retried_strict: false, retry_failed: retry.code || "retry_failed" });
   }
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -2868,7 +2880,14 @@ async function assistantLightGeneral(env, question, history) {
   const real = free ? { usd: 0, cny: 0 }
     : (ai.usage ? costFromUsage(ai.usage, model.canonical, peak) : estimateCallCost(Math.ceil(userMsg.length / 1.6) + 400, 700, model.canonical, peak, 0));
   const j = ai.json || {};
-  const answer = ai.ok ? (typeof j.answer === "string" ? j.answer : String(ai.text || "").slice(0, 1200)) : "";
+  const pickAnswer = () => {
+    const j2 = ai && ai.json ? ai.json : {};
+    const cands = [j2.answer, j2.content, j2.reply, typeof ai.text === "string" ? ai.text : "",
+      typeof (first && first.text) === "string" ? first.text : ""];
+    const hit = cands.find((x) => typeof x === "string" && x.trim());
+    return String(hit || "").slice(0, 1200);
+  };
+  const answer = ai.ok ? pickAnswer() : "";
   await finishAssistantTask(env, taskId, ai.ok ? "completed" : "failed",
     String(answer).slice(0, 200), ai.ok ? null : ai.code, { model: ai.model, cost_cny: real.cny });
   if (!ai.ok) {
@@ -3985,8 +4004,8 @@ async function handleRequest(request, env, requestId) {
       const caps = storageCapabilities(env);
       return json({
         status: "ok",
-        service: "lifeos-cloud-test",
-        version: "1.0.1-archive-index-fallback",
+        service: env.SERVICE_NAME || "lifeos-mvp",
+        version: "1.1.0-v51-ux",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料
@@ -5630,7 +5649,7 @@ async function handleMcp(request, env, preAuth) {
   if (method === "server/discover") {
     return json(rpcResult(id, {
       protocolVersions: [...MCP_MODERN_VERSIONS, ...MCP_LEGACY_VERSIONS],
-      serverInfo: { name: "lifeos-cloud-test", version: "0.5.0-cloud-mvp" },
+      serverInfo: { name: env.SERVICE_NAME || "lifeos-mvp", version: "0.6.0-v51-ux" },
       capabilities: { tools: {} }
     }));
   }
@@ -5647,7 +5666,7 @@ async function handleMcp(request, env, preAuth) {
     return json(rpcResult(id, {
       protocolVersion: requested || MCP_DEFAULT_VERSION,
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: "lifeos-cloud-test", version: "0.5.0-cloud-mvp" },
+      serverInfo: { name: env.SERVICE_NAME || "lifeos-mvp", version: "0.6.0-v51-ux" },
       instructions: "LifeOS Cloud 服务器。D1 为权威档案存储，KV 为高频缓存；R2 为可选对象存储。当前数据均为虚构测试数据。"
     }));
   }
@@ -5733,7 +5752,7 @@ async function callTool(env, name, args) {
       ok: true,
       data: {
         status: "ok",
-        service: "lifeos-cloud-test",
+        service: env.SERVICE_NAME || "lifeos-mvp",
         version: "0.5.0-cloud-mvp",
         // 读取真实运行环境与绑定，避免在云端误报 "local"
         environment: env.ENVIRONMENT || "unknown",

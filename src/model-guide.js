@@ -42,10 +42,10 @@ export const MODEL_GUIDE = {
     steps: [
       "打开 Cloudflare 控制台 → 你的账号 → Workers AI，确认已同意服务条款。",
       "确认 " + WORKER_CONFIG + " 里存在 `ai` 绑定（LifeOS 已配置，无需改动）。",
-      "在 LifeOS「我的 → 模型与额度」看状态是否显示「已配置」。",
+      "在 LifeOS「我的 → 系统与服务 → 模型与服务」看状态是否显示「已配置」。",
       "如果显示未配置，说明 Worker 的 ai 绑定丢失，需要恢复绑定后重新部署。"
     ],
-    verify: "「我的 → 模型与额度」显示已配置；或 GET /m/api/ai/status 中 providers[workersai].configured=true。"
+    verify: "「我的 → 系统与服务 → 模型与服务」显示已配置；或 GET /m/api/ai/status 中 providers[workersai].configured=true。"
   },
   deepseek: {
     title: "DeepSeek Flash（当前唯一付费通道）",
@@ -72,7 +72,7 @@ export const MODEL_GUIDE = {
       "在项目目录执行：npx wrangler secret put AI_API_KEY --config " + WORKER_CONFIG,
       "再执行：npx wrangler secret put AI_MODEL --config " + WORKER_CONFIG + "，值填官方模型名（当前用 flash 档；不存在 DeepSeek Pro，不要填 Pro）。",
       "AI_API_BASE 是明文变量，已在 " + WORKER_CONFIG + " 的 vars 里；只有官方改接入地址时才需要更新。",
-      "回到「我的 → 模型与额度」确认显示「已配置」。"
+      "回到「我的 → 系统与服务 → 模型与服务」确认显示「已配置」。"
     ],
     verify: "发一条深度消息，回答下方会显示实际使用的模型与本次费用；/m/api/ai/usage 有用量记录。",
     note: "LifeOS 不会自动发起付费调用：超过预算或免费池可用时优先免费。"
@@ -105,7 +105,7 @@ export const MODEL_GUIDE = {
       "执行：npx wrangler secret put GROQ_API_KEY --config " + WORKER_CONFIG,
       "执行：npx wrangler secret put GROQ_MODEL --config " + WORKER_CONFIG + "，值填官方模型列表里的一个对话模型 id。",
       "接入地址已内置默认值 https://api.groq.com/openai/v1，一般不需要再配 GROQ_API_BASE。",
-      "回「我的 → 模型与额度」确认状态。"
+      "回「我的 → 系统与服务 → 模型与服务」确认状态。"
     ],
     verify: "轻量模式提一个与档案无关的问题；若这次走了 Groq，回答下方会显示实际模型名。"
   },
@@ -134,10 +134,10 @@ export const MODEL_GUIDE = {
     base_default: "https://openrouter.ai/api/v1",
     steps: [
       "打开 https://openrouter.ai/settings/keys 创建 Key（可给 Key 设消费上限，建议设为 0 以保持纯免费）。",
-      "执行：npx wrangler secret put OPENROUTER_API_KEY --config " + WORKER_CONFIG,
-      "执行：npx wrangler secret put OPENROUTER_MODEL --config " + WORKER_CONFIG + "，值填一个带 :free 后缀的模型 id。",
+      "执行：npx wrangler secret put OPENROUTER_API_KEY --config " + WORKER_CONFIG + "（Windows PowerShell 若禁止 npx.ps1，改用 node .\\node_modules\\wrangler\\bin\\wrangler.js secret put ...）。",
+      "执行：npx wrangler secret put OPENROUTER_MODEL --config " + WORKER_CONFIG + "，值填一个带 :free 后缀的模型 id（例如 google/gemma-4-31b-it:free；名单会变，以官方 models?max_price=0 为准）。",
       "接入地址已内置默认值 https://openrouter.ai/api/v1。",
-      "回「我的 → 模型与额度」确认状态。"
+      "回「我的 → 系统与服务 → 模型与服务」确认状态。"
     ],
     verify: "OpenRouter 官方提供 GET /api/v1/key 查询额度；LifeOS 目前不调用它，额度显示为「以官方页面为准」。"
   },
@@ -168,7 +168,7 @@ export const MODEL_GUIDE = {
       "执行：npx wrangler secret put SILICONFLOW_API_BASE --config " + WORKER_CONFIG +
         "。注意：接入地址要以官方文档给出的 OpenAI 兼容端点为准，LifeOS 没有内置默认值，不填就显示「已配置但缺接入地址」。"
     ],
-    verify: "「我的 → 模型与额度」里该项从未配置变为「已配置」，且不再有缺失项。"
+    verify: "「我的 → 系统与服务 → 模型与服务」里该项从未配置变为「已配置」，且不再有缺失项。"
   },
   zhipu: {
     title: "智谱 BigModel",
@@ -196,7 +196,7 @@ export const MODEL_GUIDE = {
       "执行：npx wrangler secret put ZHIPU_MODEL --config " + WORKER_CONFIG + "，值填官方模型列表中的模型名。",
       "执行：npx wrangler secret put ZHIPU_API_BASE --config " + WORKER_CONFIG + "，值填官方 HTTP API 文档给出的兼容端点。"
     ],
-    verify: "「我的 → 模型与额度」显示已配置；用轻量模式问一个与档案无关的问题验证连通。"
+    verify: "「我的 → 系统与服务 → 模型与服务」显示已配置；用轻量模式问一个与档案无关的问题验证连通。"
   },
   alibaba: {
     title: "阿里云百炼（DashScope）",
@@ -225,7 +225,7 @@ export const MODEL_GUIDE = {
       "执行：npx wrangler secret put DASHSCOPE_API_BASE --config " + WORKER_CONFIG +
         "，值填官方文档中该地域对应的 OpenAI 兼容接入地址（地域不同地址不同）。"
     ],
-    verify: "「我的 → 模型与额度」显示已配置；跨地域混用会直接报错，此时检查接入地址与 Key 是否同地域。"
+    verify: "「我的 → 系统与服务 → 模型与服务」显示已配置；跨地域混用会直接报错，此时检查接入地址与 Key 是否同地域。"
   },
   cerebras: {
     title: "Cerebras Inference",
@@ -254,7 +254,7 @@ export const MODEL_GUIDE = {
       "执行：npx wrangler secret put CEREBRAS_MODEL --config " + WORKER_CONFIG + "，值填官方模型列表中的模型 id。",
       "执行：npx wrangler secret put CEREBRAS_API_BASE --config " + WORKER_CONFIG + "，值填官方文档给出的兼容端点。"
     ],
-    verify: "「我的 → 模型与额度」显示已配置。"
+    verify: "「我的 → 系统与服务 → 模型与服务」显示已配置。"
   }
 };
 

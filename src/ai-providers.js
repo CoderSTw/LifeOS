@@ -90,40 +90,46 @@ export const AI_PROVIDERS = {
 // Workers AI 模型 id 取自 2026-11-01 的官方目录（wrangler ai models list）。
 export const AI_MODEL_POOL = [
   {
-    provider: "zhipu", model: "env:ZHIPU_MODEL", display: "智谱 BigModel · GLM-5.3-Flash（配置决定）",
+    provider: "zhipu", model: "env:ZHIPU_MODEL",
+    priority: 10, display: "智谱 BigModel · GLM-5.3-Flash（配置决定）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL", needsBaseEnv: "ZHIPU_API_BASE",
     note: "优先使用的免费通道；不读档案；服务端拒绝（额度/限流/错误）时自动改用 FlashX。"
   },
   {
-    provider: "zhipu", model: "env:ZHIPU_MODEL_FALLBACK", display: "智谱 BigModel · FlashX（配置决定）",
+    provider: "zhipu", model: "env:ZHIPU_MODEL_FALLBACK",
+    priority: 11, display: "智谱 BigModel · FlashX（配置决定）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL_FALLBACK", needsBaseEnv: "ZHIPU_API_BASE",
     note: "Flash 额度用尽/被限流时的备用；不读档案。"
   },
   {
-    provider: "workersai", model: "@cf/zai-org/glm-4.7-flash", display: "GLM-4.7-Flash (Workers AI)",
+    provider: "workersai", model: "@cf/zai-org/glm-4.7-flash",
+    priority: 30, display: "GLM-4.7-Flash (Workers AI)",
     tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
     contextChars: 120000, jsonMode: true,
     note: "官方目录描述为 fast and efficient multilingual；中文可用，优先用于轻量任务。",
     verified: "2026-11-01"
   },
   {
-    provider: "workersai", model: "@cf/qwen/qwen3-30b-a3b-fp8", display: "Qwen3-30B-A3B (Workers AI)",
+    provider: "workersai", model: "@cf/qwen/qwen3-30b-a3b-fp8",
+    priority: 31, display: "Qwen3-30B-A3B (Workers AI)",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: true,
     contextChars: 120000, jsonMode: true,
     note: "中文能力强；neuron 消耗高于 8B 档，作为免费池的次选。",
     verified: "2026-11-01"
   },
   {
-    provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8", display: "Llama-3.1-8B (Workers AI)",
+    provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8",
+    priority: 32, display: "Llama-3.1-8B (Workers AI)",
     tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
     contextChars: 120000, jsonMode: false,
     note: "便宜、快；中文与 JSON 稳定性不如上面两个，仅兜底用。",
     verified: "2026-11-01"
   },
   {
-    provider: "deepseek", model: "env:AI_MODEL", display: "DeepSeek Flash（配置决定）",
+    provider: "deepseek", model: "env:AI_MODEL",
+    priority: 0, display: "DeepSeek Flash（配置决定）",
     tier: "paid", tasks: ["deep", "light"], archiveAllowed: true,
     contextChars: 64000, jsonMode: true,
     note: "唯一付费模型；深度任务与免费池失败时的兜底。",
@@ -134,31 +140,36 @@ export const AI_MODEL_POOL = [
   // 未配置 Key 或模型变量时，callCandidate 直接返回 not_configured 并跳过，不参与实际调用。
   // archiveAllowed 一律 false：第三方平台拿不到个人档案正文，只处理通用问题与非档案内容。
   {
-    provider: "groq", model: "env:GROQ_MODEL", display: "Groq（配置的模型，需 GROQ_API_KEY + GROQ_MODEL）",
+    provider: "groq", model: "env:GROQ_MODEL",
+    priority: 50, display: "Groq（配置的模型，需 GROQ_API_KEY + GROQ_MODEL）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "GROQ_MODEL",
     note: "通用问题可用；不允许读档案。"
   },
   {
-    provider: "openrouter", model: "env:OPENROUTER_MODEL", display: "OpenRouter（配置的模型，需 OPENROUTER_API_KEY + OPENROUTER_MODEL）",
+    provider: "openrouter", model: "env:OPENROUTER_MODEL",
+    priority: 20, display: "OpenRouter（配置的模型，需 OPENROUTER_API_KEY + OPENROUTER_MODEL）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "OPENROUTER_MODEL",
     note: "通用问题可用；:free 模型常带数据再利用条款，不允许读档案。"
   },
   {
-    provider: "siliconflow", model: "env:SILICONFLOW_MODEL", display: "SiliconFlow（配置的模型，需 SILICONFLOW_API_KEY + SILICONFLOW_MODEL + SILICONFLOW_API_BASE）",
+    provider: "siliconflow", model: "env:SILICONFLOW_MODEL",
+    priority: 51, display: "SiliconFlow（配置的模型，需 SILICONFLOW_API_KEY + SILICONFLOW_MODEL + SILICONFLOW_API_BASE）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "SILICONFLOW_MODEL", needsBaseEnv: "SILICONFLOW_API_BASE",
     note: "通用问题可用；额度规则与数据条款待核实，不允许读档案。"
   },
   {
-    provider: "alibaba", model: "env:DASHSCOPE_MODEL", display: "阿里云百炼（配置的模型，需 DASHSCOPE_API_KEY + DASHSCOPE_MODEL + DASHSCOPE_API_BASE）",
+    provider: "alibaba", model: "env:DASHSCOPE_MODEL",
+    priority: 52, display: "阿里云百炼（配置的模型，需 DASHSCOPE_API_KEY + DASHSCOPE_MODEL + DASHSCOPE_API_BASE）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "DASHSCOPE_MODEL", needsBaseEnv: "DASHSCOPE_API_BASE",
     note: "需实名认证；按地域区分接入域名；不允许读档案。"
   },
   {
-    provider: "cerebras", model: "env:CEREBRAS_MODEL", display: "Cerebras（配置的模型，需 CEREBRAS_API_KEY + CEREBRAS_MODEL + CEREBRAS_API_BASE）",
+    provider: "cerebras", model: "env:CEREBRAS_MODEL",
+    priority: 53, display: "Cerebras（配置的模型，需 CEREBRAS_API_KEY + CEREBRAS_MODEL + CEREBRAS_API_BASE）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "CEREBRAS_MODEL", needsBaseEnv: "CEREBRAS_API_BASE",
     note: "免费政策与限额待核实；不允许读档案。"

@@ -10,7 +10,7 @@ import { AI_PROVIDERS, AI_MODEL_POOL, modelsForTask, providerOf } from "./ai-pro
 import { resolveModel, costFromUsage, estimateCallCost, AI_PRICING_META, isPeak } from "./ai-pricing.js";
 
 const DEFAULT_TIMEOUT_MS = 25000;
-const FREE_MAX_ATTEMPTS = 3;
+const FREE_MAX_ATTEMPTS = 4;
 const PAID_MAX_ATTEMPTS = 2;
 const HEALTH_COOLDOWN_MS = 5 * 60 * 1000;
 const HEALTH_FAIL_THRESHOLD = 2;
@@ -313,6 +313,18 @@ function paidCost(env, usage, modelId, peak) {
 }
 
 // —— 路由表 ——
+function candidateConfigured(env, m) {
+  const p = AI_PROVIDERS[m.provider];
+  if (!p) return false;
+  if (m.provider === "workersai") return !!env.AI;
+  if (m.provider === "deepseek") return !!deepSeekConfig(env);
+  if (!String(env[p.keyEnv] || "").trim()) return false;
+  const base = defaultBase(p) || String(env[p.baseEnv] || "").trim();
+  if (!base) return false;
+  if (m.needsModelEnv && !String(env[m.needsModelEnv] || "").trim()) return false;
+  return true;
+}
+
 function candidates(env, args) {
   const task = args.task || "light";
   // 隐私闸门：默认所有调用都按"可能含档案内容"处理，只有 Workers AI / DeepSeek 这类
@@ -320,9 +332,11 @@ function candidates(env, args) {
   // 必须由用户显式设置 AI_ALLOW_THIRD_PARTY_GENERAL=1 —— 配置 Key 不等于放开隐私。
   const thirdPartyGeneral = String(env.AI_ALLOW_THIRD_PARTY_GENERAL || "") === "1";
   const strictArchive = args.archiveContext !== false || !thirdPartyGeneral;
-  const pool = modelsForTask(task, { archiveContext: strictArchive, needJson: args.json !== false });
-  const free = pool.filter((m) => m.tier === "free");
-  const paid = pool.filter((m) => m.tier === "paid");
+  const pool = modelsForTask(task, { archiveContext: strictArchive, needJson: args.json !== false })
+    .filter((m) => candidateConfigured(env, m));
+  const byPriority = (x, y) => (x.priority ?? 100) - (y.priority ?? 100);
+  const free = pool.filter((m) => m.tier === "free").sort(byPriority);
+  const paid = pool.filter((m) => m.tier === "paid").sort(byPriority);
   // 深度任务：DeepSeek 优先；轻量任务：免费优先，付费兜底。
   return task === "deep" ? paid.concat(free) : free.concat(paid);
 }
@@ -342,7 +356,7 @@ export async function aiChat(env, args) {
   let fellBack = false;
 
   if (!list.length) {
-    return { ok: false, code: "no_route", task, attempts: [], detail: "没有符合任务与隐私约束的模型" };
+    return { ok: false, code: "no_route", task, attempts: [], detail: "没有符合任务与隐私约束的模型", user_message: "服务端还没有配置可用的模型通道；请先在「我的 → 模型与服务」查看配置。" };
   }
 
   const limits = budgetLimits(env);

@@ -82,6 +82,32 @@ try {
     }
   });
 
+  await t("智谱两条都失败时，第三个尝试是已配置的 OpenRouter", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body || "{}");
+      calls.push({ url: String(url), model: body.model });
+      if (String(url).indexOf("open.bigmodel.cn") >= 0) {
+        return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ model: "google/gemma-4-31b-it:free", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = {
+        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        OPENROUTER_API_KEY: "or-key", OPENROUTER_MODEL: "google/gemma-4-31b-it:free",
+        AI_ALLOW_THIRD_PARTY_GENERAL: "1"
+      };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "openrouter");
+      assert.deepEqual(calls.map((c) => c.model), ["glm-5.3-flash", "glm-5.3-flashx", "google/gemma-4-31b-it:free"]);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
   await t("未开启第三方通用开关时，智谱不会参与路由", async () => {
     const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
     const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });

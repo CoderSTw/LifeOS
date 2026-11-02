@@ -14,6 +14,7 @@
 //   只有显式 systemDocs() / include_system=1 才返回，默认档案库列表里不再混排。
 
 import { credibility, documentCredibility, CRED_LABEL } from "./credibility.js";
+import { detectFactIntent, factTerms } from "./personal-facts.js";
 
 const ARCHIVE_LIMIT_MAX = 100;
 const PAGE_MAX = 200;
@@ -46,7 +47,6 @@ export { CRED_LABEL };
 
 export function createMobileArchive(deps) {
   const { json, err, callTool, inboxNow, inboxRetry, mobileRateLimit } = deps;
-
   const one = (env, sql, binds) => {
     const st = binds && binds.length ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
     return st.first().catch(() => null);
@@ -340,35 +340,72 @@ export function createMobileArchive(deps) {
     const q = (url.searchParams.get("q") || "").trim().slice(0, 60);
     if (!q) return err("missing_field", 400, { field: "q" });
     const per = clampInt(url.searchParams.get("per_group"), 6, 20);
-    const l = like(q);
+    // 自然语言问句先识别意图，再用档案里的真实说法去检索；
+    // 不能拿整句「我什么时候上的大学」去做 LIKE，那永远撞不上结构化字段。
+    const intent = detectFactIntent(q);
+    const terms = [...new Set((intent ? factTerms(intent.key, q) : [q]).map((t) => String(t || "").trim()).filter(Boolean))].slice(0, 6);
+    const useTerms = terms.length ? terms : [q];
+    const orLike = (cols, ts) => {
+      const parts = [], binds = [];
+      ts.forEach((t) => cols.forEach((c) => { parts.push(c + " LIKE ?"); binds.push(like(t)); }));
+      return { sql: parts.length ? "(" + parts.join(" OR ") + ")" : "1=0", binds };
+    };
+    const wRaw = orLike(["content"], useTerms);
+    const wFacts = orLike(["title", "notes"], useTerms);
+    const wPersons = orLike(["canonical_name", "display_name", "relation", "aliases_json"], useTerms);
+    const wPlaces = orLike(["name", "location"], useTerms);
+    const wDocs = orLike(["title", "path", "body_md"], useTerms);
+    const wAnalysis = orLike(["title", "body_md"], useTerms);
+    const wEvidence = orLike(["title", "notes"], useTerms);
+    const wConflicts = orLike(["previous_claim", "current_claim"], useTerms);
 
     const raw = await all(env,
-      "SELECT inbox_id, content, received_at, needs_user_action FROM lifeos_inbox WHERE content LIKE ?1" +
-      " ORDER BY received_at DESC LIMIT " + per, [l]);
+      "SELECT inbox_id, content, received_at, needs_user_action FROM lifeos_inbox WHERE " + wRaw.sql +
+      " ORDER BY received_at DESC LIMIT " + per, wRaw.binds);
     const facts = await all(env,
       "SELECT event_id, title, date, date_precision, status, provenance, confidence, category," +
-      " substr(notes,1,160) AS excerpt FROM lifeos_event WHERE deleted_at IS NULL AND (title LIKE ?1 OR notes LIKE ?1)" +
-      " ORDER BY date IS NULL, date DESC LIMIT " + per, [l]);
+      " substr(notes,1,160) AS excerpt FROM lifeos_event WHERE deleted_at IS NULL AND " + wFacts.sql +
+      " ORDER BY date IS NULL, date DESC LIMIT " + per, wFacts.binds);
     const persons = await all(env,
       "SELECT per_id, canonical_name, display_name, relation, status, provenance, confidence FROM lifeos_person" +
-      " WHERE deleted_at IS NULL AND (canonical_name LIKE ?1 OR display_name LIKE ?2 OR relation LIKE ?3 OR aliases_json LIKE ?4)" +
-      " LIMIT " + per, [l, l, l, l]);
+      " WHERE deleted_at IS NULL AND " + wPersons.sql + " LIMIT " + per, wPersons.binds);
     const places = await all(env,
-      "SELECT plc_id, name, place_type, location, period FROM lifeos_place WHERE name LIKE ?1 OR location LIKE ?2 LIMIT " + per, [l, l]);
+      "SELECT plc_id, name, place_type, location, period FROM lifeos_place WHERE " + wPlaces.sql + " LIMIT " + per, wPlaces.binds);
     const docs = await all(env,
       "SELECT doc_id, title, path, category, doc_kind, body_included, adoption_status FROM lifeos_document" +
-      " WHERE deleted_at IS NULL AND doc_kind<>'system' AND (title LIKE ?1 OR path LIKE ?2 OR body_md LIKE ?3)" +
-      " ORDER BY updated_at DESC LIMIT " + per, [l, l, l]);
+      " WHERE deleted_at IS NULL AND doc_kind<>'system' AND " + wDocs.sql +
+      " ORDER BY updated_at DESC LIMIT " + per, wDocs.binds);
     const analysis = await all(env,
       "SELECT doc_id, title, category, doc_kind, body_included FROM lifeos_document" +
       " WHERE deleted_at IS NULL AND doc_kind='human' AND (category LIKE '%自我认识%' OR title LIKE '%分析%' OR title LIKE '%报告%')" +
-      " AND (title LIKE ?1 OR body_md LIKE ?2) LIMIT " + per, [l, l]);
+      " AND " + wAnalysis.sql + " LIMIT " + per, wAnalysis.binds);
     const evidence = await all(env,
-      "SELECT evd_id, title, evidence_type, date, original_location FROM lifeos_evidence WHERE title LIKE ?1 OR notes LIKE ?2 LIMIT " + per, [l, l]);
+      "SELECT evd_id, title, evidence_type, date, original_location FROM lifeos_evidence WHERE " + wEvidence.sql + " LIMIT " + per, wEvidence.binds);
     const conflicts = await all(env,
       "SELECT conflict_key, entity_type, entity_id, previous_claim, current_claim FROM lifeos_conflict" +
-      " WHERE resolution_status='open' AND (previous_claim LIKE ?1 OR current_claim LIKE ?2) LIMIT " + per, [l, l]);
+      " WHERE resolution_status='open' AND " + wConflicts.sql + " LIMIT " + per, wConflicts.binds);
 
+    // 意图命中时，直接给出结构化事实层的答案（与 AI 助理同一套逻辑），再附关键词结果。
+    let answer = null;
+    if (intent && typeof deps.personalFacts === "function") {
+      try {
+        const pf = deps.personalFacts(env);
+        const r = intent.key === "age"
+          ? await pf.answerAge(false)
+          : (intent.key === "birth" ? await pf.answerAge(true) : await pf.answerFact(intent.key, q));
+        if (r) {
+          const ev = (r.evidence && r.evidence.length ? r.evidence : (r.items || [])).slice(0, 6).map((e) => ({
+            id: e.id, title: e.title || e.name, date: e.date, table: e.table || e.tbl, tier: e.tier || e.status,
+            provenance: e.provenance || ""
+          }));
+          answer = {
+            tier: r.tier, statement: r.statement, uncertainty: r.uncertainty || "",
+            conflict_note: r.conflict_note || "",
+            next: r.next || [], searched: r.searched || [], evidence: ev
+          };
+        }
+      } catch (e) { answer = { tier: "error", statement: "结构化事实检索暂时失败：" + String(e).slice(0, 80), evidence: [] }; }
+    }
     const mapEvent = (e) => {
       const c = credibility(e);
       return {
@@ -379,6 +416,12 @@ export function createMobileArchive(deps) {
     };
     return json({
       ok: true, query: q, per_group: per, took_ms: Date.now() - started,
+      intent: intent ? { key: intent.key, label: intent.label } : null,
+      searched_terms: useTerms,
+      answer,
+      note: intent
+        ? "已先按问题意图检索结构化字段（" + useTerms.join("、") + "），再附上关键词命中的原始资料。"
+        : "口径：只在云端已入库的正文与标题里检索。检索不到不等于没发生，只说明这条资料还没进云端。",
       groups: [
         { key: "facts", label: "直接事实", note: "已登记的人生事件；点进去可看来源与相关人物。", items: (facts.results || []).map(mapEvent) },
         {
@@ -594,7 +637,7 @@ export function createMobileArchive(deps) {
     const rows = await all(env,
       "SELECT inbox_id, status, source_platform, received_at, processed_at, attempts, error," +
       " linked_entity_type, linked_entity_id, raw_state, needs_user_action, user_action," +
-      " length(content) AS content_len" +
+      " substr(content,1,120) AS excerpt, length(content) AS content_len" +
       " FROM lifeos_inbox ORDER BY received_at DESC LIMIT 30");
     const list2 = (rows.results || []).map((r) => {
       // 能在云端读到这一行，就说明原话已经保存成功；整理失败不等于没保存。

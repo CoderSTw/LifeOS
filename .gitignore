@@ -90,3 +90,6 @@ Phase4/sql8/
 # Phase 4 验收产物：v4_docs.json / v4_events.json / kv/*.json 均为真实档案快照，
 # 可由脚本重新生成，不入库
 Phase4/output/
+
+# UX 2.0 本地验收证据（截图、浏览器配置、一次性脚本，不入库）
+diag/

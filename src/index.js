@@ -43,7 +43,8 @@ import { MODEL_GUIDE, guideSummary } from "./model-guide.js";
 
 // 档案库接口的依赖装配（函数声明已提升，可在此安全引用）
 const archive = createMobileArchive({
-  json, err, callTool, inboxNow, inboxRetry, mobileRateLimit
+  json, err, callTool, inboxNow, inboxRetry, mobileRateLimit,
+  personalFacts: (e) => personalFactsFor(e)
 });
 // 确认队列的依赖装配
 const review = createMobileReview({
@@ -700,10 +701,17 @@ function aiAvailable(env) {
 
 // 兼容旧签名：内部改由 Gateway 统一路由（免费优先 / 深度走 DeepSeek / 隐私闸门）。
 // opts: { task:'light'|'deep'|'classify', archiveContext:boolean, timeoutMs }
+// 模型提示最小化：身份证号/手机号在进入任何模型前先打码；原始值仍留在 D1，不写日志。
+function maskSensitiveText(t) {
+  return String(t == null ? "" : t)
+    .replace(/\d{17}[\dXx]/g, (m) => m.slice(0, 4) + "**********" + m.slice(-4))
+    .replace(/\b1[3-9]\d{9}\b/g, (m) => m.slice(0, 3) + "****" + m.slice(-4));
+}
+
 async function aiChatJson(env, system, user, maxTokens = 1500, opts = {}) {
   const r = await aiChat(env, {
     task: opts.task || "deep",
-    system, user, maxTokens,
+    system: maskSensitiveText(system), user: maskSensitiveText(user), maxTokens,
     archiveContext: opts.archiveContext !== false,
     json: opts.json !== false,
     timeoutMs: opts.timeoutMs
@@ -2988,9 +2996,12 @@ async function assistantLightGeneral(env, question, history) {
   // 有些免费模型会把推理步骤当答案返回；重试一次严格短提示。
   // 重试失败或重试返回空内容时，仍保留第一次的可用文本，而不是把答案清成空白。
   if (first.ok && looksLikeReasoningDump(first.text, first.json)) {
-    const retry = await aiChatJson(env, ASSISTANT_LIGHT_GENERAL_SYSTEM, "用户：" + question, 500, { task: "light", json: false, timeoutMs: 20000 });
-    if (retry.ok) { ai = Object.assign({}, retry, { retried_strict: true }); }
-    else ai = Object.assign({}, first, { retried_strict: false, retry_failed: retry.code || "retry_failed" });
+    const retry = await aiChatJson(env, ASSISTANT_GENERAL_STRICT_SYSTEM, "用户：" + question, 500, { task: "light", timeoutMs: 20000 });
+    if (retry.ok && !looksLikeReasoningDump(retry.text, retry.json)) {
+      ai = Object.assign({}, retry, { retried_strict: true });
+    } else if (retry.ok) {
+      ai = Object.assign({}, first, { retried_strict: true, retry_still_dump: true });
+    } else ai = Object.assign({}, first, { retried_strict: false, retry_failed: retry.code || "retry_failed" });
   }
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -3005,9 +3016,13 @@ async function assistantLightGeneral(env, question, history) {
     const hit = cands.find((x) => typeof x === "string" && x.trim());
     return String(hit || "").slice(0, 1200);
   };
-  const answer = ai.ok ? pickAnswer() : "";
+  const dumpAfterRetry = ai.ok && looksLikeReasoningDump(ai.text, ai.json);
+  let answer = ai.ok ? pickAnswer() : "";
+  if (dumpAfterRetry) {
+    answer = "这次模型只返回了推理过程，没有给出可用答案；这段内容已丢弃，不作为结论。请再发一次，或改用深度模式。";
+  }
   await finishAssistantTask(env, taskId, ai.ok ? "completed" : "failed",
-    String(answer).slice(0, 200), ai.ok ? null : ai.code, { model: ai.model, cost_cny: real.cny });
+    String(answer).slice(0, 200), ai.ok ? null : ai.code, { model: ai.model, cost_cny: real.cny, dump_after_retry: dumpAfterRetry });
   if (!ai.ok) {
     return {
       ok: false, code: ai.code || "ai_error", mode: "light", task_id: taskId,
@@ -3018,10 +3033,10 @@ async function assistantLightGeneral(env, question, history) {
   return {
     ok: true, mode: "light", level: "L1", question, needs_confirmation: false, task_id: taskId,
     answer: String(answer).slice(0, 2500),
-    detail: typeof j.detail === "string" ? j.detail.slice(0, 2000) : "",
+    detail: dumpAfterRetry ? "模型返回的是推理过程，正文已隐藏，不作为结论。" : (typeof j.detail === "string" ? j.detail.slice(0, 2000) : ""),
     evidence: Array.isArray(j.evidence) ? j.evidence.slice(0, 10) : [],
-    uncertainty: typeof j.uncertainty === "string" ? j.uncertainty : "",
-    confidence: ["high", "medium", "low"].includes(j.confidence) ? j.confidence : "medium",
+    uncertainty: dumpAfterRetry ? "这次模型没有给出可用答案；已如实告知，没有编造结论。" : (typeof j.uncertainty === "string" ? j.uncertainty : ""),
+    confidence: dumpAfterRetry ? "low" : (["high", "medium", "low"].includes(j.confidence) ? j.confidence : "medium"),
     recommended_next: Array.isArray(j.recommended_next) ? j.recommended_next.slice(0, 4) : [],
     sources: [], read_sources: [], unreadable_sources: [], context_chars: 0,
     archive_read: false,
@@ -3029,7 +3044,7 @@ async function assistantLightGeneral(env, question, history) {
     free, fell_back: !!ai.fell_back,
     usage: { calls: 1, prompt_tokens: Number((ai.usage || {}).prompt_tokens || 0), completion_tokens: Number((ai.usage || {}).completion_tokens || 0), total_tokens: Number((ai.usage || {}).total_tokens || 0), estimated: !ai.usage },
     cost: { usd: real.usd, cny: real.cny, basis: free ? "free" : (ai.usage ? "api_usage" : "estimated"), note: free ? "免费模型完成，零费用" : "一次调用" },
-    note: "通用问题快速通道：没有读取你的个人档案，也没花钱。"
+    note: free ? "通用问题快速通道：没有读取你的个人档案，由免费模型完成。" : "通用问题快速通道：没有读取你的个人档案；本次走付费通道，实际金额见气泡下方。"
   };
 }
 
@@ -4132,7 +4147,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: env.SERVICE_NAME || "lifeos-mvp",
-        version: "1.2.0-v6-authority",
+        version: "1.3.0-ux2",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料
@@ -4168,6 +4183,7 @@ async function handleRequest(request, env, requestId) {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileIcon();
     }
+    if (path === "/favicon.ico") return new Response(null, { status: 204 });
     if (path.startsWith("/m/api/")) {
       const ma = await mobileAuthorize(env, request);
       if (!ma.ok) {

@@ -118,10 +118,15 @@ export function intentTitleExclude(intentKey) {
 function inferFromEvidence(items) {
   const gaokao = items.filter((i) => /高考|成绩/.test(String(i.name || "")));
   const enroll = items.filter((i) => /入学|大学|口述/.test(String(i.name || "")));
-  const years = [...new Set(gaokao.concat(enroll).map((i) => String(i.date || "").slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))];
+  // 只用带年份的条目做推算与引用；没有日期的报告不能拿来当入学时间依据。
+  const cited = gaokao.concat(enroll).filter((i) => /^\d{4}/.test(String(i.date || "")));
+  const years = [...new Set(cited.map((i) => String(i.date || "").slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))];
   if (!years.length) return null;
   const y = years.sort()[0];
-  return "档案里没有单独的「大学入学」事件，但证据层有 " + gaokao.concat(enroll).map((i) => i.id + "《" + i.name + "》" + (i.date || "")).join("、") +
+  // 只引用最关键的一条证据；完整证据列表由 answerFact 的 items / sources 呈现，
+  // 避免把一整段 ID 塞进自然语言句子里。
+  const main = cited.filter((i) => /高考|成绩/.test(String(i.name || "")))[0] || cited[0];
+  return "档案里没有单独的「大学入学」事件，但证据层有原始材料 " + main.id + "《" + main.name + "》" + (main.date || "") +
     " → 推算入学时间在 " + y + " 年秋（这是推算，不是档案确认事实）。";
 }
 
@@ -314,10 +319,29 @@ export function createPersonalFacts(deps) {
     const events = keptEvents;
     const confirmedEvents = events.filter((i) => String(i.status) === "confirmed");
     const evidences = others.filter((i) => i.tbl === "lifeos_evidence");
-    const persons = others.filter((i) => i.tbl === "lifeos_person");
+    const personsAll = others.filter((i) => i.tbl === "lifeos_person");
+    // 问父母时只取直接父母，不把「母亲生意合伙人」「姑妈」等亲属一起端上来
+    const directParents = personsAll.filter((p) => /^(母亲|父亲|妈妈|爸爸|妈|爸)$/.test(String(p.kind || "").trim()));
+    const persons = directParents.length ? directParents : personsAll;
     const docs = others.filter((i) => i.tbl === "lifeos_document");
     let tier = "evidence_only", statement;
-    if (persons.length) {
+    // 「什么时候上大学」：如果只找到毕业记录，不能把毕业时间当入学时间。
+    // 先给出按证据推算的入学时间，并明确这是推算；毕业记录只作为相邻时间佐证。
+    let schoolLead = null;
+    if (intentKey === "school_start" && !persons.length) {
+      const hasEnroll = confirmedEvents.some((e) => /入学|录取|考入|上大学|大学.*就读/.test(String(e.name || "")));
+      const inferred = hasEnroll ? null : inferFromEvidence(others.concat(events));
+      if (inferred) schoolLead = inferred;
+    }
+    if (schoolLead) {
+      tier = "evidence_only";
+      const grads = confirmedEvents.filter((e) => /毕业/.test(String(e.name || "")) && e.date);
+      statement = (/大学入学/.test(schoolLead) ? schoolLead : ("档案里没有单独的「大学入学」事件。" + schoolLead)) +
+        (grads.length
+          ? "\n另有已确认的毕业记录（这是毕业时间，不是入学时间）：" +
+            grads.map((e) => e.date + (e.precision && e.precision !== "day" ? "（" + e.precision + "）" : "") + " " + e.name).join("；")
+          : "");
+    } else if (persons.length) {
       tier = "confirmed";
       statement = persons.map((p) => "档案登记：" + p.kind + " = " + p.name + "（" + p.id + "，来源 " + (p.provenance || "未标") + "）").join("；");
     } else if (confirmedEvents.length) {
@@ -339,15 +363,17 @@ export function createPersonalFacts(deps) {
       statement = "只在档案正文里找到相关表述：" + docs.slice(0, 3).map((d) => d.name).join("；");
     }
     if (offTopic > 0) statement += "\n（另有 " + offTopic + " 条关键词命中但主题不符的事件，已排除，不拿来凑答案）";
-    // 问"什么时候上大学"而档案里只有毕业/证据时，补一句可推算的入学时间，并标推算
-    if (intentKey === "school_start" && evidences.length) {
+    // 兜底：没有走上面的专门分支时，仍补一句可推算的入学时间
+    if (intentKey === "school_start" && !schoolLead && evidences.length) {
       const inferred = inferFromEvidence(others.concat(events));
       if (inferred && !/入学时间在/.test(statement)) statement += "\n" + inferred;
     }
-    const indirect = tier === "evidence_only" || tier === "text_only";
+    const indirect = tier === "evidence_only" || tier === "text_only" || !!schoolLead;
     return {
       tier, statement, items: scoped,
-      uncertainty: indirect
+      uncertainty: schoolLead
+        ? "入学时间是按证据（高考/学制）推算，不当作已确认事实；毕业记录只能说明毕业时间。"
+        : indirect
         ? "这条属于「有证据/正文支持但未整理成已确认事件」，我按推算或线索给你，不当作已确认事实。"
         : (tier === "pending" ? "事件状态不是 confirmed，需你在待确认里定夺后才算事实。" : ""),
       searched: terms,

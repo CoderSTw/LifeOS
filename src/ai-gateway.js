@@ -162,9 +162,9 @@ function deepSeekConfig(env) {
 }
 
 function openaiCompatConfig(env, provider) {
-  const key = String(env[p.provider.keyEnv] || "").trim();
+  const key = String(env[provider.keyEnv] || "").trim();
   if (!key) return null;
-  const base = String(env[p.baseEnv] || "").trim().replace(/\/+$/, "") || defaultBase(provider);
+  const base = String(env[provider.baseEnv] || "").trim().replace(/\/+$/, "") || defaultBase(provider);
   return { base, key };
 }
 function defaultBase(p) {
@@ -511,5 +511,36 @@ export async function aiStatus(env) {
     registry: AI_MODEL_POOL.map((m) => ({
       provider: m.provider, model: m.model, tier: m.tier, tasks: m.tasks, archive_allowed: m.archiveAllowed
     }))
+  };
+}
+
+// 只测试一个已配置的提供商，不参与任务路由、不读取档案。
+// 用途：模型与服务页的「测试连接」；合成提示词，成功与否都返回真实错误。
+export async function probeProvider(env, providerId) {
+  const cand = AI_MODEL_POOL.find((m) => m.provider === providerId);
+  if (!cand) return { ok: false, code: "unknown_provider", provider: providerId };
+  const res = await callCandidate(env, cand, {
+    task: "light",
+    system: "你是连通性探针。只输出一句不超过 10 个字的中文，不要解释。",
+    user: "合成测试文本（不含任何个人档案）：请回复「连接正常」。",
+    maxTokens: 256,
+    json: false,
+    timeoutMs: 20000
+  });
+  const u = res.usage || null;
+  await logUsage(env, {
+    id: usageId(), ts: new Date().toISOString(), provider: providerId, model: res.model_id || cand.model,
+    task: "probe", ok: !!res.ok, http_status: res.http_status || (res.ok ? 200 : null),
+    error_code: res.code || null,
+    prompt_tokens: u && u.prompt_tokens, completion_tokens: u && u.completion_tokens,
+    cache_hit_tokens: u && u.cache_hit_tokens, cache_miss_tokens: u && u.cache_miss_tokens,
+    token_source: u ? "api_usage" : "unavailable",
+    free: cand.tier === "free", cost_usd: 0, cost_cny: 0, cost_basis: cand.tier === "free" ? "free" : "estimated",
+    fell_back: false, attempts: 1, latency_ms: res.latency_ms || null
+  });
+  return {
+    ok: !!res.ok, provider: providerId, model: res.model_id || cand.model,
+    tier: cand.tier, code: res.code || null, detail: res.detail || null,
+    latency_ms: res.latency_ms || null, usage: u
   };
 }

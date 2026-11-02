@@ -804,7 +804,7 @@ export function createMobileArchive(deps) {
     const noDatePrecision = await one(env, "SELECT COUNT(*) AS n FROM lifeos_event WHERE deleted_at IS NULL AND (date_precision IS NULL OR date_precision='' OR date_precision='unknown')");
     let usage = { calls: 0, paid_cny: 0 };
     try {
-      const u = await one(env, "SELECT COUNT(*) AS calls, COALESCE(SUM(cost_cny),0) AS paid_cny FROM lifeos_ai_usage WHERE created_at >= date('now','-1 day')");
+      const u = await one(env, "SELECT COUNT(*) AS calls, COALESCE(SUM(cost_cny),0) AS paid_cny FROM lifeos_ai_usage WHERE substr(ts,1,10) >= date('now','-1 day')");
       usage = { calls: (u && u.calls) || 0, paid_cny: Number((u && u.paid_cny) || 0) };
     } catch { /* 用量表还没建时不阻断健康检查 */ }
     let heartbeat = null;

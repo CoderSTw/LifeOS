@@ -3058,6 +3058,35 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
           card.appendChild(el('div', 'hint', m.quota.text));
           card.appendChild(el('div', 'quiet', m.usage_today.label));
           if (m.missing && m.missing.length) card.appendChild(el('div', 'hint', '缺少：' + m.missing.join('、')));
+          if (m.configured && m.free) {
+            var tr = el('div', 'toolbar');
+            var tb = el('button', 'ghost', '测试连接');
+            tb.type = 'button';
+            var tout = el('span', 'quiet', '');
+            tb.addEventListener('click', function () {
+              tb.disabled = true;
+              tb.textContent = '测试中…';
+              tout.textContent = '';
+              api('/m/api/models/test', { method: 'POST', body: JSON.stringify({ provider: m.provider }) })
+                .then(function (r) {
+                  tb.textContent = '再测一次';
+                  tb.disabled = false;
+                  tout.textContent = r.ok
+                    ? ('连接正常 · ' + (r.model || '') + ' · ' + (r.latency_ms || 0) + 'ms' + (r.usage && r.usage.total_tokens ? (' · ' + r.usage.total_tokens + ' tokens') : ''))
+                    : ('连接失败：' + (r.code || '未知') + (r.detail ? ('　' + String(r.detail).slice(0, 120)) : ''));
+                  tout.className = 'quiet' + (r.ok ? '' : ' msg err');
+                })
+                .catch(function (e2) {
+                  tb.textContent = '再测一次';
+                  tb.disabled = false;
+                  tout.textContent = '测试失败：' + e2.message;
+                  tout.className = 'quiet msg err';
+                });
+            });
+            tr.appendChild(tb);
+            card.appendChild(tr);
+            card.appendChild(tout);
+          }
           if (!m.configured) {
             var g = el('button', 'ghost', '如何配置 ' + m.provider_name);
             g.type = 'button';

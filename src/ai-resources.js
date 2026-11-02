@@ -92,13 +92,13 @@ export const AI_RESOURCE_CATALOG = [
     resource_key: "zhipu",
     provider: "zhipu",
     name: "智谱 BigModel",
-    cls: "A", official: 1, has_api: 1, needs_key: 1, free: 1, status: "unverified",
-    quota_source: "unknown", quota_total: null, quota_unit: null, quota_period: null,
-    verified_source: "", last_verified_at: "2026-11-01",
+    cls: "A", official: 1, has_api: 1, needs_key: 1, free: 1, status: "available",
+    quota_source: "account_gift", quota_total: null, quota_unit: null, quota_period: null,
+    verified_source: "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash", last_verified_at: "2026-11-02",
     checkin_supported: "待核实", checkin_cycle: "待核实", checkin_method: "manual", auto_claim_allowed: 0,
-    claim_url: "", archive_allowed: 0, kv_context_allowed: 0, privacy_risk: "high",
+    claim_url: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys", archive_allowed: 0, kv_context_allowed: 0, privacy_risk: "high",
     source_url: "https://open.bigmodel.cn/pricing/",
-    notes: "免费体验额度的适用范围与有效期未逐项核实；实名要求未知，不假设可用。"
+    notes: "2026-11-02 账户内确认有多项赠送额度（基础调用 / GLM-5.3-Flash / FlashX / 搜索 / 基础 tokens），具体余额与到期日以智谱控制台为准；已完成一次无档案连通测试。"
   },
   {
     resource_key: "alibaba_bailian",

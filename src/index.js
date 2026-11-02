@@ -14,7 +14,7 @@ import {
   topicTerms as assistantTopicTerms, relevantSources as assistantRelevantSources
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
-import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS } from "./ai-gateway.js";
+import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
@@ -3479,7 +3479,7 @@ async function modelsOverviewEndpoint(env) {
     const r = await env.DB.prepare(
       "SELECT provider, COUNT(*) AS calls, COALESCE(SUM(prompt_tokens+completion_tokens),0) AS tokens, " +
       "COALESCE(SUM(cost_cny),0) AS cny FROM lifeos_ai_usage " +
-      "WHERE created_at >= date('now','-1 day') GROUP BY provider").all();
+      "WHERE substr(ts,1,10) >= date('now','-1 day') GROUP BY provider").all();
     usage = r.results || [];
   } catch { usage = []; }
   const useBy = {};
@@ -3499,6 +3499,8 @@ async function modelsOverviewEndpoint(env) {
         text: "免费额度 10,000 Neurons/天（官方值）；实时余量请看 Cloudflare 控制台",
         unit: "Neurons", period: "day", source: "provider_api"
       };
+    } else if (m.provider === "zhipu") {
+      quota = { kind: "unknown", text: "赠送额度与到期日以智谱控制台为准；LifeOS 不代查余额" };
     } else if (m.provider === "deepseek") {
       quota = { kind: "unknown", text: "暂无额度数据（付费按账号余额，LifeOS 不代查）" };
     } else {
@@ -3510,7 +3512,9 @@ async function modelsOverviewEndpoint(env) {
       : "未配置";
     rows.push({
       key: m.provider + ":" + m.model,
-      name: m.display,
+      name: (m.needsModelEnv && String(env[m.needsModelEnv] || "").trim())
+        ? (p.name + " · " + String(env[m.needsModelEnv]).trim())
+        : m.display,
       provider: m.provider,
       provider_name: p.name || m.provider,
       tier: m.tier,
@@ -3549,6 +3553,26 @@ async function modelsOverviewEndpoint(env) {
     budget: status.budget || null,
     note: "同一提供商的多个模型共用一份 Key；配置状态按提供商的真实绑定与 Secret 判定，不写死名单。"
   });
+}
+
+// 模型与服务页的「测试连接」：只测指定提供商，合成提示词，不读档案。
+// 免费提供商可直接测；付费提供商必须显式 authorized，避免测试产生未授权费用。
+async function modelTestEndpoint(request, env) {
+  const rl = await mobileRateLimit(env, request, "model_test", 6);
+  if (!rl.allowed) return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  let body;
+  try { body = await request.json(); } catch { return err("invalid_json", 400); }
+  const providerId = String(body.provider || "").trim().slice(0, 40);
+  if (!providerId) return err("missing_field", 400, { field: "provider" });
+  const status = await aiStatus(env).catch(() => ({ providers: [] }));
+  const p = (status.providers || []).find((x) => x.id === providerId);
+  if (!p) return err("unknown_provider", 404, { provider: providerId });
+  if (!p.configured) return err("not_configured", 400, { provider: providerId, missing: p.missing || [] });
+  if (p.paid && body.authorized !== true) {
+    return err("needs_authorization", 409, { provider: providerId, detail: "付费模型测试会产生真实费用，需要显式授权" });
+  }
+  const r = await probeProvider(env, providerId);
+  return json(Object.assign({ provider: providerId, provider_name: p.name, archive_allowed: !!p.archive_allowed, probe: "synthetic-no-personal-data" }, r));
 }
 
 // V5.2 §8 · 模型配置向导：官方入口 + 资格与付费条件 + 与代码一致的 Secret 名称与命令。
@@ -4255,6 +4279,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/review/history" && method === "GET") return review.history(env, url);
       // V5.1 极简模型页 + V5.2 配置向导
       if (path === "/m/api/models/overview" && method === "GET") return modelsOverviewEndpoint(env);
+      if (path === "/m/api/models/test" && method === "POST") return modelTestEndpoint(request, env);
       if (path === "/m/api/models/guide" && method === "GET") return modelGuideEndpoint(env, url);
       // V5.2 系统检查（只报告，不修改）
       if (path === "/m/api/system/checks" && method === "GET") return archive.healthChecks(env);

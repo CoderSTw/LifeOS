@@ -177,7 +177,7 @@ export const MODEL_GUIDE = {
     archive_allowed: false,
     conditions: {
       signup: "需要注册并完成实名认证（官方文档要求）",
-      free: "官方提供体验额度，具体数量与有效期 —— 待核实",
+      free: "官方提供体验/赠送额度；具体余额与有效期以智谱控制台为准（2026-11-02 账户内可见多项赠送）",
       paid: "按 Token 或套餐计费",
       limits: "按套餐与模型限流，以官方文档为准",
       eligibility: "实名认证是前置条件，不做绕过",

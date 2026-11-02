@@ -3,7 +3,8 @@
 // 覆盖一个真实缺陷：openaiCompatConfig 曾把参数 provider 写成未定义的 p，
 // 导致智谱等通道一配置好就 500；这里锁住 key/base/model 的读取。
 import assert from "node:assert/strict";
-import { probeProvider } from "../src/ai-gateway.js";
+import { probeProvider, aiChat } from "../src/ai-gateway.js";
+import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -33,6 +34,59 @@ try {
     assert.equal(seen.body.model, "glm-5.3-flash");
     assert.equal(r.provider, "zhipu");
     assert.equal(r.tier, "free");
+  });
+
+  await t("轻量免费池把智谱 Flash 排第一、FlashX 排第二", async () => {
+    assert.equal(AI_MODEL_POOL[0].provider, "zhipu");
+    assert.equal(AI_MODEL_POOL[0].model, "env:ZHIPU_MODEL");
+    assert.equal(AI_MODEL_POOL[1].provider, "zhipu");
+    assert.equal(AI_MODEL_POOL[1].model, "env:ZHIPU_MODEL_FALLBACK");
+    const list = modelsForTask("light", { archiveContext: false });
+    assert.equal(list[0].model, "env:ZHIPU_MODEL");
+    assert.equal(list[1].model, "env:ZHIPU_MODEL_FALLBACK");
+  });
+
+  await t("带档案上下文时智谱被排除（不读档案）", async () => {
+    const list = modelsForTask("light", { archiveContext: true });
+    assert.equal(list.some((m) => m.provider === "zhipu"), false);
+  });
+
+  await t("探针可以指定 FlashX，而不是永远测 Flash", async () => {
+    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    seen = null;
+    const r = await probeProvider(env, "zhipu", "env:ZHIPU_MODEL_FALLBACK");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.body.model, "glm-5.3-flashx");
+  });
+
+  await t("Flash 被服务端拒绝时同一请求自动改用 FlashX", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body || "{}");
+      calls.push(body.model);
+      if (body.model === "glm-5.3-flash") {
+        return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ model: "glm-5.3-flashx", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4", ENVIRONMENT: "test", AI_ALLOW_THIRD_PARTY_GENERAL: "1" };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "zhipu");
+      assert.equal(r.model, "glm-5.3-flashx");
+      assert.deepEqual(calls.slice(0, 2), ["glm-5.3-flash", "glm-5.3-flashx"]);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
+  await t("未开启第三方通用开关时，智谱不会参与路由", async () => {
+    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+    assert.equal(r.ok, false);
+    assert.equal((r.attempts || []).some((a) => a.provider === "zhipu"), false);
   });
 
   await t("缺少 Key 时明确返回 key_not_configured，而不是抛 500", async () => {

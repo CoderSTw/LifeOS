@@ -516,9 +516,10 @@ export async function aiStatus(env) {
 
 // 只测试一个已配置的提供商，不参与任务路由、不读取档案。
 // 用途：模型与服务页的「测试连接」；合成提示词，成功与否都返回真实错误。
-export async function probeProvider(env, providerId) {
-  const cand = AI_MODEL_POOL.find((m) => m.provider === providerId);
-  if (!cand) return { ok: false, code: "unknown_provider", provider: providerId };
+export async function probeProvider(env, providerId, modelKey) {
+  const wanted = String(modelKey || "").trim();
+  const cand = AI_MODEL_POOL.find((m) => m.provider === providerId && (!wanted || m.model === wanted));
+  if (!cand) return { ok: false, code: wanted ? "unknown_model" : "unknown_provider", provider: providerId };
   const res = await callCandidate(env, cand, {
     task: "light",
     system: "你是连通性探针。只输出一句不超过 10 个字的中文，不要解释。",

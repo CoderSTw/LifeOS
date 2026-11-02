@@ -2991,12 +2991,12 @@ async function assistantLightGeneral(env, question, history) {
       archive_read: false, free: false
     };
   }
-  const first = await aiChatJson(env, ASSISTANT_LIGHT_GENERAL_SYSTEM, userMsg, 700, { task: "light", json: false, timeoutMs: 25000 });
+  const first = await aiChatJson(env, ASSISTANT_LIGHT_GENERAL_SYSTEM, userMsg, 700, { task: "light", json: false, archiveContext: false, timeoutMs: 25000 });
   let ai = first;
   // 有些免费模型会把推理步骤当答案返回；重试一次严格短提示。
   // 重试失败或重试返回空内容时，仍保留第一次的可用文本，而不是把答案清成空白。
   if (first.ok && looksLikeReasoningDump(first.text, first.json)) {
-    const retry = await aiChatJson(env, ASSISTANT_GENERAL_STRICT_SYSTEM, "用户：" + question, 500, { task: "light", timeoutMs: 20000 });
+    const retry = await aiChatJson(env, ASSISTANT_GENERAL_STRICT_SYSTEM, "用户：" + question, 500, { task: "light", archiveContext: false, timeoutMs: 20000 });
     if (retry.ok && !looksLikeReasoningDump(retry.text, retry.json)) {
       ai = Object.assign({}, retry, { retried_strict: true });
     } else if (retry.ok) {
@@ -3488,8 +3488,11 @@ async function modelsOverviewEndpoint(env) {
   const rows = [];
   for (const m of AI_MODEL_POOL) {
     const p = byId[m.provider] || {};
-    const configured = !!p.configured;
-    const missing = p.missing || [];
+    const cat = (AI_RESOURCE_CATALOG || []).find((c) => c.provider === m.provider);
+    const envModel = m.needsModelEnv ? String(env[m.needsModelEnv] || "").trim() : "";
+    const configured = !!p.configured && (!m.needsModelEnv || !!envModel);
+    const missing = (p.missing || []).slice();
+    if (m.needsModelEnv && !envModel) missing.push(m.needsModelEnv);
     const u = useBy[m.provider] || {};
     let quota = { kind: "unknown", text: "暂无额度数据" };
     if (!configured) quota = { kind: "not_configured", text: "未配置" };
@@ -3504,7 +3507,6 @@ async function modelsOverviewEndpoint(env) {
     } else if (m.provider === "deepseek") {
       quota = { kind: "unknown", text: "暂无额度数据（付费按账号余额，LifeOS 不代查）" };
     } else {
-      const cat = (AI_RESOURCE_CATALOG || []).find((c) => c.provider === m.provider);
       quota = { kind: "unknown", text: (cat && cat.status === "unverified") ? "暂无额度数据（官方额度待核实）" : "暂无额度数据" };
     }
     const stateLabel = configured
@@ -3512,9 +3514,8 @@ async function modelsOverviewEndpoint(env) {
       : "未配置";
     rows.push({
       key: m.provider + ":" + m.model,
-      name: (m.needsModelEnv && String(env[m.needsModelEnv] || "").trim())
-        ? (p.name + " · " + String(env[m.needsModelEnv]).trim())
-        : m.display,
+      model: m.model,
+      name: envModel ? (p.name + " · " + envModel) : m.display,
       provider: m.provider,
       provider_name: p.name || m.provider,
       tier: m.tier,
@@ -3524,6 +3525,8 @@ async function modelsOverviewEndpoint(env) {
       state_label: stateLabel,
       missing,
       quota,
+      expires_at: (cat && cat.expires_at) || null,
+      expires_note: (cat && cat.expires_note) || null,
       usage_today: {
         calls: Number(u.calls || 0),
         tokens: Number(u.tokens || 0),
@@ -3571,7 +3574,8 @@ async function modelTestEndpoint(request, env) {
   if (p.paid && body.authorized !== true) {
     return err("needs_authorization", 409, { provider: providerId, detail: "付费模型测试会产生真实费用，需要显式授权" });
   }
-  const r = await probeProvider(env, providerId);
+  const modelKey = String(body.model || "").trim().slice(0, 80);
+  const r = await probeProvider(env, providerId, modelKey);
   return json(Object.assign({ provider: providerId, provider_name: p.name, archive_allowed: !!p.archive_allowed, probe: "synthetic-no-personal-data" }, r));
 }
 

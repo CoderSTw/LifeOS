@@ -90,6 +90,18 @@ export const AI_PROVIDERS = {
 // Workers AI 模型 id 取自 2026-11-01 的官方目录（wrangler ai models list）。
 export const AI_MODEL_POOL = [
   {
+    provider: "zhipu", model: "env:ZHIPU_MODEL", display: "智谱 BigModel · GLM-5.3-Flash（配置决定）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL", needsBaseEnv: "ZHIPU_API_BASE",
+    note: "优先使用的免费通道；不读档案；服务端拒绝（额度/限流/错误）时自动改用 FlashX。"
+  },
+  {
+    provider: "zhipu", model: "env:ZHIPU_MODEL_FALLBACK", display: "智谱 BigModel · FlashX（配置决定）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL_FALLBACK", needsBaseEnv: "ZHIPU_API_BASE",
+    note: "Flash 额度用尽/被限流时的备用；不读档案。"
+  },
+  {
     provider: "workersai", model: "@cf/zai-org/glm-4.7-flash", display: "GLM-4.7-Flash (Workers AI)",
     tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
     contextChars: 120000, jsonMode: true,
@@ -138,12 +150,6 @@ export const AI_MODEL_POOL = [
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "SILICONFLOW_MODEL", needsBaseEnv: "SILICONFLOW_API_BASE",
     note: "通用问题可用；额度规则与数据条款待核实，不允许读档案。"
-  },
-  {
-    provider: "zhipu", model: "env:ZHIPU_MODEL", display: "智谱 BigModel（配置的模型，需 ZHIPU_API_KEY + ZHIPU_MODEL + ZHIPU_API_BASE）",
-    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
-    contextChars: 40000, jsonMode: true, needsModelEnv: "ZHIPU_MODEL", needsBaseEnv: "ZHIPU_API_BASE",
-    note: "需实名认证；不允许读档案。"
   },
   {
     provider: "alibaba", model: "env:DASHSCOPE_MODEL", display: "阿里云百炼（配置的模型，需 DASHSCOPE_API_KEY + DASHSCOPE_MODEL + DASHSCOPE_API_BASE）",

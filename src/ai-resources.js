@@ -98,6 +98,8 @@ export const AI_RESOURCE_CATALOG = [
     checkin_supported: "待核实", checkin_cycle: "待核实", checkin_method: "manual", auto_claim_allowed: 0,
     claim_url: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys", archive_allowed: 0, kv_context_allowed: 0, privacy_risk: "high",
     source_url: "https://open.bigmodel.cn/pricing/",
+    expires_at: "2026-12-02T12:31:44+08:00",
+    expires_note: "主额度（20 次调用 / GLM-5.3-Flash 15M / FlashX 3M）2026-12-02 到期；搜索 100 次与基础 tokens 2M 于 2027-02-02 到期。",
     notes: "2026-11-02 账户内确认有多项赠送额度（基础调用 / GLM-5.3-Flash / FlashX / 搜索 / 基础 tokens），具体余额与到期日以智谱控制台为准；已完成一次无档案连通测试。"
   },
   {

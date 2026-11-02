@@ -2992,6 +2992,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     var activeBox = el('div');
     activeBox.appendChild(emptyBox('读取当前模型…'));
     box.appendChild(activeBox);
+    var expiryBox = el('div');
+    box.appendChild(expiryBox);
     var budgetBox = el('div');
     box.appendChild(budgetBox);
     var listHost = el('div');
@@ -3017,6 +3019,22 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     });
 
     api('/m/api/models/overview').then(function (d) {
+      // 赠送额度到期提醒：只显示一次，靠近模型列表；7 天内变红
+      expiryBox.textContent = '';
+      var exp = (d.models || []).filter(function (x) { return x.expires_at; })[0];
+      if (exp) {
+        var dt = new Date(exp.expires_at);
+        var days = Math.ceil((dt.getTime() - Date.now()) / 86400000);
+        var line = el('div', 'banner' + (days <= 7 ? ' err' : ''));
+        var eb = el('div');
+        eb.appendChild(el('div', 'b-t', '赠送额度到期提醒'));
+        eb.appendChild(el('div', 'hint', '最近到期：' + String(exp.expires_at).slice(0, 10) +
+          (isFinite(days) ? ('（' + (days > 0 ? days + ' 天后' : '已到期') + '）') : '') +
+          (exp.expires_note ? ('　' + exp.expires_note) : '')));
+        eb.appendChild(el('div', 'quiet', '到期后智谱通道会停用，不会自动切到付费模型；具体余额以智谱控制台为准。'));
+        line.appendChild(eb);
+        expiryBox.appendChild(line);
+      }
       // 预算
       budgetBox.textContent = '';
       var bg = d.budget;
@@ -3067,7 +3085,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
               tb.disabled = true;
               tb.textContent = '测试中…';
               tout.textContent = '';
-              api('/m/api/models/test', { method: 'POST', body: JSON.stringify({ provider: m.provider }) })
+              api('/m/api/models/test', { method: 'POST', body: JSON.stringify({ provider: m.provider, model: m.model }) })
                 .then(function (r) {
                   tb.textContent = '再测一次';
                   tb.disabled = false;

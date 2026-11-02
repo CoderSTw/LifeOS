@@ -3007,7 +3007,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       var card = el('div', 'banner');
       var b = el('div');
       b.appendChild(el('div', 'b-t', '当前使用规则'));
-      b.appendChild(el('div', 'hint', '轻量模式：优先免费池（Workers AI），免费池不可用时才按规则兜底。'));
+      b.appendChild(el('div', 'hint', '轻量模式：智谱 GLM-5.3-Flash 优先；被服务端拒绝时自动改用 FlashX；再兜底到 Workers AI。'));
       b.appendChild(el('div', 'hint', '深度模式：按云端配置的 ' + (c.model_display || c.model_requested) + '；付费调用会先让你确认预算。'));
       b.appendChild(el('div', 'quiet', '价格时段：' + (c.peak ? '高峰' : '非高峰') + '；汇率与单价来源：' + (c.price_source || '—') + '（更新 ' + (c.price_accessed || '—') + '）。'));
       card.appendChild(b);
@@ -3256,7 +3256,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         ul.appendChild(li);
       });
       det.appendChild(ul);
-      det.appendChild(el('p', 'note', '第三方通道参与通用问题的开关：AI_ALLOW_THIRD_PARTY_GENERAL（默认关闭）。'));
+      det.appendChild(el('p', 'note', '第三方通道参与通用问题的开关：AI_ALLOW_THIRD_PARTY_GENERAL。默认关闭；本次为让智谱参与通用问答已在云端开启，只影响不读档案的通用问题。'));
     }).catch(function () { det.textContent = ''; det.appendChild(emptyBox('状态读取失败。')); });
 
     box.appendChild(el('h2', null, '数据放在哪里'));

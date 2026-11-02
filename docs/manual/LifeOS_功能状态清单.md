@@ -1,6 +1,6 @@
 # LifeOS 功能状态清单
 
-手册版本：V1.3　　清单版本：V1.3　　最近整体核验：2026-11-02
+手册版本：V1.4　　清单版本：V1.4　　最近整体核验：2026-11-02
 
 状态取值只有五种：已实现 / 部分实现 / 待验收 / 未实现 / 规划中。
 「已实现」必须有依据：代码位置、接口实测结果、生产数据或测试记录——不接受"应该有"。
@@ -22,6 +22,7 @@
 | 最近活动 | 已实现 | `/m/api/archive/recent` 生产返回原话/事件/文档；2026-11-02 浏览器实测「我的」首页显示 3 条与「最近活动」全页；说明写明写入时间≠发生时间 | 我的 → 最近活动 | 只统计云端写入时间；不包含未上云的本地队列 | 2026-11-02 |
 | 模型与服务页 | 已实现 | `/m/api/models/overview` 生产返回"已配置 N / 未配置 M"，不推算剩余；`/m/api/assistant/config` 返回当前深度模型；预算条与 24 小时用量来自真实 `lifeos_ai_usage`（已修复把 `ts` 写成 `created_at` 导致统计恒为空的问题）；`/m/api/models/test` 可对已配置免费模型做无档案连通测试；2026-11-02 浏览器实测移动端渲染、"显示未配置的 6 家"展开与智谱测试连接 | 我的 → 系统与服务 → 模型与服务 | 额度取官方口径，未接入的显示"未知"；手机端不改云端 Key，切换模型需在云端配置 | 2026-11-02 |
 | 智谱 BigModel（通用首选，不读档案） | 已实现 | 2026-11-02 生产 Secret 已配置；实际问句验证轻量路由 `provider=zhipu`、`model=glm-5.3-flash`；`/m/api/models/test` 分别实测 Flash 与 FlashX 均 `ok=true`（约 2.1–3.5 秒、115–194 tokens）；`/m/api/models/overview` 显示两行均 `can_read_archive=false` 与到期日；`tests/ai-provider.test.mjs` 9 项通过（含 Flash 429 后自动改用 FlashX、档案上下文排除智谱） | 我的 → 系统与服务 → 模型与服务 → 智谱 → 测试连接 | 赠送额度 2026-12-02 / 2027-02-02 到期；只用于不读档案的通用问答；Flash 被拒时同一请求自动改用 FlashX，连续失败会冷却 5 分钟 | 2026-11-02 |
+| OpenRouter（最后兜底，不读档案） | 已实现 | 2026-11-02 生产 Secret 已配置；`/m/api/models/test` 使用 `openrouter/free` 两次 `ok=true`（约 6.1–6.2 秒、99/166 tokens；分别落到 `dots-studio/dots-3-note-preview:free` 与 `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`）；固定 `google/gemma-4-31b-it:free` 首次探针被上游 429，故采用免费模型路由器；`tests/ai-provider.test.mjs` 11 项通过（含常规免费通道试满后仍尝试 OpenRouter 一次） | 我的 → 系统与服务 → 模型与服务 → OpenRouter → 测试连接 | 免费模型可能排队/限流；只有智谱与 Workers AI 等常规免费通道都不可用时才尝试；不读档案；不自动切付费 | 2026-11-02 |
 | 模型配置向导 | 已实现 | `/m/api/models/guide?provider=` 生产返回逐家步骤、资格与付费条件 | 我的 → 模型与额度 → 如何配置 | 只教配置，不代填密钥、不替你下单 | 2026-11-02 |
 | 批量数据导入（幂等） | 已实现 | 生产迁移 1,937 条：`lifeos_import_batch` 194 批台账、`lifeos_record_version` 逐条留快照、复跑全部 duplicate | 电脑侧 `scripts/v60-migrate-local.mjs` | 超大文件只登记索引；手机端无上传入口 | 2026-11-02 |
 | 云端统一写入口 | 已实现 | `/api/authority/upsert`、`import-batch` 生产实测；未授权调用返回 401 | 所有客户端的唯一写路径 | 白名单字段之外一律拒绝 | 2026-11-02 |

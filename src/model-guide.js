@@ -135,7 +135,7 @@ export const MODEL_GUIDE = {
     steps: [
       "打开 https://openrouter.ai/settings/keys 创建 Key（可给 Key 设消费上限，建议设为 0 以保持纯免费）。",
       "执行：npx wrangler secret put OPENROUTER_API_KEY --config " + WORKER_CONFIG + "（Windows PowerShell 若禁止 npx.ps1，改用 node .\\node_modules\\wrangler\\bin\\wrangler.js secret put ...）。",
-      "执行：npx wrangler secret put OPENROUTER_MODEL --config " + WORKER_CONFIG + "，值填一个带 :free 后缀的模型 id（例如 google/gemma-4-31b-it:free；名单会变，以官方 models?max_price=0 为准）。",
+      "执行：npx wrangler secret put OPENROUTER_MODEL --config " + WORKER_CONFIG + "，值填一个免费模型 id；建议 openrouter/free（自动选择当前可用的免费模型，可能排队）；固定 id（如 google/gemma-4-31b-it:free）也可，但可能被上游限流。名单以官方 models?max_price=0 为准。",
       "接入地址已内置默认值 https://openrouter.ai/api/v1。",
       "回「我的 → 系统与服务 → 模型与服务」确认状态。"
     ],

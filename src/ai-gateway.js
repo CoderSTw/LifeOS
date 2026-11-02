@@ -334,7 +334,7 @@ function candidates(env, args) {
   const strictArchive = args.archiveContext !== false || !thirdPartyGeneral;
   const pool = modelsForTask(task, { archiveContext: strictArchive, needJson: args.json !== false })
     .filter((m) => candidateConfigured(env, m));
-  const byPriority = (x, y) => (x.priority ?? 100) - (y.priority ?? 100);
+  const byPriority = (x, y) => ((x.lastResort ? 1 : 0) - (y.lastResort ? 1 : 0)) || ((x.priority ?? 100) - (y.priority ?? 100));
   const free = pool.filter((m) => m.tier === "free").sort(byPriority);
   const paid = pool.filter((m) => m.tier === "paid").sort(byPriority);
   // 深度任务：DeepSeek 优先；轻量任务：免费优先，付费兜底。
@@ -362,14 +362,19 @@ export async function aiChat(env, args) {
   const limits = budgetLimits(env);
   const bud = await budgetState(env);
   // 尝试次数上限：避免一次请求把整池模型全撞一遍，拖长响应时间。
-  let freeTries = 0, paidTries = 0;
+  let freeTries = 0, paidTries = 0, lastResortTried = false;
 
   for (let i = 0; i < list.length; i++) {
     const cand = list[i];
     const p = AI_PROVIDERS[cand.provider];
     const healthKey = cand.provider + ":" + cand.model;
 
-    if (cand.tier === "free" && freeTries >= FREE_MAX_ATTEMPTS) {
+    const isLastResort = !!cand.lastResort;
+    if (isLastResort && lastResortTried) {
+      attempts.push({ provider: cand.provider, model: cand.model, skipped: "last_resort_used" });
+      continue;
+    }
+    if (cand.tier === "free" && !isLastResort && freeTries >= FREE_MAX_ATTEMPTS) {
       attempts.push({ provider: cand.provider, model: cand.model, skipped: "attempt_cap" });
       continue;
     }
@@ -392,6 +397,7 @@ export async function aiChat(env, args) {
     }
     if (fellBack) attempts.push({ note: "fallback" });
 
+    if (isLastResort) lastResortTried = true;
     if (cand.tier === "free") freeTries++; else paidTries++;
     const res = await callCandidate(env, cand, args);
     await recordHealth(env, healthKey, res.ok);

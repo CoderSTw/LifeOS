@@ -3007,7 +3007,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       var card = el('div', 'banner');
       var b = el('div');
       b.appendChild(el('div', 'b-t', '当前使用规则'));
-      b.appendChild(el('div', 'hint', '轻量模式：智谱 GLM-5.3-Flash 优先；被拒时自动改用 FlashX；再按 OpenRouter（配置后）→ Workers AI 兜底。'));
+      b.appendChild(el('div', 'hint', '轻量模式：智谱 GLM-5.3-Flash 优先；被拒时自动改用 FlashX；再兜底到 Workers AI；OpenRouter 只在其他免费通道都不可用时最后尝试。'));
       b.appendChild(el('div', 'hint', '深度模式：按云端配置的 ' + (c.model_display || c.model_requested) + '；付费调用会先让你确认预算。'));
       b.appendChild(el('div', 'quiet', '价格时段：' + (c.peak ? '高峰' : '非高峰') + '；汇率与单价来源：' + (c.price_source || '—') + '（更新 ' + (c.price_accessed || '—') + '）。'));
       card.appendChild(b);

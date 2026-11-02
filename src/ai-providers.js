@@ -148,10 +148,10 @@ export const AI_MODEL_POOL = [
   },
   {
     provider: "openrouter", model: "env:OPENROUTER_MODEL",
-    priority: 20, display: "OpenRouter（配置的模型，需 OPENROUTER_API_KEY + OPENROUTER_MODEL）",
+    priority: 90, lastResort: true, display: "OpenRouter（配置的模型，需 OPENROUTER_API_KEY + OPENROUTER_MODEL）",
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "OPENROUTER_MODEL",
-    note: "通用问题可用；:free 模型常带数据再利用条款，不允许读档案。"
+    note: "最后兜底的免费通道；免费模型可能排队/限流；不允许读档案。"
   },
   {
     provider: "siliconflow", model: "env:SILICONFLOW_MODEL",

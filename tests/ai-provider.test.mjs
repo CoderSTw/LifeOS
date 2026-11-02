@@ -108,6 +108,34 @@ try {
     }
   });
 
+  await t("常规免费通道试满后，OpenRouter 仍作为最后兜底被尝试一次", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(String(url));
+      if (String(url).indexOf("openrouter.ai") >= 0) {
+        return new Response(JSON.stringify({ model: "openrouter/free", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = {
+        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        GROQ_API_KEY: "g", GROQ_MODEL: "groq-test",
+        SILICONFLOW_API_KEY: "s", SILICONFLOW_MODEL: "sf-test", SILICONFLOW_API_BASE: "https://api.siliconflow.cn/v1",
+        OPENROUTER_API_KEY: "o", OPENROUTER_MODEL: "openrouter/free",
+        AI_ALLOW_THIRD_PARTY_GENERAL: "1"
+      };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "openrouter");
+      assert.equal(calls.some((u) => u.indexOf("openrouter.ai") >= 0), true);
+      assert.equal(calls.length >= 5, true);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
   await t("未开启第三方通用开关时，智谱不会参与路由", async () => {
     const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
     const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });

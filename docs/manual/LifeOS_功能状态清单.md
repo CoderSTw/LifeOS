@@ -37,6 +37,7 @@
 | 恢复演练 | 已实现 | 隔离环境（本地 miniflare D1）恢复迁移后全量备份：31 张表 / 8,248 行逐表行数与内容哈希一致，`2026-11-02-postv6/dump/restore-verify.json` 记 `ok=true`，用时 15.4 分钟；结论写进《真实迁移与生产验收报告》§3，前两轮真实失败并修掉三个缺陷（语句过大、命令行长度、非唯一列定位） | 电脑侧 `npm run restore_drill` | 只在隔离环境跑，不碰生产；跨故障域第二介质仍未做 | 2026-11-02 |
 | KV 缓存一致性与重建 | 已实现 | 代码依据 `src/authority.js` 的 `invalidateCaches` + `lifeos_cache_task` 表；`tests/v60-authority.test.mjs` 覆盖"KV 删除失败必须落待重建"；生产迁移后 `/api/authority/manifest` 的 `cache_rebuild_pending` 可读，cron 每 10 分钟跑重建 | 自动 | 与 D1 无法建立生成关系的旧键按作废处理，不冒充事实 | 2026-11-02 |
 | 派生结论重算标记 | 部分实现 | `lifeos_derivation` 标记逻辑与单元通过；生产该表 0 行（还没有画像类派生条目接入） | 自动（事实被纠正时） | 只标记不自动改写结论 | 2026-11-01 |
+| 个人事实查询（年龄/出生/上学/考公/父母/工作/房产） | 已实现 | 代码依据 `src/personal-facts.js`（结构化字段优先 + 分档输出 + 按 Asia/Shanghai 当天算周岁）与 `src/assistant-tools.js`（`archive.facts` 工具、路由禁止个人问题走"不读档案"通道）；`tests/personal-facts.test.mjs` 23 项通过；生产验收 `scripts/v62-facts-acceptance.mjs` 9 项全通过（年龄命中 `EVT-1995-0001`，未命中题自动升级 L2） | AI 助理（轻量/深度都可） | 覆盖 9 类意图，其余问题仍走关键词检索；出生日期存在两版待你指认 | 2026-11-02 |
 | 使用手册（App 内） | 已实现 | 内容来自 `docs/manual/LifeOS_用户操作手册.md` 构建的同一份文本；生产接口实测 `GET /m/api/manual` 返回 9 章与版本头；真实浏览器点过：目录→章节、返回目录、搜"待同步"6 处/搜"撤销"11 处并跳转；`scripts/v61-manual-e2e.mjs` 生产与本机各 16 项全通过（`diag/v61-manual-e2e.prod.json`） | 我的 → 使用与帮助 → 使用手册 | 你自己的 iPhone 上尚未实机点过（需要你的真实密钥，不允许代填） | 2026-11-02 |
 | 手册一致性检查机制 | 已实现 | `scripts/manual-check.mjs` 并入 `npm test`：同源指纹、接口存在性、清单状态与版本 | 电脑侧 `npm test` | 只读检查，不改文案 | 2026-11-02 |
 | 原件正文入云（大文件/二进制） | 未实现 | R2 未绑定；开启需要你在 Cloudflare 侧确认，可能涉及支付方式 | — | 现在只有指纹与路径，正文留本地 | 2026-11-02 |

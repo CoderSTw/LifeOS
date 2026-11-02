@@ -1,5 +1,9 @@
 // LifeOS V5.1/V5.2 · 助理工具执行层
 //
+// V6.2：新增 archive.facts —— 个人事实（年龄/出生/上学/考公/父母/工作/房产）优先走
+// 结构化字段检索，而不是关键词命中；实现见 src/personal-facts.js。
+import { detectFactIntent } from "./personal-facts.js";
+//
 // 为什么不是"原生 function calling"：
 //   Workers AI 的三个免费模型与 DeepSeek Flash 都经统一网关调用，
 //   网关目前只发 chat/completions，不解析 tool_call 增量。
@@ -16,6 +20,11 @@
 // 第三方通道拿到的工具列表里根本没有档案工具，参数校验也会拒绝。
 
 export const TOOL_DEFS = [
+  {
+    name: "archive.facts", permission: "read", archive: true,
+    description: "个人事实优先查询：年龄/出生/上学/考公/父母/工作/房产等，直接读结构化字段（事件日期与精度、证据卡、人物关系），并区分已确认事实、证据推算、冲突、未命中。问「我多少岁」这类问题必须先用它，不要靠关键词检索。",
+    params: { intent: { type: "string", max: 24 }, question: { type: "string", max: 120 } }
+  },
   {
     name: "archive.search", permission: "read", archive: true,
     description: "在个人档案里按关键词检索事件/人物/文档/证据，返回命中条目与 ID。",
@@ -181,6 +190,17 @@ export async function executeTool(env, validated, ctx) {
 
   const run = async () => {
     switch (call.name) {
+      case "archive.facts": {
+        if (!c.personalFacts) return { ok: false, code: "tool_unavailable", tool: call.name };
+        const key = String(call.args.intent || "").slice(0, 24);
+        const q = String(call.args.question || "");
+        const pf = c.personalFacts(env);
+        // 年龄/出生要算，其它意图走三层结构化检索
+        const out = (key === "age" || key === "birth")
+          ? await pf.answerAge(key === "birth" && !/多少岁|几岁|年龄/.test(q))
+          : await pf.answerFact(key || "work_history", q);
+        return { ok: true, data: out };
+      }
       case "archive.search": {
         const out = await c.callTool(env, "lifeos_search", { query: call.args.query, limit: call.args.limit });
         return out.ok ? { ok: true, data: out.data } : { ok: false, code: out.code, tool: call.name };
@@ -272,7 +292,7 @@ export async function executeTool(env, validated, ctx) {
 
 // —— 无模型时的确定性分流（也是模型路由失败时的兜底）——
 // 注意要包含"妈妈/爸爸"这类口语称谓：只写 父|母 会漏掉叠词，导致亲属事实被当成通用问题。
-const ARCHIVE_HINT = /(我的|我(在|去|参加|考|结|离)|档案|记录|曾经|什么时候|哪一年|哪次|谁|家人|父|母|妈|爸|爹|娘|妻|儿|女友|同事|考试|入职|离职|工作经|学历|毕|钱|账|健康|抽烟|回忆|上次|今年|去年)/;
+const ARCHIVE_HINT = /(我的|我(在|去|参加|考|结|离|过)|档案|记录|曾经|什么时候|何时|哪一年|哪次|哪几个|哪些(地方|单位|城市)|在哪里|谁|家人|父|母|妈|爸|爹|娘|妻|儿|女友|同事|考试|入职|离职|工作(经|过)|学历|毕|钱|账|健康|抽烟|回忆|上次|今年|去年|多少岁|几岁|年龄|出生)/;
 const SAVE_HINT = /(帮我记|记一下|记一笔|保存|存下来|别让我忘|一定要记住|加到档案|写进档案)/;
 const REVIEW_HINT = /(待确认|确认(一下|这些|它们)|拒绝|审核|通过这些|把.*确认)/;
 const MODELS_HINT = /(模型|额度|没配置|未配置|配置.*(模型|key)|哪些.*(模型|AI)|API ?Key)/i;
@@ -305,14 +325,19 @@ export function routeByHeuristic(question) {
     out.reason = "命中系统状态";
     return out;
   }
-  if (ARCHIVE_HINT.test(q)) {
+  if (ARCHIVE_HINT.test(q) || detectFactIntent(q)) {
     out.archive = true;
     out.general = false;
-    out.reason = "命中个人档案指代词";
+    out.fact_intent = (detectFactIntent(q) || {}).key || null;
+    out.reason = out.fact_intent ? ("命中个人事实意图：" + out.fact_intent) : "命中个人档案指代词";
     // 没有模型路由时也要给出可执行的检索工具，深度模式才不会"只会聊天"。
     buildArchiveToolsForQuestion(q).forEach((c) => {
       if (!out.tools.some((t) => t.name === c.name)) out.tools.push(c);
     });
+    // 个人事实问题额外带结构化检索工具，避免只靠关键词碰运气
+    if (out.fact_intent) {
+      out.tools.unshift({ name: "archive.facts", args: { intent: out.fact_intent, question: q.slice(0, 60) }, reason: "个人事实优先走结构化字段" });
+    }
   }
   return out;
 }

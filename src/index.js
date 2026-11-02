@@ -23,6 +23,8 @@ import {
 import { AI_MODEL_POOL } from "./ai-providers.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
+// V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
+import { createPersonalFacts, detectFactIntent } from "./personal-facts.js";
 // V5 第 3—4 步：档案库与同步状态接口（复用 callTool 与 lifeos_inbox）
 import { createMobileArchive } from "./mobile-archive.js";
 // V5.1：待确认队列与真实确认操作（写库 + 操作日志）
@@ -2187,6 +2189,55 @@ function parseAssistantAnswer(ai) {
   return { answer: String(a || "").trim().slice(0, 2500), detail: String(dt || "").slice(0, 6000), evidence: ev, uncertainty: un, confidence: cf, recommended: rn };
 }
 
+// —— V6.2 个人事实层：把 D1 结构化检索接进助理，并按"今天"算年龄 ——
+function shanghaiToday() {
+  try { return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }); }
+  catch { return new Date().toISOString().slice(0, 10); }
+}
+function personalFactsFor(env) {
+  const run = async (sql, binds) => {
+    const st = binds && binds.length ? env.DB.prepare(sql).bind(...binds.map((b, i) => b)) : env.DB.prepare(sql);
+    const r = await st.all().catch(() => ({ results: [] }));
+    return r.results || [];
+  };
+  return createPersonalFacts({
+    all: async (sql, binds) => run(sql, binds),
+    first: async (sql, binds) => (await run(sql, binds))[0] || null,
+    today: shanghaiToday
+  });
+}
+function addAllEvidence(items, add) {
+  (items || []).forEach((e) => add({
+    type: e.table === "lifeos_event" ? "event" : (e.table === "lifeos_person" ? "person" : (e.table === "lifeos_evidence" ? "evidence" : "document")),
+    id: e.id, title: e.title, date: e.date, source_path: e.path || null, source_ref: e.provenance || null
+  }));
+}
+// 证据展示：查了哪些表、命中几条、每条是什么档位——让"没查到"和"没有"分得开
+function factDetail(r) {
+  const lines = [];
+  if (r.computed) {
+    lines.push("计算依据：" + r.computed.basis);
+    lines.push("今天（Asia/Shanghai）：" + r.computed.today + "｜采用出生日：" + r.computed.birth +
+      "｜精度：" + (r.computed.kind === "exact" ? "到日" : (r.computed.kind === "year_month" ? "到月" : "只有年")));
+  }
+  if (r.searched && Array.isArray(r.searched) && r.searched.length && r.searched[0] && r.searched[0].table) {
+    lines.push("已检索的权威表：" + r.searched.map((s) => s.table + " 命中 " + s.matched + " 条").join("；"));
+  } else if (Array.isArray(r.searched)) {
+    lines.push("已用主题词检索事件/证据/文档三层：" + r.searched.join("、"));
+  }
+  if (r.evidence && r.evidence.length) {
+    lines.push("证据：" + r.evidence.map((e) => "[" + (e.tier === "confirmed" ? "已确认" : (e.tier === "evidence" ? "官方证据" : "文档表述")) + "] " +
+      e.table + "·" + e.id + "《" + e.title + "》" + (e.date ? (" " + e.date) : "") + (e.path ? (" 源文件 " + e.path) : "")).join("；"));
+  }
+  if (r.items && r.items.length) {
+    lines.push("命中条目：" + r.items.slice(0, 8).map((i) => i.tbl + "·" + i.id + "《" + i.name + "》" + (i.date || "")).join("；"));
+  }
+  if (r.counts) lines.push("分层计数：事件 " + r.counts.event + "／证据 " + r.counts.evidence + "／文档 " + r.counts.document + "／人物 " + r.counts.person);
+  lines.push("档位：" + ({ confirmed: "已确认事实", evidence: "官方证据支持", evidence_only: "有证据支持但未整理成确认事件",
+    text_only: "只有正文表述，待确认", pending: "已入库待你确认", not_found: "本次检索未命中" }[r.tier] || r.tier));
+  return lines.join("\n");
+}
+
 async function assistantL1(env, question, history, mode) {
   const stats = await assistantBaseStats(env);
   const years = await assistantYearStats(env);
@@ -2207,6 +2258,8 @@ async function assistantL1(env, question, history, mode) {
   let readSources = [];
   let unreadableSources = [];
   let contextChars = 0;
+  let factLayerMiss = false;   // 个人事实层查过但没查到：后面不允许把"没查到"说成"档案没有"
+  const factTrace = { intent: null, tier: null, answered_by: "keyword", tables: [] };
 
   const baseReturn = (level) => ({
     ok: true,
@@ -2227,9 +2280,14 @@ async function assistantL1(env, question, history, mode) {
     task_id: l1TaskId,
     model: l1Model,
     provider: l1Provider,
-    free: l1Free,
+    free: l1FellBack ? false : l1Free,
     fell_back: l1FellBack,
     context_chars: contextChars,
+    // 透明化：这条答案由哪一层给出（结构化事实层 / 关键词+模型 / 升级后的深度检索）
+    answered_by: factTrace.answered_by,
+    fact_intent: factTrace.intent,
+    fact_tier: factTrace.tier,
+    fact_tables_queried: factTrace.tables,
     counts: null
   });
 
@@ -2254,6 +2312,46 @@ async function assistantL1(env, question, history, mode) {
     add({ type: "stat", id: "timeline_years", title: "年度事件统计（当前读取）" });
     uncertainty = "未列出的年份不代表没有发生。";
     return baseReturn();
+  }
+
+  // —— V6.2 个人事实层：年龄/出生必须走结构化字段，不能靠问题里的词 ——
+  const intent = detectFactIntent(question);
+  factTrace.intent = intent ? intent.key : null;
+  if (intent && (intent.key === "age" || intent.key === "birth")) {
+    const r = await personalFactsFor(env).answerAge(intent.key === "birth" && !/多少岁|几岁|年龄/.test(question));
+    factTrace.tier = r.tier;
+    factTrace.tables = (r.searched || []).map((s) => s.table + ":" + s.matched);
+    if (r.tier !== "not_found") factTrace.answered_by = "structured_fact";
+    addAllEvidence(r.evidence, add);
+    answer = r.statement;
+    detail = factDetail(r);
+    uncertainty = [r.uncertainty, r.conflict_note].filter(Boolean).join("\n");
+    confidence = r.tier === "confirmed" ? "high" : (r.tier === "not_found" ? "low" : "medium");
+    next = r.next || [];
+    if (r.tier === "not_found") {
+      // 结构化层没查到，不许就此收工：继续走通用检索，最后再决定怎么说。
+      factLayerMiss = true;
+    } else {
+      return baseReturn();
+    }
+  } else if (intent) {
+    const r = await personalFactsFor(env).answerFact(intent.key, question);
+    factTrace.tier = r.tier;
+    factTrace.tables = r.counts ? Object.keys(r.counts).map((k) => k + ":" + r.counts[k]) : [];
+    if (r.tier !== "not_found") {
+      factTrace.answered_by = "structured_fact";
+      (r.items || []).slice(0, 12).forEach((it) => add({
+        type: it.tbl === "lifeos_event" ? "event" : (it.tbl === "lifeos_person" ? "person" : (it.tbl === "lifeos_evidence" ? "evidence" : "document")),
+        id: it.id, title: it.name, date: it.date, source_path: it.provenance
+      }));
+      answer = r.statement;
+      detail = factDetail(r);
+      uncertainty = r.uncertainty || "";
+      confidence = r.tier === "confirmed" ? "high" : (r.tier === "pending" ? "medium" : "low");
+      next = (r.uncertainty && r.tier !== "confirmed") ? ["要我把这条整理成已确认事件吗（需要你确认）"] : [];
+      return baseReturn();
+    }
+    factLayerMiss = true;
   }
 
   const p = await assistantPersonContext(env, question);
@@ -2283,18 +2381,30 @@ async function assistantL1(env, question, history, mode) {
   relevant.slice(0, 12).forEach(add);
 
   if (!relevant.length) {
-    // 没有可引用条目时不猜答案，只报告检索与全库口径。
+    // 只要这个问题需要档案（个人经历类），快速层没查到就不能让用户自己去切 L2：
+    // 系统自动升级一次深度检索。同时绝不把"本次没查到"说成"档案里没有"。
+    const personalQuestion = factLayerMiss || !!intent || routeByHeuristic(question).archive;
+    if (personalQuestion) {
+      const escalated = await assistantCreatePlan(env, question, history, "L2");
+      if (escalated && escalated.ok !== false) {
+        escalated.escalated_from = "L1";
+        escalated.escalation_reason = "快速检索（结构化字段 + 关键词）没有命中可引用的条目，已自动升级为综合分析：" +
+          "下一步会读取相关正文后再回答，不需要你手动切换。" +
+          (factLayerMiss ? "（结构化层已查过事件/证据/文档三层）" : "");
+        return escalated;
+      }
+    }
     if (coverage && coverage.anyHits) {
       answer = "目前还不能给结论：本次检索没有排进可引用的条目，但全库按主题词仍能统计到材料。";
       detail = covText + "\n这属于「资料可能在库、未进入本次快速检索窗口」，不是档案缺失；也可能是命中的是 2-gram 碎词而非真正的主题词。";
       uncertainty = "已区分：全库有材料，本次检索未命中；未列出不代表不存在。";
-      next = ["换更具体的关键词（年份/人名/考试名）再问", "改用综合分析（L2）读取正文并归纳"];
+      next = ["我自动改用综合分析再查一次（点确认即可）", "或补充一个已知的年份/人名/考试名"];
     } else {
-      answer = "目前档案里查不到这件事，无法给出结论。";
-      detail = "按主题词" + (topics.length ? "（" + topics.slice(0, 4).join("、") + "）" : "") +
-        "在事件、文档、人物三层都没有检索到记录。" + covText;
-      uncertainty = "这是「尚未整理进来」，不是「没有发生」——属于档案缺口。";
-      next = ["补充大致时间与经过（我记进 Inbox 待审核）", "或换一个已知的关键词再查"];
+      answer = "这件事我在云端档案里没有检索到可靠依据，不能给你结论。";
+      detail = "已检索范围：事件、文档、人物三层按主题词" + (topics.length ? "（" + topics.slice(0, 4).join("、") + "）" : "") +
+        "都没有命中；" + (factLayerMiss ? "个人事实层也已按结构化字段查过事件/证据/文档。" : "") + covText;
+      uncertainty = "这是「本次检索未命中」，不等于「没有发生」：云端只有索引的原始文件（扫描件、截图、未导入正文）不在本次可读范围内。";
+      next = ["补充大致时间与经过（我记进收件箱待整理）", "或让我改用综合分析读取相关正文"];
     }
     confidence = "low";
     return baseReturn();
@@ -2595,6 +2705,7 @@ function assistantToolCtx(env, opts) {
     : { ok: false, code: (res && (res.code || res.error)) || "endpoint_error", detail: String((res && (res.detail || res.note)) || "").slice(0, 120) });
   return {
     callTool,
+    personalFacts: (e) => personalFactsFor(e),
     archiveContext: o.archiveContext !== false,
     authorized: o.authorized === true,
     eventDetail: async (id) => wrap(await callArchiveEndpoint(archive.event, env, { id })),

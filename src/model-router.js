@@ -1,0 +1,869 @@
+// ============================================================
+// 模型调度器（model-router）
+//
+// 职责：把「用哪个模型」这件事从业务代码里抽出来，统一按优先级降级。
+// 与 ai-gateway.js 的分工：
+//   ai-gateway 是给「AI 助理」用的完整网关（预算、健康度、额度、工具调用）；
+//   本文件是给 /api/ai-chat 用的**轻量固定优先级链**，不碰预算、不碰档案闸门。
+//   两者共用同一批 Secret，但互不影响：改这里不会动助理的路由。
+//
+// 优先级（从高到低）：
+//   1. 免费池：智谱 GLM-4-Flash → 硅基流动 Qwen3-8B → Groq Llama-3.1-8B
+//   2. GLM-5.3-Flash（付费主力，资源包覆盖）
+//   3. GLM-5.3-FlashX（付费，仅在前两者失败时）
+//   4. DeepSeek（最终兜底，闲时计费）
+//
+// 任一环节失败（超时 / 429 / 5xx / 空内容）自动降级到下一个。
+// ============================================================
+
+const DEFAULT_TIMEOUT_MS = 25000;
+
+// ---------------- 每日付费预算护栏 ----------------
+// 目的：免费池全挂时自动降级到付费是必要的，但不能无限花钱。
+// 规则：当天累计 >= 1.00 元就**跳过所有付费模型**，只走免费池；
+//       免费池也全挂时，直接告诉用户"今日预算已用完"。
+// 计费：按次固定估算 0.01 元（比按 token 算保守，且不需要解析 usage）。
+const DAILY_BUDGET_RMB = 1.0;
+const PAID_COST_PER_CALL_RMB = 0.01;
+
+// 读当天已花。读失败时按"已用完"处理（fail-closed）：
+// 宁可这一次降级到免费池，也不要在数据库异常时放开付费。
+async function readTodayCost(env) {
+  try {
+    const row = await env.DB
+      .prepare("SELECT cost_rmb FROM daily_cost WHERE date = date('now')")
+      .first();
+    const n = row ? Number(row.cost_rmb) : 0;
+    return { ok: true, spent: Number.isFinite(n) ? n : 0 };
+  } catch (e) {
+    return { ok: false, spent: 0, error: String(e).slice(0, 120) };
+  }
+}
+
+// 记一笔当天花费（INSERT ... ON CONFLICT DO UPDATE = 原子 upsert）
+async function addTodayCost(env, cny) {
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO daily_cost (date, cost_rmb) VALUES (date('now'), ?) " +
+        "ON CONFLICT(date) DO UPDATE SET cost_rmb = cost_rmb + excluded.cost_rmb"
+      )
+      .bind(cny)
+      .run();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 供 /api/ai/router 展示
+export async function budgetStatus(env) {
+  const r = await readTodayCost(env);
+  return {
+    limit_rmb: DAILY_BUDGET_RMB,
+    spent_today_rmb: Math.round(r.spent * 10000) / 10000,
+    remaining_rmb: Math.max(0, Math.round((DAILY_BUDGET_RMB - r.spent) * 10000) / 10000),
+    paid_allowed: r.ok && r.spent < DAILY_BUDGET_RMB,
+    cost_per_call_rmb: PAID_COST_PER_CALL_RMB,
+    ...(r.ok ? {} : { error: "daily_cost 读取失败，已按预算用完处理", detail: r.error })
+  };
+}
+
+// 推理模型（GLM-5.3 系列）会先输出 reasoning_content 再给 content。
+// max_tokens 太小会把额度全花在思考上、content 为空，所以要单独给足。
+const REASONING_MIN_TOKENS = 1400;
+
+const PROVIDERS = {
+  zhipu: {
+    id: "zhipu",
+    name: "智谱 BigModel",
+    keyEnv: "ZHIPU_API_KEY",
+    baseEnv: "ZHIPU_API_BASE",
+    defaultBase: "https://open.bigmodel.cn/api/paas/v4"
+  },
+  siliconflow: {
+    id: "siliconflow",
+    name: "硅基流动",
+    keyEnv: "SILICONFLOW_API_KEY",
+    baseEnv: "SILICONFLOW_API_BASE",
+    defaultBase: "https://api.siliconflow.cn/v1"
+  },
+  groq: {
+    id: "groq",
+    name: "Groq",
+    keyEnv: "GROQ_API_KEY",
+    baseEnv: "GROQ_API_BASE",
+    defaultBase: "https://api.groq.com/openai/v1"
+  },
+  modelscope: {
+    id: "modelscope",
+    name: "魔搭 ModelScope",
+    keyEnv: "MODELSCOPE_API_KEY",
+    baseEnv: "MODELSCOPE_API_BASE",
+    defaultBase: "https://api-inference.modelscope.cn/v1"
+  },
+  openrouter: {
+    id: "openrouter",
+    name: "OpenRouter",
+    keyEnv: "OPENROUTER_API_KEY",
+    baseEnv: "OPENROUTER_API_BASE",
+    defaultBase: "https://openrouter.ai/api/v1"
+  },
+  tencent: {
+    id: "tencent",
+    name: "腾讯 MiMo",
+    keyEnv: "TENCENT_MIMO_API_KEY",
+    baseEnv: "TENCENT_MIMO_API_BASE",
+    // 官方给的 curl 用的是 tokenhub，不是 lkeap
+    defaultBase: "https://tokenhub.tencentmaas.com/v1"
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    // 复用现有付费通道的 Secret 命名（AI_API_*），不新造变量
+    keyEnv: "AI_API_KEY",
+    baseEnv: "AI_API_BASE",
+    modelEnv: "AI_MODEL",
+    defaultBase: "https://api.deepseek.com/v1"
+  }
+};
+
+// 免费池：按顺序尝试，任一成功即返回
+// 2026-11-04：扩到六家。顺序 = 稳定性优先（国内直连 > 海外）。
+export const FREE_CHAIN = [
+  {
+    key: "zhipu-free",
+    provider: "zhipu",
+    model: "glm-4-flash-250414",
+    label: "智谱 GLM-4-Flash（免费）",
+    tier: "free"
+  },
+  {
+    key: "siliconflow-free",
+    provider: "siliconflow",
+    model: "Qwen/Qwen3-8B",
+    label: "硅基流动 Qwen3-8B（免费）",
+    tier: "free"
+  },
+  {
+    key: "modelscope-free",
+    provider: "modelscope",
+    // 账号里没有 Qwen2.5-7B-Instruct（400 no provider supported），改用可用的 Qwen3.8-Flash-Next
+    model: "Qwen/Qwen3.8-Flash-Next",
+    label: "魔搭 Qwen3.8-Flash-Next（免费）",
+    tier: "free"
+  },
+  {
+    key: "openrouter-free",
+    provider: "openrouter",
+    model: "openrouter/auto",
+    label: "OpenRouter auto（免费额度）",
+    tier: "free",
+    // 注意：openrouter/auto 在 OpenRouter 里的 pricing 是 -1/-1（按实际路由模型计费），
+    // 并不是零成本。这里按需求归入免费池，但它可能产生真实费用，详见 routerStatus().warnings。
+    warning: "openrouter/auto 实际按路由模型计费（pricing=-1），并非免费"
+  },
+  {
+    key: "tencent-mimo-free",
+    provider: "tencent",
+    model: "mimo-v2.6-flash",
+    label: "腾讯 MiMo v2.6 Flash（免费额度）",
+    tier: "free",
+    // 实测：短 prompt 4.8s 能通，但带 1 万字档案上下文时 30s 仍未返回。
+    // 它在链尾，与其让用户干等 30 秒，不如 15 秒就放弃、交给下一个。
+    timeoutMs: 15000
+  }
+];
+
+// 付费链：仅在免费池全挂、或用户显式指定时才会走到
+export const PAID_CHAIN = [
+  {
+    key: "glm-5.3-flash",
+    provider: "zhipu",
+    model: "glm-5.3-flash",
+    label: "GLM-5.3-Flash（付费主力）",
+    tier: "paid",
+    reasoning: true
+  },
+  {
+    key: "glm-5.3-flashx",
+    provider: "zhipu",
+    model: "glm-5.3-flashx",
+    label: "GLM-5.3-FlashX（付费）",
+    tier: "paid",
+    reasoning: true
+  },
+  {
+    key: "deepseek",
+    provider: "deepseek",
+    model: "deepseek-chat",
+    label: "DeepSeek（兜底）",
+    tier: "paid"
+  }
+];
+
+function providerConfig(env, id) {
+  const p = PROVIDERS[id];
+  if (!p) return null;
+  const key = String(env[p.keyEnv] || "").trim();
+  // 短于 16 字符基本不可能是真 Key。实测有人在 cmd 里用 Ctrl+V 粘贴，
+  // 存进去的是单个控制字符 \x16 —— 这类垃圾值必须当成"未配置"，
+  // 否则界面显示 ✅ 但每次调用都 400。
+  if (key.length < 16) return null;
+  const base = String(env[p.baseEnv] || "").trim().replace(/\/+$/, "") || p.defaultBase;
+  return { ...p, key, base };
+}
+
+// 各提供商的模型名允许用环境变量覆盖——模型会下线改名，不该每次都改代码。
+// 注意：zhipu 刻意不接 ZHIPU_MODEL，那是 ai-gateway 给助理用的槽位，共用会互相牵连。
+const MODEL_ENV = {
+  deepseek: "AI_MODEL",
+  openrouter: "OPENROUTER_MODEL",
+  modelscope: "MODELSCOPE_MODEL",
+  siliconflow: "SILICONFLOW_MODEL",
+  tencent: "TENCENT_MIMO_MODEL"
+};
+
+function resolveModel(env, cand) {
+  const envName = MODEL_ENV[cand.provider];
+  if (envName) {
+    const m = String(env[envName] || "").trim();
+    if (m) return m;
+  }
+  return cand.model;
+}
+
+// 前端偏好 → 候选。找不到就退回 auto，不报错。
+export function resolvePreference(prefer) {
+  const p = String(prefer || "auto").trim().toLowerCase();
+  if (!p || p === "auto") return null;
+  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  return all.find((c) => c.key.toLowerCase() === p || c.model.toLowerCase() === p) || null;
+}
+
+// 组装尝试顺序：
+//   auto      → 免费池 → 付费链
+//   指定模型  → 该模型 → 免费池 → 其余付费（失败时降级到 auto 链）
+export function buildChain(env, opts) {
+  const o = opts || {};
+  const pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
+  const preferred = resolvePreference(o.prefer);
+  const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
+  return chain.filter((c) => !!providerConfig(env, c.provider));
+}
+
+// 单次调用。返回 { ok, text, model, provider, label, tier, code, detail, ms }
+async function callOnce(env, cand, args) {
+  const cfg = providerConfig(env, cand.provider);
+  if (!cfg) return { ok: false, code: "not_configured", label: cand.label };
+
+  const model = resolveModel(env, cand);
+  const started = Date.now();
+  const maxTokens = cand.reasoning
+    ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS)
+    : (args.maxTokens || 700);
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), cand.timeoutMs || args.timeoutMs || DEFAULT_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(cfg.base + "/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": "Bearer " + cfg.key,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        messages: args.messages,
+        max_tokens: maxTokens,
+        temperature: args.temperature === undefined ? 0.3 : args.temperature
+      }),
+      signal: ctrl.signal
+    });
+
+    // 先取文本再解析：错误响应未必是 JSON，直接 .json() 会把有用的报错信息吞掉
+    const raw = await res.text().catch(() => "");
+    let data = null;
+    try { data = JSON.parse(raw); } catch { data = null; }
+    const ms = Date.now() - started;
+
+    if (!res.ok) {
+      const inner = (data && data.error && (data.error.code || data.error.type || data.error.message)) || "";
+      return {
+        ok: false,
+        code: "http_" + res.status + (inner ? ":" + inner : ""),
+        detail: raw.slice(0, 200),
+        label: cand.label,
+        ms
+      };
+    }
+
+    const msg = (data && data.choices && data.choices[0] && data.choices[0].message) || {};
+    const text = String(msg.content || "").trim();
+
+    if (!text) {
+      // 推理模型把额度全用在 reasoning 上时会走到这里：当作失败，降级
+      const reasonLen = String(msg.reasoning_content || "").length;
+      return {
+        ok: false,
+        code: reasonLen ? "empty_content_reasoning_only" : "empty_content",
+        label: cand.label,
+        ms
+      };
+    }
+
+    return {
+      ok: true,
+      text,
+      model,
+      provider: cand.provider,
+      provider_name: cfg.name,
+      label: cand.label,
+      tier: cand.tier,
+      ms
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      code: e && e.name === "AbortError" ? "timeout" : ("network:" + String(e).slice(0, 80)),
+      label: cand.label,
+      ms: Date.now() - started
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 统一调用层。
+ * @param {object} env Worker 环境
+ * @param {object} args { messages, maxTokens, temperature, timeoutMs, prefer, freeOnly }
+ * @returns {{ok:boolean,text?:string,model?:string,label?:string,tier?:string,
+ *            ms:number, attempts:Array, degraded:boolean}}
+ */
+// 流式调用：把上游 SSE 原样交给调用方逐块转发。
+// 不引入 Durable Objects —— Worker 等待上游网络 I/O 时不消耗 CPU 时间，
+// 所以 10ms CPU 预算不构成问题；少一个组件、少一份配置、少一类故障。
+export async function callModelStream(env, args) {
+  const a = args || {};
+  const chain = buildChain(env, { prefer: a.prefer, freeOnly: a.freeOnly !== false });
+  for (const cand of chain) {
+    const cfg = providerConfig(env, cand.provider);
+    if (!cfg) continue;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    try {
+      const res = await fetch(cfg.base + "/chat/completions", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + cfg.key,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: resolveModel(env, cand),
+          messages: a.messages,
+          max_tokens: cand.reasoning ? Math.max(a.maxTokens || 0, REASONING_MIN_TOKENS) : (a.maxTokens || 700),
+          temperature: a.temperature === undefined ? 0 : a.temperature,
+          stream: true
+        }),
+        signal: ctrl.signal
+      });
+      if (!res.ok || !res.body) { clearTimeout(timer); continue; }
+      return {
+        ok: true, body: res.body, model: resolveModel(env, cand),
+        label: cand.label, provider: cand.provider, tier: cand.tier, timer, ctrl
+      };
+    } catch { clearTimeout(timer); continue; }
+  }
+  return { ok: false, code: "stream_all_failed" };
+}
+
+export async function callModel(env, args) {
+  const a = args || {};
+  const chain = buildChain(env, { prefer: a.prefer, freeOnly: a.freeOnly });
+
+  if (!chain.length) {
+    return {
+      ok: false,
+      code: "no_route",
+      ms: 0,
+      attempts: [],
+      degraded: false,
+      detail: "没有任何已配置的模型通道（检查 ZHIPU_API_KEY / SILICONFLOW_API_KEY / GROQ_API_KEY / AI_API_KEY）"
+    };
+  }
+
+  const attempts = [];
+  const started = Date.now();
+
+  // 只有在链里真的有付费候选时才读预算，避免白白打一次 D1
+  const hasPaid = chain.some((c) => c.tier === "paid");
+  let budget = { allowed: true, spent: 0, readable: true };
+  if (hasPaid) {
+    const r = await readTodayCost(env);
+    budget = {
+      allowed: r.ok && r.spent < DAILY_BUDGET_RMB,
+      spent: r.spent,
+      readable: r.ok,
+      error: r.error
+    };
+  }
+
+  let budgetBlocked = false;
+  let charged = 0;
+
+  for (const cand of chain) {
+    // 超预算：付费档位一律跳过，只走免费池
+    if (cand.tier === "paid" && !budget.allowed) {
+      budgetBlocked = true;
+      attempts.push({
+        key: cand.key, label: cand.label, tier: cand.tier,
+        ok: false, code: "skipped_budget_exhausted", ms: 0
+      });
+      continue;
+    }
+
+    const r = await callOnce(env, cand, a);
+    attempts.push({
+      key: cand.key,
+      label: cand.label,
+      tier: cand.tier,
+      ok: !!r.ok,
+      code: r.code || null,
+      detail: r.detail || null,
+      ms: r.ms || 0
+    });
+
+    if (r.ok) {
+      // 付费成功才记账，免费的不记
+      if (cand.tier === "paid") {
+        const saved = await addTodayCost(env, PAID_COST_PER_CALL_RMB);
+        charged = saved ? PAID_COST_PER_CALL_RMB : 0;
+      }
+      return {
+        ok: true,
+        text: r.text,
+        model: r.model,
+        provider: r.provider,
+        provider_name: r.provider_name,
+        label: r.label,
+        tier: r.tier,
+        ms: Date.now() - started,
+        attempts,
+        degraded: attempts.length > 1,
+        cost_rmb: charged,
+        budget: {
+          limit_rmb: DAILY_BUDGET_RMB,
+          spent_before_rmb: Math.round(budget.spent * 10000) / 10000,
+          paid_allowed: budget.allowed
+        }
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    code: budgetBlocked ? "budget_exhausted" : "all_failed",
+    ms: Date.now() - started,
+    attempts,
+    degraded: true,
+    detail: attempts.map((x) => x.label + "=" + (x.code || "fail")).join("; ").slice(0, 300),
+    budget: {
+      limit_rmb: DAILY_BUDGET_RMB,
+      spent_today_rmb: Math.round(budget.spent * 10000) / 10000,
+      paid_allowed: budget.allowed
+    },
+    user_message: budgetBlocked
+      ? "今日付费预算已用完，请明天再试"
+      : "所有模型通道都不可用，请检查免费池与付费通道配置"
+  };
+}
+
+// 诊断用：列出各提供商当前账号可用的模型 id。
+// 用途：模型名写错（下线/改名/无权限）时，直接看真实清单，不靠猜。
+// 只打配置里写死的 baseUrl，不接受外部传入的 URL。
+export async function listProviderModels(env) {
+  const ids = Object.keys(PROVIDERS);
+  const out = [];
+  for (const id of ids) {
+    const cfg = providerConfig(env, id);
+    if (!cfg) {
+      out.push({ provider: id, configured: false });
+      continue;
+    }
+    const url = cfg.base + "/models";
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "Authorization": "Bearer " + cfg.key }
+      });
+      const raw = await res.text().catch(() => "");
+      let models = [];
+      try {
+        const j = JSON.parse(raw);
+        const arr = (j && (j.data || j.models)) || [];
+        models = arr.map((m) => (typeof m === "string" ? m : (m.id || m.name))).filter(Boolean);
+      } catch { /* 非 JSON，保留原文 */ }
+      out.push({
+        provider: id,
+        configured: true,
+        url,
+        status: res.status,
+        count: models.length,
+        // 只给前 40 个，避免响应过大
+        models: models.slice(0, 40),
+        ...(models.length ? {} : { body: raw.slice(0, 300) })
+      });
+    } catch (e) {
+      out.push({ provider: id, configured: true, url, error: String(e).slice(0, 160) });
+    }
+  }
+  return out;
+}
+
+// 诊断用：对每个已配置通道发一次最小请求，把原始状态/头/体带回来。
+// 只打配置里写死的 baseUrl，不接受外部传入的 URL（避免变成 SSRF 跳板）。
+export async function probeProviders(env) {
+  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  const out = [];
+  for (const cand of all) {
+    const cfg = providerConfig(env, cand.provider);
+    if (!cfg) {
+      out.push({ key: cand.key, configured: false });
+      continue;
+    }
+    const url = cfg.base + "/chat/completions";
+    const started = Date.now();
+    // 诊断 Key 形态（不泄露完整值）：长度、是否含空白、前 4 位
+    const keyMeta = {
+      key_shape: /\s/.test(cfg.key) ? "has_whitespace"
+        : (cfg.key.length < 16 ? "too_short" : "ok")
+    };
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + cfg.key, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: resolveModel(env, cand),
+          messages: [{ role: "user", content: "hi" }],
+          max_tokens: 8
+        })
+      });
+      const raw = await res.text().catch(() => "");
+      out.push({
+        key: cand.key,
+        configured: true,
+        url,
+        model: resolveModel(env, cand),
+        ...keyMeta,
+        status: res.status,
+        ms: Date.now() - started,
+        content_type: res.headers.get("content-type"),
+        server: res.headers.get("server"),
+        cf_ray: res.headers.get("cf-ray") ? "yes" : null,
+        body_len: raw.length,
+        body: raw.slice(0, 300)
+      });
+    } catch (e) {
+      out.push({
+        key: cand.key,
+        configured: true,
+        url,
+        ...keyMeta,
+        error: (e && e.name) + ": " + String(e).slice(0, 160),
+        ms: Date.now() - started
+      });
+    }
+  }
+  return out;
+}
+
+// ============================================================
+// 额度监控（GET /api/quota）
+//
+// 能查的自动查，查不到的老实说"手动查看"，绝不编一个数字出来。
+// 已确认存在的余额端点（2026-11-04 实测，假 Key 返回 401 说明路径正确）：
+//   OpenRouter  GET https://openrouter.ai/api/v1/credits
+//               GET https://openrouter.ai/api/v1/key
+//   ModelScope  GET https://modelscope.cn/openapi/v1/magicubes/balance
+//   DeepSeek    GET https://api.deepseek.com/user/balance
+// 智谱 / 硅基流动 / 腾讯：官方没有余额查询 API，只能给控制台链接。
+// ============================================================
+
+const MANUAL = {
+  zhipu: { provider: "智谱 BigModel", url: "https://open.bigmodel.cn/usercenter/resourcepack" },
+  siliconflow: { provider: "硅基流动", url: "https://cloud.siliconflow.cn/account/charge" },
+  tencent: { provider: "腾讯 MiMo", url: "https://console.cloud.tencent.com/lkeap" }
+};
+
+function grade(v, greenAt, yellowAt) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "unknown";
+  if (v >= greenAt) return "green";
+  if (v >= yellowAt) return "yellow";
+  return "red";
+}
+
+async function getJson(url, key, timeoutMs = 8000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + key, "Accept": "application/json" },
+      signal: ctrl.signal
+    });
+    const raw = await res.text().catch(() => "");
+    let data = null;
+    try { data = JSON.parse(raw); } catch { data = null; }
+    return { ok: res.ok, status: res.status, data, raw: raw.slice(0, 300) };
+  } catch (e) {
+    return { ok: false, status: 0, data: null, raw: String(e).slice(0, 160) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function quotaOpenRouter(env) {
+  const cfg = providerConfig(env, "openrouter");
+  if (!cfg) return { provider: "OpenRouter", status: "not_configured", unit: "credits", available: null };
+
+  // 注意：cfg.base 本身已经是 https://openrouter.ai/api/v1，
+  // 之前在这里再拼一次 /api/v1 就变成了 /api/api/v1/credits（404）。
+  const root = cfg.base.replace(/\/+$/, "");
+  const [credits, keyInfo] = await Promise.all([
+    getJson(root + "/credits", cfg.key),
+    getJson(root + "/key", cfg.key)
+  ]);
+
+  const c = (credits.data && credits.data.data) || {};
+  const k = (keyInfo.data && keyInfo.data.data) || {};
+
+  // /credits 给账户总额，/key 给这把 Key 的剩余额度与今日用量
+  let available = null;
+  if (typeof k.limit_remaining === "number") available = k.limit_remaining;
+  else if (typeof c.total_credits === "number" && typeof c.total_usage === "number") {
+    available = c.total_credits - c.total_usage;
+  }
+
+  if (available === null) {
+    return {
+      provider: "OpenRouter", unit: "credits", available: null, status: "manual_check",
+      url: "https://openrouter.ai/settings/credits",
+      detail: credits.ok || keyInfo.ok ? "接口有响应但没解析到余额字段" : ("查询失败 HTTP " + credits.status),
+      raw: (credits.raw || keyInfo.raw || "").slice(0, 160)
+    };
+  }
+
+  // 当前用的是 openrouter/free 这类免费模型，不消耗 credits。
+  // 这时候余额 0 不该标红——那会让人误以为通道坏了。
+  const usedModel = String(resolveModel(env, { provider: "openrouter", model: "openrouter/auto" }) || "");
+  const isFreeModel = /free/i.test(usedModel);
+
+  return {
+    provider: "OpenRouter",
+    available: Math.round(available * 10000) / 10000,
+    unit: "credits",
+    status: isFreeModel ? "green" : grade(available, 5, 1),
+    reachable: true,
+    ...(isFreeModel ? { note: "当前模型 " + usedModel + " 为免费模型，不消耗 credits" } : {}),
+    usage_daily: typeof k.usage_daily === "number" ? k.usage_daily : null,
+    total_credits: typeof c.total_credits === "number" ? c.total_credits : null,
+    total_usage: typeof c.total_usage === "number" ? c.total_usage : null
+  };
+}
+
+async function quotaModelScope(env) {
+  const cfg = providerConfig(env, "modelscope");
+  if (!cfg) return { provider: "魔搭 ModelScope", status: "not_configured", unit: "魔粒", available: null };
+
+  // 余额在 modelscope.cn 主站，不在 api-inference 推理域名下
+  const r = await getJson("https://modelscope.cn/openapi/v1/magicubes/balance", cfg.key);
+
+  // 返回结构未公开，防御式解析：常见字段名都试一遍，解析不到就原样带回来
+  const d = (r.data && (r.data.data || r.data)) || {};
+  const candidates = ["available_balance", "total_balance", "balance", "magicubes",
+                      "magicube_balance", "available", "remain", "total"];
+  let available = null;
+  for (const k of candidates) {
+    if (typeof d[k] === "number") { available = d[k]; break; }
+    if (typeof d[k] === "string" && d[k].trim() !== "" && Number.isFinite(Number(d[k]))) {
+      available = Number(d[k]); break;
+    }
+  }
+
+  if (available === null) {
+    return {
+      provider: "魔搭 ModelScope", unit: "魔粒", available: null, status: "manual_check",
+      url: "https://modelscope.cn/my/magicubes",
+      detail: r.ok ? "接口有响应但结构未识别" : ("查询失败 HTTP " + r.status),
+      raw: r.raw.slice(0, 200)
+    };
+  }
+  return {
+    provider: "魔搭 ModelScope",
+    available: Math.round(available * 100) / 100,
+    unit: "魔粒",
+    status: grade(available, 1000, 100),
+    reachable: true
+  };
+}
+
+async function quotaDeepSeek(env) {
+  const cfg = providerConfig(env, "deepseek");
+  if (!cfg) return { provider: "DeepSeek", status: "not_configured", unit: "CNY", available: null };
+
+  const root = cfg.base.replace(/\/v1\/?$/, "");
+  const r = await getJson(root + "/user/balance", cfg.key);
+  const infos = (r.data && r.data.balance_infos) || [];
+  const cny = infos.find((x) => x && x.currency === "CNY") || infos[0];
+
+  const dsBal = cny ? Number(cny.total_balance) : NaN;
+  if (!cny || !Number.isFinite(dsBal)) {
+    return {
+      provider: "DeepSeek", unit: "CNY", available: null, status: "manual_check",
+      url: "https://platform.deepseek.com/top_up",
+      detail: r.ok ? "接口有响应但没有 balance_infos" : ("查询失败 HTTP " + r.status),
+      raw: r.raw.slice(0, 160)
+    };
+  }
+  return {
+    provider: "DeepSeek",
+    available: Math.round(dsBal * 10000) / 10000,
+    unit: "CNY",
+    status: grade(dsBal, 10, 3),
+    reachable: true,
+    is_available: !!(r.data && r.data.is_available)
+  };
+}
+
+// 连通性探测：GET /models 能 200 就说明 Key 有效、端点可达。
+// 用于那些没有余额接口的提供商（智谱 / 硅基流动 / 腾讯），
+// 让前端的绿点反映真实状态，而不是写死的装饰。
+async function probeReachable(env, providerId, timeoutMs) {
+  const cfg = providerConfig(env, providerId);
+  if (!cfg) return false;
+  const r = await getJson(cfg.base + "/models", cfg.key, timeoutMs || 6000);
+  return r.ok;
+}
+
+async function quotaManual(env, providerId) {
+  const m = MANUAL[providerId];
+  const reachable = await probeReachable(env, providerId);
+  return {
+    provider: m.provider,
+    available: null,
+    unit: null,
+    // 没有余额接口，但连通性是真的：连不上就是 unavailable
+    status: reachable ? "ok" : "unavailable",
+    reachable,
+    url: m.url,
+    detail: reachable
+      ? "官方未提供余额接口，连通正常"
+      : "无法连接（Key 失效或端点不可达）"
+  };
+}
+
+async function buildQuota(env) {
+  const results = await Promise.all([
+    quotaOpenRouter(env),
+    quotaModelScope(env),
+    quotaDeepSeek(env),
+    quotaManual(env, "zhipu"),
+    quotaManual(env, "siliconflow"),
+    quotaManual(env, "tencent")
+  ]);
+  return results;
+}
+
+// 额度报告（带 KV 缓存）
+// 缓存的意义：点开设置面板时不该让用户等 6 次网络往返。
+// 90 秒内的重复打开直接返回缓存，秒开；超过 TTL 才重新探测。
+// 注意：探测走 GET /models，不生成 token，**不消耗任何模型额度**。
+const QUOTA_CACHE_KEY = "quota:report:v1";
+const QUOTA_CACHE_TTL_S = 90;
+
+export async function quotaReportCached(env, force) {
+  if (!force && env.KV) {
+    try {
+      const hit = await env.KV.get(QUOTA_CACHE_KEY, "json");
+      if (hit && Array.isArray(hit.quotas) && hit.at) {
+        const age = Math.floor((Date.now() - hit.at) / 1000);
+        if (age <= QUOTA_CACHE_TTL_S) {
+          return { quotas: hit.quotas, cached: true, age_s: age };
+        }
+      }
+    } catch { /* 缓存异常就当没有，继续实时探测 */ }
+  }
+
+  const quotas = await buildQuota(env);
+
+  if (env.KV) {
+    try {
+      await env.KV.put(
+        QUOTA_CACHE_KEY,
+        JSON.stringify({ at: Date.now(), quotas }),
+        { expirationTtl: 600 }
+      );
+    } catch { /* 写缓存失败不影响返回 */ }
+  }
+  return { quotas, cached: false, age_s: 0 };
+}
+
+// 单家查询：前端逐个请求、逐个刷新，避免"全等最慢那一家"。
+// 每家有独立 KV 缓存键，互不影响。
+export async function quotaOne(env, providerId, force) {
+  const cacheKey = "quota:p:v1:" + providerId;
+
+  if (!force && env.KV) {
+    try {
+      const hit = await env.KV.get(cacheKey, "json");
+      if (hit && hit.item && hit.at && (Date.now() - hit.at) <= QUOTA_CACHE_TTL_S * 1000) {
+        return { ...hit.item, cached: true, age_s: Math.floor((Date.now() - hit.at) / 1000) };
+      }
+    } catch { /* 缓存异常就实时查 */ }
+  }
+
+  let item;
+  if (providerId === "openrouter") item = await quotaOpenRouter(env);
+  else if (providerId === "modelscope") item = await quotaModelScope(env);
+  else if (providerId === "deepseek") item = await quotaDeepSeek(env);
+  else item = await quotaManual(env, providerId);
+
+  item.key = providerId;
+
+  if (env.KV) {
+    try {
+      await env.KV.put(cacheKey, JSON.stringify({ at: Date.now(), item }), { expirationTtl: 600 });
+    } catch { /* 写缓存失败不影响返回 */ }
+  }
+  return { ...item, cached: false, age_s: 0 };
+}
+
+// 供 /api/ai-chat 与调试页展示：哪些通道配好了（只报状态，不泄露密钥）
+export function routerStatus(env) {
+  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  const warnings = [];
+  for (const c of all) {
+    if (c.warning) warnings.push({ key: c.key, warning: c.warning });
+    if (!providerConfig(env, c.provider)) {
+      const p = PROVIDERS[c.provider];
+      warnings.push({
+        key: c.key,
+        warning: "缺少 Secret " + (p ? p.keyEnv : "?") + "，该通道会被自动跳过"
+      });
+    }
+  }
+  return {
+    order: all.map((c) => ({
+      key: c.key,
+      label: c.label,
+      tier: c.tier,
+      model: resolveModel(env, c),
+      provider: c.provider,
+      configured: !!providerConfig(env, c.provider),
+      key_env: PROVIDERS[c.provider] ? PROVIDERS[c.provider].keyEnv : null
+    })),
+    warnings
+  };
+}

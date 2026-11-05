@@ -55,9 +55,9 @@ export const ENTITIES = {
     writable: ["path", "category", "doc_type", "doc_kind", "title", "adoption_status", "sensitive", "sync_level",
       "review_status", "review_note", "body_md", "body_included", "origin_layer", "origin_location",
       "source_grade", "confirmed_by", "confirmed_at", "is_current", "superseded_by",
-      "sha256", "bytes", "storage_location", "source_kind", "v4_updated", "body_truncated"],
+      "sha256", "bytes", "storage_location", "source_kind", "v4_updated", "body_truncated", "pin_rank"],
     text: ["title"],
-    numeric: ["bytes", "body_included", "is_current", "sensitive", "sync_level", "body_truncated"],
+    numeric: ["bytes", "body_included", "is_current", "sensitive", "sync_level", "body_truncated", "pin_rank"],
     // 这张表有 NOT NULL 且无默认值的列：新建时必须补齐，否则 D1 直接拒绝写入
     required: ["path", "sha256", "content_hash"],
     derivedCacheKeys: ["ai:context"]
@@ -72,7 +72,15 @@ export const ENTITIES = {
 };
 
 const MAX_FIELDS = 24;
-const MAX_BODY = 120000;
+// 单条正文上限。2026-11-02（1102）：
+//   旧值 120,000 字符 + 静默截断，导致 12 条档案正文残缺却标着"已入库"。
+//   现在默认 400,000 字符（UTF-8 中文约 1.2 MB，仍小于 D1 单行余量），可用 DOC_BODY_MAX_CHARS 覆盖；
+//   且超限一律 413 拒绝，由导入端分卷 —— 云端不做静默截断。
+const MAX_BODY_DEFAULT = 400000;
+function bodyMaxFromEnv(env) {
+  const n = Number(env && env.DOC_BODY_MAX_CHARS);
+  return Number.isFinite(n) && n >= 20000 ? Math.min(n, 2000000) : MAX_BODY_DEFAULT;
+}
 
 export function createAuthority(deps) {
   const { json, err, sha256Hex, callTool } = deps;
@@ -146,12 +154,13 @@ export function createAuthority(deps) {
     return { invalidated: keys, failed };
   }
 
-  function pickWritable(entity, fields) {
+  function pickWritable(entity, fields, maxBody) {
     const spec = ENTITIES[entity];
     const bad = [];          // 白名单外的字段
     const invalid = [];      // 字段合法但值类型不对（不是"未知字段"，报错必须区分）
     const out = {};
-    let truncated = false;
+    const cap = Number(maxBody) > 0 ? Number(maxBody) : MAX_BODY_DEFAULT;
+    let overLimit = 0;       // 正文超限的字符数；0 = 未超
     const numeric = spec.numeric || [];
     Object.keys(fields || {}).forEach((k) => {
       if (!spec.writable.includes(k)) { bad.push(k); return; }
@@ -164,15 +173,15 @@ export function createAuthority(deps) {
       }
       if (k === "body_md") {
         if (typeof v !== "string") { invalid.push(k); return; }
-        // 超限必须留下痕迹：不能截断了还对外声称是完整正文
-        if (v.length > MAX_BODY) { v = v.slice(0, MAX_BODY); truncated = true; }
+        // 2026-11-02（1102）：超限不截断，交回调用方以 413 拒绝 —— 静默截断会把残缺正文
+        // 当成完整档案展示，比写不进去更糟。要进云端就先分卷。
+        if (v.length > cap) { overLimit = v.length; }
       } else if (numeric.includes(k)) v = Number(v) || 0;
       else if (k === "is_current" || k === "sensitive" || k === "sync_level" || k === "body_included") v = Number(v) ? 1 : 0;
       else v = typeof v === "string" ? v.slice(0, 4000) : v;
       out[k] = v;
     });
-    if (truncated) out.body_truncated = 1;
-    return { ok: !bad.length && !invalid.length, fields: out, unknown: bad, invalid, truncated };
+    return { ok: !bad.length && !invalid.length, fields: out, unknown: bad, invalid, overLimit, cap };
   }
 
   // 三方合并：客户端给出 base（它上次读到的值）时，只接受它真正改过的字段。
@@ -220,7 +229,15 @@ export function createAuthority(deps) {
     // 否则一次校验失败就会把这行永久钉死，重跑也修不好。
     const retryOf = prev ? prev.status : null;
 
-    const picked = pickWritable(entity, body.fields || {});
+    const picked = pickWritable(entity, body.fields || {}, bodyMaxFromEnv(env));
+    if (picked.overLimit) {
+      await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
+        status: "rejected", detail: "正文超限 " + picked.overLimit + " > " + picked.cap });
+      return err("body_too_large", 413, {
+        max_chars: picked.cap, actual_chars: picked.overLimit,
+        detail: "正文超过单条上限，云端不做静默截断。请按上限分卷（每卷 ≤ " + picked.cap + " 字）后逐卷写入，并建总索引。"
+      });
+    }
     if (!picked.ok) {
       const isUnknown = picked.unknown.length > 0;
       await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
@@ -356,13 +373,14 @@ export function createAuthority(deps) {
     const out = {
       ok: true, entity, id, created: !existing, version: newVersion,
       changed: Object.keys(fields).filter((k) => k !== "content_hash"), content_hash: contentHash,
-      body_truncated: Number(after && after.body_truncated != null ? after.body_truncated : (picked.truncated ? 1 : 0)) === 1,
+      body_truncated: Number(after && after.body_truncated != null ? after.body_truncated : 0) === 1,
       is_current: Number(after && after.is_current != null ? after.is_current : 1) === 1,
       cache, operation_id: operationId,
       note: outNote || "已写入云端权威库（D1）；变更前快照与操作日志都可回查。"
     };
     if (retryOf) { out.retry_of_status = retryOf; out.note = "本次是对此前 " + retryOf + " 的同 key 重试，已成功写入。"; }
-    if (out.body_truncated) out.note = "正文超过单条上限 " + MAX_BODY + " 字，云端只保存了前 " + MAX_BODY + " 字（body_truncated=1）；完整原文仍在本地原件路径。";
+    if (out.body_truncated) out.note = "这条正文带 body_truncated=1 历史标记（旧版上限 120,000 字时静默截断留下的）。" +
+      "自 2026-11-02 起写入不再截断：超限直接 413 退回，由导入端分卷。请用完整原件重新分卷导入，并清掉这个标记。";
     await opWrite(env, { operation_id: operationId, actor, client, action: "upsert", entity_type: entity, entity_id: id,
       status: "applied", result_json: JSON.stringify(out), base_version: ver });
     return json(out, existing ? 200 : 201);
@@ -415,7 +433,7 @@ export function createAuthority(deps) {
     let old = null;
     try { old = JSON.parse(snap.snapshot_json); } catch { old = null; }
     if (!old || !old[spec.pk]) return err("snapshot_unusable", 500, { entity, id });
-    const fields = pickWritable(entity, old);
+    const fields = pickWritable(entity, old, bodyMaxFromEnv(env));
     const cur = await env.DB.prepare("SELECT * FROM " + spec.table + " WHERE " + spec.pk + "=?1").bind(id).first().catch(() => null);
     if (!cur) return err("row_missing", 409, { detail: "当前记录不存在，无法回滚（可用 upsert 重建）" });
     await snapshotVersion(env, { entity, id, row: cur, kind: "revert",

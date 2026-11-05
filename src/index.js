@@ -4,7 +4,8 @@
 //       R2 = 可选对象存储，未绑定不影响任何核心能力
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
-import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON } from "./mobile-page.js";
+import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
+import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
@@ -15,6 +16,7 @@ import {
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
+import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne } from "./model-router.js";
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
@@ -75,6 +77,42 @@ function json(data, status = 200, extraHeaders = {}) {
 
 function err(code, status, extra = {}) {
   return json({ error: code, ...extra }, status);
+}
+
+// ---------------------------------------------------------------- CORS
+// 前端可能以 file:// 双击打开（此时 Origin 是 "null"），也可能部署在任意域名，
+// 所以放开 *。注意这里只放行 Authorization / Content-Type，不使用 Cookie 凭证，
+// 因此 * 不会与凭据模式冲突。
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+};
+
+// 预检请求：直接 204。必须在鉴权与限流之前处理——
+// 预检本身不带 Authorization，走鉴权只会拿回 401，浏览器就判定 CORS 失败。
+function corsPreflight() {
+  return new Response(null, { status: 204, headers: { ...CORS_HEADERS } });
+}
+
+// 给任意响应补 CORS 头：成功、4xx/5xx 错误、500 兜底全部走这里，
+// 否则前端只能看到"加载失败"，看不到真正的错误信息。
+function withCors(resp) {
+  if (!resp || typeof resp !== "object" || !resp.headers) return resp;
+  try {
+    const headers = new Headers(resp.headers);
+    for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+    // 204/304 按规范不能带 body
+    const noBody = resp.status === 204 || resp.status === 304;
+    return new Response(noBody ? null : resp.body, {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers
+    });
+  } catch {
+    // 极端情况下（body 已被消费等）宁可原样返回，也不能让请求整体失败
+    return resp;
+  }
 }
 
 function isNonEmptyString(v) {
@@ -1499,11 +1537,17 @@ async function mobileRateLimit(env, request, scope, limit) {
 }
 
 function mobilePage() {
-  return new Response(MOBILE_HTML, {
+  // 把构建号注入 HTML：页面靠它和 /m/version 比对，判断自己是不是旧快照
+  const html = MOBILE_HTML.split("__LIFEOS_BUILD__").join(MOBILE_BUILD);
+  return new Response(html, {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
+      // no-store 之外再加三行：iOS 独立应用对缓存头很挑，能多明确就多明确
+      "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+      "cdn-cache-control": "no-store",
+      "pragma": "no-cache",
+      "expires": "0",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "x-frame-options": "DENY",
@@ -2175,6 +2219,13 @@ export async function assistantReadArchive(env, relevant) {
 }
 
 // 模型偶尔把整段 JSON 塞进 answer；统一解析一层，并保证 detail 不丢。
+// 2026-11-02（1102）：识别"模型把分析要求复述成答案"的失败形态。
+// 命中这些标记基本可以断定不是结论，而是提示词本身或它的改写。
+const PROMPT_ECHO_RE = /(只输出这个 ?JSON|只输出这个 ?json|角色[：:]\s*LifeOS|约束\s*[1-9]\s*[：:]|分析请求[：:]|请按以下格式输出|以下是我收到的)/;
+function isPromptEcho(text) {
+  return PROMPT_ECHO_RE.test(String(text || ""));
+}
+
 function parseAssistantAnswer(ai) {
   let j = ai && ai.json ? ai.json : null;
   if (!j) { try { j = JSON.parse(String((ai && ai.text) || "")); } catch { j = null; } }
@@ -2489,8 +2540,12 @@ async function assistantL1(env, question, history, mode) {
   // 这种情况用更严的短提示重试一次，只重试一次，成本有界。
   const looksLikeReasoningDump = (x) => {
     if (!x || !x.ok) return false;
-    if (x.json && typeof x.json.answer === "string") return false;
+    // 2026-11-02（1102 实测缺陷）：免费模型有时把"分析请求"原文复述一遍当答案返回。
+    // 这种内容看着像答案、其实一个字都没回答，必须和"思考过程"同样处理。
+    if (x.json && typeof x.json.answer === "string" && !isPromptEcho(x.json.answer)) return false;
+    if (x.json && typeof x.json.answer === "string" && isPromptEcho(x.json.answer)) return true;
     const t = String(x.text || "");
+    if (isPromptEcho(t)) return true;
     return t.length > 420 && !/^s*{/.test(t);
   };
   if (looksLikeReasoningDump(ai)) {
@@ -2543,6 +2598,14 @@ async function assistantL1(env, question, history, mode) {
   uncertainty = parsed.uncertainty || "";
   confidence = ["high", "medium", "low"].includes(parsed.confidence) ? parsed.confidence : "medium";
   next = Array.isArray(parsed.recommended) ? parsed.recommended.slice(0, 3) : [];
+  if (answer && isPromptEcho(answer)) {
+    // 重试之后仍然复述提示词：不把这段当结论呈现，原文挪进「查看分析依据」保留，并如实说明没有结论。
+    detail = "模型原始返回（这是它对分析要求的复述，不是结论）：\n" + String(answer).slice(0, 1200) + "\n\n" + detail;
+    answer = "这次模型没有给出结论，只把分析要求复述了一遍。它的原始返回已放进「查看分析依据」，不拿它当答案，也不替你编一个。";
+    uncertainty = "本轮未形成结论；已检索到的档案条目仍列在依据里。";
+    confidence = "low";
+    next = ["把同一个问题再发一次", "或把问题收窄（例如只问年份、只问某个人的关系）"];
+  }
   if (read.unreadable.length) {
     uncertainty = (uncertainty ? uncertainty + " " : "") +
       "另有 " + read.unreadable.length + " 条只检索到标题、正文未能读取，未计入结论。";
@@ -2955,9 +3018,10 @@ const ASSISTANT_GENERAL_STRICT_SYSTEM = [
   "{\"answer\":\"\",\"detail\":\"\",\"evidence\":[],\"uncertainty\":\"\",\"confidence\":\"high|medium|low\",\"recommended_next\":[]}"
 ].join("\n");
 const looksLikeReasoningDump = (text, json) => {
-  if (json && typeof json.answer === "string" && json.answer.trim()) return false;
+  if (json && typeof json.answer === "string" && json.answer.trim() && !isPromptEcho(json.answer)) return false;
   const t = String(text || "");
   if (!t) return true;
+  if (isPromptEcho(t)) return true;
   return t.length > 320 || /^\s*(1[.)、]|\*\s*\*?分析|步骤|首先)/m.test(t) || /\n\s*2[.)、]/.test(t);
 };
 
@@ -3957,7 +4021,8 @@ async function assistantConfig(env) {
 // ================================================================
 async function documentGet(env, id, url) {
   const withBody = url.searchParams.get("body") !== "0";
-  const maxChars = Math.min(Math.max(Number(url.searchParams.get("max_chars")) || 4000, 200), 20000);
+  const maxChars = Math.min(Math.max(Number(url.searchParams.get("max_chars")) || 4000, 200), 200000);
+  const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
   const d = await env.DB.prepare(
     "SELECT doc_id, path, category, doc_kind, title, bytes, sha256, body_included, " +
     "current_version, review_status, storage_location, updated_at " +
@@ -3969,10 +4034,14 @@ async function documentGet(env, id, url) {
       "SELECT body_md FROM lifeos_document WHERE doc_id = ?1").bind(d.doc_id).first();
     const full = (b && b.body_md) || "";
     total = full.length;
-    body = full.slice(0, maxChars);
-    truncated = total > maxChars;
+    // 分页读取：以前只有 slice(0, maxChars)，长文取不到后半段，
+    // 迁移验收时无法逐字节比对云端正文。
+    body = full.slice(offset, offset + maxChars);
+    truncated = offset + body.length < total;
   }
-  return json({ ok: true, document: d, body, body_chars_total: total, truncated });
+  return json({ ok: true, document: d, body, offset, body_chars_total: total,
+    returned_chars: body ? body.length : 0, truncated,
+    next_offset: truncated ? offset + (body ? body.length : 0) : null });
 }
 
 // 版本列表：GET /api/documents/:id/versions
@@ -4126,40 +4195,1176 @@ async function documentUpdate(request, env, auth, id) {
   });
 }
 
+// ---------------------------------------------------------------- 算力悬赏池
+// Task Engine：云端派单 → 本地免费算力接单 → 交差。
+// 设计文档：docs/Task_Engine_Design.md
+//
+// 状态机：pending(🟡) → processing(🟢) → completed(🔵) / failed(🔴)
+// 防抢单：把"选任务"和"占任务"压成同一条 UPDATE，靠 SQLite 单语句原子性保证
+//   三台设备同时 poll 时，只有第一条能把某行从 pending 改成 processing。
+// 鉴权：三个接口都是 POST，走全局 guard()，requiredAction 判定为 write，
+//   因此调用方必须是 write 或 admin 角色（read 角色返回 403）。
+
+const TASK_STATUSES = ["pending", "processing", "completed", "failed"];
+
+// payload / result 统一归一化为字符串：传对象自动序列化，传字符串原样存
+function taskJsonText(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v === "string") return v;
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
+
+// POST /api/tasks/create —— 后台生成任务
+async function tasksCreate(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const body = parsed.value;
+
+  const type = isNonEmptyString(body.type) ? body.type.trim() : "";
+  if (!type) return err("type_required", 400);
+
+  const title = isNonEmptyString(body.title) ? body.title.trim() : "";
+  if (!title) return err("title_required", 400);
+
+  const level = ["red", "yellow", "green"].includes(body.level) ? body.level : "green";
+  const description = isNonEmptyString(body.description) ? body.description.trim() : null;
+  const payload = taskJsonText(body.payload);
+
+  try {
+    const row = await env.DB
+      .prepare(
+        "INSERT INTO system_tasks (type, level, title, description, status, payload, created_at) " +
+        "VALUES (?, ?, ?, ?, 'pending', ?, datetime('now')) RETURNING *"
+      )
+      .bind(type, level, title, description, payload)
+      .first();
+    return json({ ok: true, task: row }, 201);
+  } catch (e) {
+    return err("create_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// POST /api/tasks/poll —— 本地轮询领取
+// 有副作用：调用即可能领走一条任务。
+async function tasksPoll(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const workerId = isNonEmptyString(parsed.value.worker_id) ? parsed.value.worker_id.trim() : "";
+  if (!workerId) return err("worker_id_required", 400);
+
+  // 1) 先回收超时任务：processing 且 expires_at 已过 → failed
+  //    幂等：反复执行结果一致。不做"退回 pending"是为了避免毒任务无限循环，
+  //    详见设计文档 §2.4。
+  let reaped = 0;
+  try {
+    const r = await env.DB
+      .prepare(
+        "UPDATE system_tasks SET status='failed' " +
+        "WHERE status='processing' AND expires_at IS NOT NULL AND expires_at < datetime('now')"
+      )
+      .run();
+    reaped = (r.meta && r.meta.changes) || 0;
+  } catch {
+    /* 回收失败不阻塞领任务 */
+  }
+
+  // 2) 原子领取：单条 UPDATE 完成"选 + 占"，无 SELECT→UPDATE 竞态
+  let task = null;
+  try {
+    task = await env.DB
+      .prepare(
+        "UPDATE system_tasks " +
+        "   SET status = 'processing', claimed_by = ?, claimed_at = datetime('now'), " +
+        "       expires_at = datetime('now', '+2 hours') " +
+        " WHERE id = (SELECT id FROM system_tasks WHERE status='pending' " +
+        "              ORDER BY created_at ASC LIMIT 1) " +
+        " RETURNING *"
+      )
+      .bind(workerId)
+      .first();
+  } catch (e) {
+    return err("poll_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+
+  if (!task) return json({ ok: true, has_task: false, worker_id: workerId, reaped });
+  return json({ ok: true, has_task: true, worker_id: workerId, reaped, task });
+}
+
+// POST /api/tasks/submit —— 本地交差
+// 只允许 processing → completed/failed，已完成/已失败的任务再提交返回 409，
+// 避免静默覆盖已有结果。
+async function tasksSubmit(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const body = parsed.value;
+
+  const taskId = Number(body.task_id);
+  if (!Number.isInteger(taskId) || taskId <= 0) return err("task_id_invalid", 400);
+
+  const status = body.status === undefined || body.status === null
+    ? "completed"
+    : String(body.status).trim();
+  if (!["completed", "failed"].includes(status)) {
+    return err("status_invalid", 400, { allowed: ["completed", "failed"] });
+  }
+
+  const result = taskJsonText(body.result);
+
+  try {
+    const row = await env.DB
+      .prepare(
+        "UPDATE system_tasks SET status = ?, result = ? " +
+        " WHERE id = ? AND status = 'processing' RETURNING *"
+      )
+      .bind(status, result, taskId)
+      .first();
+
+    if (!row) {
+      const cur = await env.DB
+        .prepare("SELECT id, status FROM system_tasks WHERE id = ?")
+        .bind(taskId)
+        .first();
+      if (!cur) return err("task_not_found", 404, { task_id: taskId });
+      return err("task_not_processing", 409, { task_id: taskId, current_status: cur.status });
+    }
+    return json({ ok: true, task: row });
+  } catch (e) {
+    return err("submit_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// GET /api/tasks/list —— 前端「任务队列」展示用
+// 可选 ?status=pending 过滤；不传则返回最近 50 条。
+// 可选 ?fields=lite —— 不查 result 字段，只回轻量信息（列表页用，避免把
+//   已完成任务几千字的正文一起拖下来；详情另取）。
+// GET 走 requiredAction → read，只读角色也能看，不需要 write 权限。
+async function tasksList(env, url) {
+  const status = (url.searchParams.get("status") || "").trim();
+  const lite = (url.searchParams.get("fields") || "").trim().toLowerCase() === "lite";
+
+  // level 一定要带：red 级别的纠错任务需要在列表上就能看出轻重
+  const COLUMNS = lite
+    ? "SELECT id, type, level, title, status, claimed_by, created_at, expires_at " +
+      "FROM system_tasks "
+    : "SELECT id, type, level, title, status, claimed_by, created_at, expires_at, result " +
+      "FROM system_tasks ";
+
+  try {
+    let rows;
+    if (status) {
+      if (!TASK_STATUSES.includes(status)) {
+        return err("status_invalid", 400, { allowed: TASK_STATUSES });
+      }
+      rows = await env.DB
+        .prepare(COLUMNS + "WHERE status = ? ORDER BY created_at DESC LIMIT 50")
+        .bind(status)
+        .all();
+    } else {
+      rows = await env.DB
+        .prepare(COLUMNS + "ORDER BY created_at DESC LIMIT 50")
+        .all();
+    }
+    return json({ ok: true, tasks: (rows && rows.results) || [] });
+  } catch (e) {
+    return err("list_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// POST /api/tasks/delete —— 删除任务（前端任务抽屉用）
+async function tasksDelete(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const taskId = Number(parsed.value.task_id);
+  if (!Number.isInteger(taskId) || taskId <= 0) return err("task_id_invalid", 400);
+
+  try {
+    const r = await env.DB.prepare("DELETE FROM system_tasks WHERE id = ?").bind(taskId).run();
+    const changes = (r.meta && r.meta.changes) || 0;
+    if (!changes) return err("task_not_found", 404, { task_id: taskId });
+    return json({ ok: true, msg: "任务已删除" });
+  } catch (e) {
+    return err("delete_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// ---------------------------------------------------------------- 全局检索
+// GET /api/search?q=关键词
+//
+// 检索策略（两步兜底）：
+//   1) 整词命中：content LIKE '%买房%'，最精确；
+//   2) 拆字 OR 兜底：q="买房" → content LIKE '%买%' OR content LIKE '%房%'，
+//      避免"买房"这种用户口语词在档案里写成"购房/买了房"时一条都搜不到。
+// 只取前 5 条，防止全表扫描把 Worker CPU 打爆。
+// 片段（snippet）取命中位置附近 100 字，让调用方不下载整篇正文。
+
+// 检索的拆字、打分、snippet 逻辑已收敛到 lifeos-kit.js 的 contentSearch，
+// 桌面端 /api/search 与手机端 /m/api/kit/search 共用同一份实现。
+// 原来两处各写一套：手机端那套只搜 title/path、不搜正文，
+// 实测搜「金色港湾 / 张莉 / 母亲」全部 0 命中，等于在手机上搜不到东西。
+// 收敛之后两个端点不可能再各自漂移（意图门禁就是这么漂出 bug 的）。
+
+async function documentsSearch(env, url) {
+  const raw = (url.searchParams.get("q") || "").trim();
+  const q = cleanTerm(raw);
+  if (!q) return err("q_required", 400, { hint: "用法：/api/search?q=关键词" });
+
+  try {
+    // 打分、拆字、排除元文档的细节都在 lifeos-kit.js 的 contentSearch 里，
+    // 与手机端 /m/api/kit/search 共用，此处只负责把结果整理成 /api/search 的响应形状。
+    // withSnippet 需要 content 列（默认就选），只取 5 条，最坏约 4MB，可控。
+    const { rows } = await contentSearch(env, q, {
+      limit: SEARCH_LIMIT,
+      excludeCategories: SEARCH_EXCLUDE_PERSONAL,
+      withSnippet: true
+    });
+    const results = rows.map((r) => ({
+      title: r.title || String(r.path || "").split(/[\\/]/).pop() || "",
+      path: r.path,
+      snippet: r.snippet || ""
+    }));
+    return json({ ok: true, q: raw, count: results.length, results });
+  } catch (e) {
+    return err("search_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// ---------------------------------------------------------------- 聊天记录
+// POST /api/chat —— 把用户说的一句话原样落库（raw 层）
+// 只存不整理：model_used 记 'none'，is_archived=0 表示尚未归档。
+async function chatRecord(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+
+  const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
+  if (!content.trim()) return err("content_required", 400);
+
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO chat_logs (role, content, model_used, is_archived) " +
+        "VALUES ('user', ?, 'none', 0)"
+      )
+      .bind(content)
+      .run();
+    return json({ ok: true, msg: "已保存" });
+  } catch (e) {
+    return err("chat_save_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// ---------------------------------------------------------------- 智能对话
+// POST /api/ai-chat —— 一句话进来，自动判断是"记录"还是"查询"
+//
+// 路由逻辑：
+//   先让免费模型（智谱 GLM-4-Flash）判意图 → RECORD / QUERY
+//   RECORD：原话写入 chat_logs，交给夜间整理，不打断用户
+//   QUERY ：本地抽关键词 → D1 LIKE 检索前 3 条 → 把片段当背景让模型作答
+//
+// 隐私说明（重要，别删）：
+//   src/ai-providers.js 里 zhipu 的 archiveAllowed 是 false，即"默认不允许模型读档案"。
+//   本接口按所有者 2026-11-04 的明确要求，会把检索到的档案片段发给智谱用于作答，
+//   相当于在这一条链路上放开了那道闸门。
+//   如果哪天想收回：把 AI_CHAT_ARCHIVE_TO_MODEL 设为 "0"，接口会跳过模型，
+//   直接把命中的原文片段返回给用户，不再外发任何档案内容。
+
+// ---------------------------------------------------------------- 核心事实
+// 这些是「无论检索是否命中都必须能答对」的基础信息。
+// 全部逐条核对过档案原文，不允许凭印象编（见 docs/SYSTEM_STATUS.md 6.17）。
+const USER_PROFILE = [
+  "姓名王磊，男，1995-08-11 出生（北京海淀），现居青岛。",
+  "工作单位：青岛市工人文化宫（职工学校）。",
+  "母亲张莉（1971 年生）；父亲王天云（1952 年生，河南辉县吴村镇王放营村人，开搅拌罐车）。"
+].join("");
+
+const IMPORTANT_FACTS = [
+  "- 父母：父亲王天云（1952），职业是开搅拌罐车；酷爱民族乐器（唢呐/笛子/板胡），至今每天随响器班拉板胡。母亲张莉（1971）。",
+  "- 考编（考公）：2020-12-19 起至 2022-07-09，共 15 场考试，可核 9 场成绩（山东、河南、军队文职）。",
+  "- 2021 年集中考公 6~8 场，2021-12 首次参保（入职）。",
+  "- 2022 年河南省考面试、青岛面试并入职，现单位即青岛市工人文化宫。",
+  "- 房产：2019 年在武汉购房（金色港湾·MIMI 空间，2019-07-22 不动产登记，总价 426,000 元）。问「什么时候买的房」就直接答 2019 年；本人从未在青岛购房。"
+].join("\n");
+
+// 所有模型调用的系统提示词都必须以这段开头
+const CORE_PREFIX = [
+  "【核心背景】你正在为用户服务。用户基础信息：" + USER_PROFILE,
+  "",
+  "已知关键事实（可直接使用，无需检索）：",
+  IMPORTANT_FACTS,
+  "",
+  "如果用户问及上述基础信息，请直接回答，不要说「档案里没有记录」。",
+  // 与 lifeos-kit.js 的 pinnedPrefix 保持同一口径：优先级限定在「同一主体」。
+  // 这段兜底常量目前不生效（生产 pinned_facts 有 12 条），但一旦小抄表读不到就会顶上，
+  // 那时若还是无条件优先，同样会出现「问老婆答母亲名字」那种跨关系填空。
+  "【优先级】用户问到上述**同一个人、同一件事**时，以关键事实为准，高于检索片段。",
+  "例如检索片段里出现「2023-09-14 便签补录购房账」，那不是购房日期——购房以关键事实的 2019 年为准。",
+  "【边界·必须遵守】问到上述没有列出的人物关系（配偶/子女/兄弟姐妹/朋友），",
+  "绝不能拿上述任何一个人的名字去填空，哪怕性别、辈分看起来对得上；",
+  "此时一律以检索片段为准，片段里也没有就直说「档案里没有记录」。"
+].join("\n");
+
+const INTENT_SYSTEM = [
+  "你是意图分类器，判断用户这句话是【记录】还是【查询】。",
+  "只输出一个英文单词，不要解释、不要标点：RECORD 或 QUERY。",
+  "",
+  "RECORD（记录）——用户只是在说自己的事，不需要查档案：",
+  "- 分享生活、碎碎念、发感慨、吐槽、心情、天气、吃了什么、今天累不累",
+  "- 陈述事实、想法、计划、安排、决定",
+  "- 即使是问句或带问号，只要是在跟人聊天、抒发感受，也归 RECORD",
+  "  例：「今天天气不错，想吃点好的」「今天好累啊」「你说我该不该换个工作」",
+  "",
+  "QUERY（查询）——用户在索要他自己档案里的历史信息：",
+  "- 明确询问过去发生的事实、时间、地点、金额、人物身份、关系",
+  "  例：「我母亲叫什么」「我去年买房花了多少」「我哪年上的大学」「团团是谁」",
+  "- 要求查找、回忆、统计、总结档案内容",
+  "",
+  "关键判据：这句话是不是在**向系统索取档案里的既有事实**？",
+  "是 → QUERY；不是 → RECORD。",
+  "拿不准时一律 RECORD：多存一条没有损失，误判成查询会白跑一次检索并打扰用户。"
+].join("\n");
+
+// 本地抽关键词：去掉疑问词与标点，避免把"我什么时候买房"整句丢进 LIKE
+// ---------------------------------------------------------------- 实体抽取
+// 旧实现把句子切成单字丢进 LIKE（"母亲" → '%母%' OR '%亲%'），噪声极大：
+// 405 篇里几乎每篇都有"母"或"亲"，检索等于随机。
+// 现在只抽**整词实体**，最小长度 2，绝不拆单字。
+//
+// 分词策略（纯正则，不额外调模型，省一次 1.5s 的往返）：
+//   1) 先删掉不承载信息的虚词（的/了/是/在/我/叫…）——直接删除，不留空格，
+//      这样"买的房"能粘回"买房"；
+//   2) 再把疑问词换成空格（什么/什么时候/名字…），作为切分边界；
+//   3) 剩下的连续中文块就是候选实体。
+const ENTITY_DROP = [
+  "的", "了", "是", "在", "有", "吗", "呢", "吧", "啊", "呀", "哦", "嗯",
+  "我", "你", "他", "她", "它", "咱", "们", "叫", "做", "请", "帮", "给",
+  "和", "与", "跟", "就", "都", "也", "还", "很", "太", "会", "能", "要"
+];
+
+const ENTITY_SPLIT = [
+  "什么时候", "什么时间", "哪一年", "哪年", "几几年", "什么", "怎么样", "怎么",
+  "为什么", "哪些", "哪个", "哪里", "多少", "是否", "有没有", "是不是", "能不能",
+  "请问", "帮我", "我想知道", "我想", "告诉我", "查一下", "查查", "找一下", "看看",
+  "关于", "一下", "以及", "还有", "名字", "姓名", "情况", "信息"
+];
+
+function extractEntities(text) {
+  let s = String(text || "");
+  // 长的先删，避免"什么时候"被"什么"截断后留下"时候"
+  const dropSorted = ENTITY_DROP.slice().sort((a, b) => b.length - a.length);
+  for (const w of dropSorted) s = s.split(w).join("");
+  const splitSorted = ENTITY_SPLIT.slice().sort((a, b) => b.length - a.length);
+  for (const w of splitSorted) s = s.split(w).join(" ");
+
+  // 只留中文/字母/数字，其余当分隔符
+  s = s.replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ").trim();
+
+  const chunks = s.split(/\s+/).filter((x) => x.length >= 2); // 单字直接丢弃
+  return Array.from(new Set(chunks)).slice(0, 4);
+}
+
+// 整词匹配不到时的降级：把每个实体切成 2 字词组（绝不出现单字）
+function bigramsOf(entities) {
+  const out = [];
+  for (const e of entities) {
+    if (e.length <= 2) { out.push(e); continue; }
+    for (let i = 0; i + 2 <= e.length; i++) out.push(e.slice(i, i + 2));
+  }
+  return Array.from(new Set(out)).slice(0, 6);
+}
+
+// 同义词表：档案里的书面表述常和用户口语不同。
+// "买房"在档案里写作"购房/房产/不动产"，纯字面匹配召回不到关键段落。
+// 只覆盖最常见的人生事件，按需扩充即可。
+const ENTITY_SYNONYMS = {
+  "买房": ["购房", "房产", "不动产", "首付"],
+  "房子": ["房产", "购房", "不动产"],
+  "结婚": ["婚礼", "婚姻", "领证"],
+  "工作": ["入职", "就职", "单位"],
+  "上学": ["大学", "入学", "学校"],
+  "生病": ["住院", "医院", "手术"],
+  "生孩子": ["出生", "生育", "怀孕"]
+};
+
+function expandEntities(entities) {
+  const out = entities.slice();
+  for (const e of entities) {
+    const syn2 = ENTITY_SYNONYMS[e];
+    if (syn2) for (const w of syn2) out.push(w);
+  }
+  return Array.from(new Set(out)).slice(0, 8);
+}
+
+// 单次检索：整词 LIKE 召回，按「出现次数 / 文档长度 × 层级权重」排序。
+// 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
+async function queryDocs(env, terms) {
+  if (!terms.length) return [];
+  const scoreExpr = buildSearchScoreSql(terms, []);
+  const where = terms.map(() => "content LIKE ?").join(" OR ");
+  // RAG 检索只排除 system_status：系统状态自述篇幅大（每篇约 25KB），既烧 token
+  // 又可能被模型当成用户的人生素材，是检索污染的主源。
+  // manual（使用指南）与 correction（纠正记录）保留在上下文里——按「更正追加不覆盖」，
+  // 被误读的原文仍留在库中，剔除纠正文档等于留下错误、扔掉解药。
+  const sql =
+    "SELECT title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
+    "WHERE COALESCE(deleted_at, '') = '' " +
+    "AND category != 'system_status' AND (" + where + ") " +
+    "ORDER BY score DESC, updated DESC LIMIT 12";
+  const patterns = terms.map((t) => "%" + t + "%");
+  const binds = terms.flatMap((t) => [t, t]);
+  const rows = await env.DB.prepare(sql).bind(...binds, ...patterns).all();
+  return (rows && rows.results) || [];
+}
+
+// 给模型看的上下文：比 UI 上的 snippet 宽得多，而且**取多个分散窗口**。
+// 原因：档案里同一关键词会出现很多次，关键信息往往不在第一次出现的位置
+// （实测"父亲"首现 3506 字，而"开搅拌罐车"在 18393 字，单窗口必漏）。
+function buildContext(content, terms) {
+  const text = String(content || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+
+  // 只有很小的文档才整篇给。中等以上一律走窗口：
+  // 实测把 3 篇 2 万字全文拼成 4.8 万字喂给 glm-4-flash，模型反而答"没有记录"——
+  // 长上下文里关键那一行被稀释掉了。紧凑窗口反而更准。
+  if (text.length <= 6000) return text;
+
+  const WIN = 900;        // 单窗口宽度
+  const MAX_WINDOWS = 4;  // 每篇最多取 4 段
+  const positions = [];
+
+  for (const t of terms) {
+    let from = 0;
+    let seen = 0;
+    while (seen < 4) {
+      const i = text.indexOf(t, from);
+      if (i < 0) break;
+      positions.push(i);
+      from = i + t.length;
+      seen++;
+    }
+  }
+  if (!positions.length) positions.push(0);
+  positions.sort((a, b) => a - b);
+
+  // 位置太近的合并，避免三窗口覆盖同一段文字
+  const chosen = [];
+  for (const p of positions) {
+    if (chosen.length >= MAX_WINDOWS) break;
+    if (chosen.some((q) => Math.abs(q - p) < WIN)) continue;
+    chosen.push(p);
+  }
+
+  return chosen
+    .map((p) => {
+      const start = Math.max(0, p - 200);
+      const end = Math.min(text.length, start + WIN);
+      return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+    })
+    .join("\n…\n");
+}
+
+// 命中次数：一个词在一篇里出现越多，越可能真是这篇在讲它
+function countOccurrences(text, term) {
+  if (!term) return 0;
+  let n = 0, i = 0;
+  for (;;) {
+    const j = text.indexOf(term, i);
+    if (j < 0) break;
+    n++;
+    i = j + term.length;
+    if (n > 50) break;
+  }
+  return n;
+}
+
+// 精排：标题命中 > 出现次数 > 其他
+// 只出现一次的文档多半是"顺带提了一嘴"，正是之前那些垃圾来源的来源。
+function rankDocs(list, terms) {
+  const scored = list.map((r) => {
+    const content = String(r.content || "");
+    const title = String(r.title || "");
+    const path = String(r.path || "");
+    const len = Number(r.len || content.length || 0);
+    let count = 0, titleHit = 0;
+    for (const t of terms) {
+      count += countOccurrences(content, t);
+      if (title.indexOf(t) >= 0) titleHit++;
+    }
+    // 与 SQL 同一个密度口径：每 10 万字折算一次，再乘层级权重。
+    // 只比较 12 篇候选，100 倍的常数因子不影响相对排序，故这里用原始次数。
+    const density = count / (1 + len / 100000);
+    const layer = docLayerWeight(r.category, title, path);
+    return { r, len, count, titleHit, density, score: titleHit * 3 + density * layer };
+  });
+
+  // 至少出现 2 次、或标题里就有；都不满足时才退化成"出现 1 次"
+  let keep = scored.filter((x) => x.count >= 2 || x.titleHit > 0);
+  if (!keep.length) keep = scored.filter((x) => x.count >= 1);
+
+  // 大文档里只提一两次 = 顺带提及（聊天记录里提到"母亲"两次不等于在讲母亲）
+  const dense = keep.filter((x) => !(x.len > 60000 && x.count < 3));
+  if (dense.length) keep = dense;
+
+  // 按密度 × 层级排序，不再用绝对次数——否则 79 万字原始记录会重新压回提炼层。
+  keep.sort((a, b) => b.score - a.score);
+  return keep.slice(0, 3).map((x) => x.r);
+}
+
+// 第一步：让极速模型把问题改写成 3-5 个「档案里可能出现的同义词/实体」。
+// 解决"母亲"和"妈妈"、"考公"和"考编/省考"这类字面不匹配。
+async function rewriteQuery(env, question) {
+  const r = await callModel(env, {
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是检索词扩写器。把用户的问题改写成 3-5 个可能出现在个人档案里的同义词或实体。",
+          "用空格分隔，只输出词，不要解释、不要标点、不要编号。",
+          "例：母亲叫什么 → 母亲 妈妈 妈 张莉",
+          "例：哪年考公 → 考公 考编 公务员 省考 上岸"
+        ].join("\n")
+      },
+      { role: "user", content: question }
+    ],
+    maxTokens: 40,
+    temperature: 0,
+    timeoutMs: 12000,
+    freeOnly: true
+  });
+  if (!r.ok) return [];
+  return String(r.text)
+    .split(/[\s,，、;；\/|]+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 2 && x.length <= 12)
+    .slice(0, 6);
+}
+
+// 检索档案片段：整词优先 → 2 字词组兜底 → 都没有就认输
+// 返回 found=false 时调用方必须返回 sources: []，不要拿无关文档凑数。
+async function retrieveForChat(env, question, extraTerms) {
+  const base = extractEntities(question);
+  const entities = Array.from(new Set(base.concat(extraTerms || []))).slice(0, 8);
+  if (!entities.length) {
+    return { terms: [], hits: [], contexts: [], found: false, stage: "no_entity" };
+  }
+
+  let terms = entities;
+  let stage = "phrase";
+  let list = [];
+
+  try {
+    list = await queryDocs(env, entities);
+
+    // 召回不足（0~1 条）时用同义词扩充："买房" → 购房/房产/不动产
+    if (list.length < 2) {
+      const expanded = expandEntities(entities);
+      if (expanded.length > entities.length) {
+        const more = await queryDocs(env, expanded);
+        if (more.length > list.length) { list = more; terms = expanded; stage = "synonym"; }
+      }
+    }
+
+    // 整词没命中，才降到 2 字词组（"青岛买房" → "青岛"/"岛买"/"买房"）
+    if (!list.length) {
+      const bi = bigramsOf(entities);
+      const changed = bi.join("|") !== entities.join("|");
+      if (bi.length && changed) {
+        list = await queryDocs(env, bi);
+        if (list.length) { terms = bi; stage = "bigram"; }
+      }
+    }
+  } catch {
+    return { terms: entities, hits: [], contexts: [], found: false, stage: "error" };
+  }
+
+  if (!list.length) {
+    return { terms: entities, hits: [], contexts: [], found: false, stage: "empty" };
+  }
+
+  const ranked = rankDocs(list, terms);
+  const hits = ranked.map((r) => ({
+    title: r.title || String(r.path || "").split(/[\\/]/).pop() || "",
+    path: r.path,
+    snippet: buildSnippet(r.content, terms)
+  }));
+  const contexts = ranked.map((r) => buildContext(r.content, terms));
+  return { terms, hits, contexts, found: true, stage };
+}
+
+// 流式对话：不引入 Durable Objects。Worker 等待上游网络 I/O 时不消耗 CPU，
+// 所以 10ms CPU 预算不影响逐字输出；少一个组件、少一份配置、少一类故障。
+async function aiChatStream(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
+  if (!content.trim()) return err("content_required", 400);
+
+  const pref = typeof parsed.value.model_preference === "string" ? parsed.value.model_preference.trim() : "auto";
+  const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
+  let maskNote = MASKS[maskKey] || MASKS.default;
+  if (maskKey === "clone") maskNote = await cloneStylePrompt(env);
+
+  const enc = new TextEncoder();
+  const sse = (o) => enc.encode("data: " + JSON.stringify(o) + "\n\n");
+  const SSE_HEADERS = {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store, no-cache",
+    "x-accel-buffering": "no"
+  };
+  const quick = (o) => new Response(new ReadableStream({
+    start(c) { c.enqueue(sse({ ...o, done: true })); c.close(); }
+  }), { status: 200, headers: SSE_HEADERS });
+
+  // 快速路径：事实 / 建议直读，一个事件就结束，0 token
+  // 门禁正则收敛到 lifeos-kit.js 的 looksLikeFactQuestion，
+  // 这里和 aiChatRouter 共用同一份，避免两处各写一份之后互相漂移。
+  // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
+  const gateSaysQuestion = looksLikeFactQuestion(content);
+  if (gateSaysQuestion) {
+    const h = await tryFactAnswer(env, content);
+    if (h) return quick(h);
+  }
+  const ih = await tryInsightAnswer(env, content);
+  if (ih) return quick(ih);
+
+  const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
+  const intentRes = await callModel(env, {
+    messages: [
+      { role: "system", content: corePrefix + "\n\n" + INTENT_SYSTEM },
+      { role: "user", content }
+    ],
+    maxTokens: 8, temperature: 0, timeoutMs: 12000, freeOnly: true
+  });
+  let intent = "RECORD";
+  if (intentRes.ok) {
+    const t = intentRes.text.toUpperCase();
+    if (t.includes("QUERY")) intent = "QUERY";
+    else if (t.includes("RECORD")) intent = "RECORD";
+  }
+  // 门禁说这是问句、模型却说是日记时改判 QUERY。依据与实测数据见 aiChatRouter 里的同一处注释：
+  // glm-4-flash 把「我老婆叫什么名字」判成 RECORD，导致问题被静默吞掉，3/3 稳定复现；
+  // 而生产 chat_logs 里 41 条真实用户消息中，含疑问词的 6 条全是真问题，
+  // 不含疑问词的 35 条全是陈述句日记，误改判风险实测 0/35。
+  if (intent === "RECORD" && gateSaysQuestion) intent = "QUERY";
+  if (intent === "RECORD") {
+    // P1：这里原本只写 4 列（role/content/model_used/is_archived），provider 和
+    // elapsed_ms 留 NULL，而 aiChatRouter 写的是 6 列。手机端固定走 /m/api/ai-chat/stream
+    // （见 mobile-page.js:831），所以生产库里凡是从手机记进来的起居注，
+    // 这两列全是 NULL——实测 chat_logs id 104/106/109/111 均如此。
+    // 后果是「哪个模型判的意图、判了多久」这批数据在统计里直接消失。
+    const usedModel = intentRes.ok ? intentRes.model : "none";
+    try {
+      await env.DB
+        .prepare(
+          "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
+          "VALUES ('user', ?, ?, ?, ?, 0)"
+        )
+        .bind(content, usedModel, intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
+        .run();
+    } catch (e) {
+      // 原来是 catch {} 静默吞掉，然后照样回「已静默存入云端起居注」。
+      // 那是最坏的一种失败：话没存进去，用户却被告知存好了，之后再也想不起来重发。
+      // 宁可如实说没存进去。前端 record 分支只读 msg（mobile-page.js:838），
+      // 所以这里换文案即可正常显示，不需要改前端、不需要 bump 构建号。
+      return quick({
+        ok: false, type: "record", error: "record_failed",
+        msg: "这条没能存进去，请重发一次。", detail: String(e).slice(0, 200)
+      });
+    }
+    return quick({ ok: true, type: "record", msg: "已静默存入云端起居注，今晚将自动整理。" });
+  }
+
+  // QUERY 也要把用户原话落库，和 aiChatRouter 对齐。
+  // 原来只有 RECORD 分支写 chat_logs，流式接口的问答不留痕；上面刚加了
+  // 「门禁说是问句就改判 QUERY」，如果这里不写，改判就等于把用户的话弄丢——
+  // 那正好违反「宁可多存一条，也不要丢用户的话」。
+  // 放在检索和模型调用之前写是刻意的：模型中途挂了也已经保住原话。
+  // 失败不阻断回答（记不上日志不该让用户拿不到答案），但要如实打到日志里。
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
+        "VALUES ('user', ?, ?, ?, ?, 0)"
+      )
+      .bind(content, intentRes.ok ? intentRes.model : "none",
+            intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
+      .run();
+  } catch (e) {
+    console.log("stream_query_log_failed", String(e).slice(0, 200));
+  }
+
+  const rewritten = await rewriteQuery(env, content);
+  const { terms, hits, contexts } = await retrieveForChat(env, content, rewritten);
+  const context = hits.length
+    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
+      "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
+
+  const systemMsg = [
+    corePrefix, "", "【当前角色】" + maskNote, "",
+    "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
+    "下面是从他个人档案里检索到的原文片段，请只依据这些片段回答。",
+    "要求：",
+    "1. 用中文，简洁直接，先给结论再说依据。",
+    "2. 片段里没有的信息不要编，明确说「档案里没有记录」。",
+    "3. 严格区分「事件发生的日期」和「记录被写下来的日期」，补录日期不是事件时间。",
+    "4. 关键事实只在问到「同一个人、同一件事」时才优先于检索片段。",
+    "   问到关键事实里没有的人物关系（配偶/子女/兄弟姐妹），一律以检索片段为准，",
+    "   绝不能拿关键事实里的名字去填空——母亲的名字不是配偶的名字。",
+    "5. 地点必须来自片段原文，不要猜测补充城市名。"
+  ].join("\n");
+
+  const up = await callModelStream(env, {
+    messages: [
+      { role: "system", content: systemMsg },
+      { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+    ],
+    maxTokens: 700, temperature: 0, prefer: pref
+  });
+  if (!up.ok) {
+    return quick({ ok: true, type: "query", answer: "模型暂时不可用，稍后再试。",
+      sources: [], degraded: true });
+  }
+
+  const dec = new TextDecoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const reader = up.body.getReader();
+      let buf = "", acc = "";
+      try {
+        for (;;) {
+          const r = await reader.read();
+          if (r.done) break;
+          buf += dec.decode(r.value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const line of lines) {
+            const t = line.trim();
+            if (!t.startsWith("data:")) continue;
+            const raw = t.slice(5).trim();
+            if (!raw || raw === "[DONE]") continue;
+            try {
+              const j = JSON.parse(raw);
+              const d = j.choices && j.choices[0] && j.choices[0].delta;
+              const piece = (d && (d.content || d.reasoning_content)) || "";
+              if (piece) { acc += piece; controller.enqueue(sse({ t: piece })); }
+            } catch {}
+          }
+        }
+      } catch (e) {
+        controller.enqueue(sse({ error: String(e).slice(0, 120) }));
+      } finally {
+        clearTimeout(up.timer);
+        controller.enqueue(sse({
+          done: true, ok: true, type: "query", answer: acc,
+          sources: hits, keywords: terms,
+          model_used: up.model, model_label: up.label, degraded: up.tier !== "free"
+        }));
+        controller.close();
+      }
+    }
+  });
+  return new Response(stream, { status: 200, headers: SSE_HEADERS });
+}
+
+async function aiChatRouter(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+
+  const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
+  if (!content.trim()) return err("content_required", 400);
+
+  // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
+  const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
+  const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
+  let maskNote = MASKS[maskKey] || MASKS.default;
+  if (maskKey === "clone") maskNote = await cloneStylePrompt(env);
+
+  // 事实类疑问句先查小抄，命中即 0 token 直答（不调任何模型）
+  // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
+  // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
+  const gateSaysQuestion = looksLikeFactQuestion(content);
+  if (gateSaysQuestion) {
+    const pinnedHit = await tryFactAnswer(env, content);
+    if (pinnedHit) return json(pinnedHit);
+  }
+
+  // 建议类：读上周预计算好的洞察卡，同样 0 token
+  const insightHit = await tryInsightAnswer(env, content);
+  if (insightHit) return json(insightHit);
+
+  // 前端模型选择器传来的偏好：
+  //   auto       → 走完整降级链（免费池 → 付费主力 → 付费备用 → DeepSeek）
+  //   指定模型   → 先试它，失败再降级到 auto 链
+  const pref = typeof parsed.value.model_preference === "string"
+    ? parsed.value.model_preference.trim()
+    : "auto";
+
+  // ---------- 1) 意图判断（只走免费池：判意图不值得花钱） ----------
+  const intentRes = await callModel(env, {
+    messages: [
+      { role: "system", content: corePrefix + "\n\n" + INTENT_SYSTEM },
+      { role: "user", content: content }
+    ],
+    maxTokens: 8,
+    temperature: 0,
+    timeoutMs: 12000,
+    freeOnly: true
+  });
+
+  // 模型不可用时退化为 RECORD：宁可多存一条，也不要丢用户的话
+  let intent = "RECORD";
+  if (intentRes.ok) {
+    const t = intentRes.text.toUpperCase();
+    if (t.includes("QUERY")) intent = "QUERY";
+    else if (t.includes("RECORD")) intent = "RECORD";
+  }
+
+  // 意图判据不能完全交给一次 8-token 的免费模型调用。
+  // 实测（2026-11-04，生产，temperature=0，3/3 稳定复现）：
+  //   glm-4-flash-250414 把「我老婆叫什么名字」判成 RECORD，
+  //   而 INTENT_SYSTEM 里就明写着「我母亲叫什么」→ QUERY 的例子。
+  // 判错的后果不是答得差，而是问题被静默存成日记：手机上只显示
+  //   「已静默存入云端起居注」，用户拿不到任何答案，还以为系统坏了。
+  //
+  // 改判风险用生产真实数据量过，不是拍脑袋：chat_logs 里 41 条真实用户消息，
+  // 含疑问词的 6 条全是真问题（我买房差多少钱 / 我父亲是做什么的？/ 我老婆叫什么 ×4），
+  // 不含疑问词的 35 条全是陈述句日记（今天把接口重构做完了 / 今天下午在文化宫排练…）。
+  // 「含疑问词但其实是日记」这种情况在真实使用中是 0/35。
+  //
+  // 所以：门禁说这是问句、模型却说是日记时，一律改判 QUERY。
+  // 改判不会丢话——QUERY 分支本身就会把用户原话按 6 列写进 chat_logs（见下方 INSERT），
+  // 所以「宁可多存一条，也不要丢用户的话」这条原则照样成立。
+  if (intent === "RECORD" && gateSaysQuestion) intent = "QUERY";
+
+  // ---------- 2) RECORD ----------
+  if (intent === "RECORD") {
+    const usedModel = intentRes.ok ? intentRes.model : "none";
+    try {
+      await env.DB
+        .prepare(
+          "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
+          "VALUES ('user', ?, ?, ?, ?, 0)"
+        )
+        .bind(content, usedModel, intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
+        .run();
+    } catch (e) {
+      return err("record_failed", 500, { detail: String(e).slice(0, 200) });
+    }
+    return json({
+      ok: true,
+      type: "record",
+      msg: "已静默存入云端起居注，今晚将自动整理。",
+      intent_source: intentRes.ok ? "model" : "fallback",
+      model_used: usedModel,
+      // 模型不可用时把原因带出来，方便排查；不含任何密钥材料
+      ...(intentRes.ok ? {} : { intent_error: intentRes.code, intent_detail: intentRes.detail })
+    });
+  }
+
+  // ---------- 3) QUERY ----------
+  // 第一步：扩写检索词（母亲 → 母亲/妈妈/妈/张莉）
+  const rewritten = await rewriteQuery(env, content);
+  const { terms, hits, contexts, found, stage } = await retrieveForChat(env, content, rewritten);
+
+  // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
+  const allowArchive = String(env.AI_CHAT_ARCHIVE_TO_MODEL || "1") !== "0";
+  if (!allowArchive) {
+    const digest = hits
+      .map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`)
+      .join("\n\n");
+    return json({
+      ok: true,
+      type: "query",
+      answer: "已关闭「让模型阅读档案」，以下为命中的原文摘录：\n\n" + digest,
+      sources: hits,
+      keywords: terms
+    });
+  }
+
+  const context = hits.length
+    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
+      "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
+
+  const answerRes = await callModel(env, {
+    messages: [
+      {
+        role: "system",
+        content: [
+          corePrefix,
+          "【当前角色】" + maskNote,
+          "",
+          "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
+          "下面是从他个人档案里检索到的原文片段，请只依据这些片段回答。",
+          "要求：",
+          "1. 用中文，简洁直接，先给结论再说依据。",
+          "2. 片段里没有的信息不要编，明确说「档案里没有记录」。",
+          "   人物关系尤其不能编：问到片段和【核心背景】都没有的关系（配偶/子女/兄弟姐妹/朋友），",
+          "   绝不能拿【核心背景】里任何一个人的名字去填空，哪怕性别、辈分看起来对得上。",
+          "   母亲的名字不是配偶的名字，父亲的名字不是子女的名字。答错关系比答不出来伤害大得多。",
+          "3. 不要评价用户这个人，只回答事实。",
+          "4. 严格区分「事件发生的日期」和「这条记录被写下来的日期」：",
+          "   带「补录」「便签补录」「记录于」字样的日期是**记录时间**，不是事件发生时间。",
+          "   同一件事有多个日期时，优先采用事件本身的日期（付款、登记、签约），并说明这是哪个日期。",
+          "5. 地点必须来自片段原文，不要根据常识或猜测补充城市名。",
+          "6. 如果片段里**只有**补录/记录类日期，没有事件本身的日期，就如实说：",
+          "   「档案里没有明确的XX日期，只记录了补录时间（某年某月某日）」，",
+          "   **不要**把补录时间当成事件时间回答。宁可说不知道，也不能给错日期。"
+        ].join("\n")
+      },
+      { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+    ],
+    maxTokens: 700,
+    // 事实类问答必须可复现：温度 0.3 时同一个问题三次会出现
+    // "张莉 / 档案里没有记录 / 母亲叫张莉" 三种答案，用户会以为系统坏了。
+    temperature: 0,
+    timeoutMs: 30000,
+    prefer: pref
+  });
+
+  if (!answerRes.ok) {
+    // 整条链都挂了也要给用户东西：退回原文摘录，并如实说明每一环为什么失败
+    const digest = hits.map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`).join("\n\n");
+    const head = answerRes.code === "budget_exhausted"
+      ? "今日付费预算已用完，请明天再试。以下为命中的原文摘录："
+      : "模型暂时不可用（" + (answerRes.code || "all_failed") + "），以下为命中的原文摘录：";
+    return json({
+      ok: true,
+      type: "query",
+      answer: head + "\n\n" + digest,
+      sources: hits,
+      keywords: terms,
+      degraded: true,
+      budget_exhausted: answerRes.code === "budget_exhausted",
+      attempts: answerRes.attempts,
+      budget: answerRes.budget,
+      detail: answerRes.detail
+    });
+  }
+
+  // 调用日志：哪个模型成功、耗时多久、走的哪家
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
+        "VALUES ('assistant', ?, ?, ?, ?, 0)"
+      )
+      .bind(answerRes.text, answerRes.model, answerRes.provider || null, answerRes.ms || 0)
+      .run();
+  } catch {
+    /* 日志失败不影响回答 */
+  }
+
+  // 模型明确说"档案里没有"时清空证据卡片：
+  // 答案说没有、下面却挂着三张卡片，用户只会更困惑。
+  const saysNotFound = /(档案里|档案中|资料里|资料中)?(没有|未)(找到|记录|提及|相关)/.test(answerRes.text)
+    && answerRes.text.length <= 160;
+
+  return json({
+    ok: true,
+    type: "query",
+    answer: answerRes.text,
+    sources: saysNotFound ? [] : hits,
+    keywords: terms,
+    model_used: answerRes.model,
+    model_label: answerRes.label,
+    model_preference: pref,
+    elapsed_ms: answerRes.ms,
+    cost_rmb: answerRes.cost_rmb || 0,
+    budget: answerRes.budget,
+    degraded: !!answerRes.degraded,
+    attempts: answerRes.attempts
+  });
+}
+
+// ---------------------------------------------------------------- 系统状态档案
+// GET /api/status —— 返回云端最新一份「系统说明书」正文
+// 数据来源：documents 表中 category='system_status' 的最新一条
+//（由 scripts/init_status.py 推送 docs/SYSTEM_STATUS.md 生成）
+async function systemStatus(env) {
+  try {
+    const row = await env.DB
+      .prepare(
+        "SELECT title, path, content, body_md, updated FROM documents " +
+        "WHERE category = 'system_status' AND COALESCE(deleted_at, '') = '' " +
+        "ORDER BY updated DESC LIMIT 1"
+      )
+      .first();
+
+    if (!row) {
+      return err("status_not_found", 404, {
+        hint: "云端还没有系统状态档案，先运行 scripts/init_status.py 推送。"
+      });
+    }
+    // content 与 body_md 在 /api/upload 里同值写入；任一为空时互相兜底
+    return json({ ok: true, content: row.content != null ? row.content : (row.body_md || "") });
+  } catch (e) {
+    return err("status_read_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// ---------------------------------------------------------------- 文档上传
+// POST /api/upload
+// 入参：{ path, category, source, time_range, content, sha256 }
+// 逻辑：先按 sha256 查重，存在则跳过，不存在则插入；并发由唯一索引兜底。
+//
+// 兼容说明：documents 是 V6 权威写入协议的在用表，主键为 doc_id(TEXT)，
+//   且 body_md / body_bytes / created / updated 均为 NOT NULL。
+//   因此对外仍以 id 字段返回（查询用 doc_id AS id 对齐契约），
+//   写入时把 content 同步写入 body_md，created/updated 与 created_at/updated_at 同值。
+// 2026-11-03（批量上云）：原 900000（≈879KB）会把清单里 33 个 1.2~1.4MB 的正文文件
+// 直接 413 挡掉。放宽到 1.5MB，仍低于 Cloudflare 请求体上限，且保留"超限不截断"原则。
+const UPLOAD_MAX_BYTES = 1536 * 1024; // 1.5 MB
+
+async function documentsUpload(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const body = parsed.value;
+
+  const docPath = isNonEmptyString(body.path) ? body.path.trim() : "";
+  if (!docPath) return err("path_required", 400);
+
+  const sha256 = isNonEmptyString(body.sha256) ? body.sha256.trim().toLowerCase() : "";
+  if (!sha256) return err("sha256_required", 400);
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return err("sha256_invalid", 400);
+
+  const category = isNonEmptyString(body.category) ? body.category.trim() : "uncategorized";
+  const source = isNonEmptyString(body.source) ? body.source.trim() : null;
+  const timeRange = isNonEmptyString(body.time_range) ? body.time_range.trim() : null;
+  const content = typeof body.content === "string" ? body.content : "";
+
+  const bytes = new TextEncoder().encode(content).length;
+  if (bytes > UPLOAD_MAX_BYTES) {
+    return err("payload_too_large", 413, { bytes, limit: UPLOAD_MAX_BYTES });
+  }
+
+  // 1) 先查重：同一 sha256 视为同一份内容，直接跳过
+  const dup = await env.DB
+    .prepare("SELECT doc_id AS id FROM documents WHERE sha256 = ?")
+    .bind(sha256)
+    .first();
+  if (dup) {
+    return json({ ok: true, skipped: true, reason: "duplicate_sha256", id: dup.id, sha256 });
+  }
+
+  // 2) 不存在则插入
+  const now = nowIso();
+  const docId = "doc_" + crypto.randomUUID();
+  const title = docPath.split(/[\\/]/).pop() || docPath;
+
+  try {
+    const res = await env.DB
+      .prepare(
+        "INSERT INTO documents (doc_id, path, title, category, source, time_range, content, " +
+        "body_md, body_bytes, sha256, status, created, updated, created_at, updated_at, deleted_at, occurred_at, recorded_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?)"
+      )
+      .bind(docId, docPath, title, category, source, timeRange, content,
+            content, bytes, sha256, now, now, now, now,
+            (body.occurred_at && String(body.occurred_at).trim()) || null, now)
+      .run();
+
+    return json({
+      ok: true, skipped: false,
+      id: docId, path: docPath,
+      category, source, time_range: timeRange,
+      sha256, bytes, status: "active",
+      created_at: now, updated_at: now,
+      changes: (res.meta && res.meta.changes) || 0
+    }, 201);
+  } catch (e) {
+    const msg = String(e);
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      // path 撞车是真实冲突，不能当成"已存在同一内容"静默吞掉
+      if (/documents\.path/i.test(msg)) {
+        return err("path_conflict", 409, { path: docPath });
+      }
+      // sha256 撞车：并发下已被其他请求插入，按幂等跳过
+      const again = await env.DB
+        .prepare("SELECT doc_id AS id FROM documents WHERE sha256 = ?")
+        .bind(sha256)
+        .first();
+      return json({ ok: true, skipped: true, reason: "unique_conflict", id: again ? again.id : null, sha256 });
+    }
+    return err("insert_failed", 500, { detail: msg.slice(0, 200) });
+  }
+}
+
 export default {
   // 全局异常兜底（Phase 3 审计 B14）：
   // 任何未捕获异常都转成统一 500，带 request_id 便于排查，且绝不泄露堆栈/密钥。
   async fetch(request, env, ctx) {
     const requestId = crypto.randomUUID();
+
+    // CORS 预检：最先处理，不进鉴权、不查库、不计限流
+    if (request.method === "OPTIONS") return corsPreflight();
+
     try {
-      return await handleRequest(request, env, requestId);
+      return withCors(await handleRequest(request, env, requestId));
     } catch {
-      return json({ error: "internal_error", request_id: requestId }, 500);
+      return withCors(json({ error: "internal_error", request_id: requestId }, 500));
     }
   },
 
   // Cron Trigger：认证日志清理（Phase 3 审计 B13）
   async scheduled(event, env, ctx) {
+    // 0018：每一次 cron 触发都留一行心跳，成功失败都写，避免"配置了但没人知道有没有跑"。
+    const startedAt = new Date().toISOString();
+    const run = {
+      run_id: "cron_" + String(event.scheduledTime) + "_" + String(event.cron).replace(/[^0-9a-zA-Z]+/g, "_"),
+      cron: String(event.cron), scheduled_for: new Date(event.scheduledTime).toISOString(),
+      started_at: startedAt, ok: 1, cache_rebuilt: 0, cache_pending: 0,
+      inbox_picked: 0, inbox_done: 0, inbox_failed: 0, auth_log_purged: 0, error: null, cursor: null
+    };
+    // 知识层：每周最多一条主动洞察 + 领一张上传整理任务（都用规则，不调模型）
     try {
-      await purgeAuthLog(env);
-    } catch {
-      // 定时任务失败不向运行时抛出，避免产生告警风暴
+      await weeklyEnsure(env);
+      await runPendingTask(env);
+    } catch (e) { /* 不影响主 cron 的其它任务 */ }
+    try {
+      const purged = await purgeAuthLog(env);
+      run.auth_log_purged = Number(purged && purged.changes) || 0;
+    } catch (e) {
+      run.ok = 0; run.error = "purgeAuthLog:" + String(e).slice(0, 160);
     }
     // V6：先处理缓存待重建任务（D1 权威、KV 只做缓存；失败下轮继续，不静默丢弃）
     try {
       const cr = await authority.cacheRebuild(env, 20);
       const cd = await cr.json();
+      if (cd) {
+        run.cache_rebuilt = Number(cd.rebuilt) || 0;
+        run.cache_pending = Number(cd.still_pending) || 0;
+        if (cd.pending_total != null) run.cursor = "cache_task_pending=" + cd.pending_total;
+      }
       if (cd && (cd.rebuilt || cd.still_pending)) console.log("cache_rebuild", JSON.stringify({ rebuilt: cd.rebuilt, still_pending: cd.still_pending, pending_total: cd.pending_total }));
     } catch (e) {
-      console.log("cache_rebuild_error", String(e).slice(0, 200));
+      run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "cacheRebuild:" + String(e).slice(0, 160);
     }
 
     // Phase 6：每轮 cron 处理一小批 Inbox（无 AI 配置时只写心跳，不伪造结果）
     try {
       const r = await inboxProcess(env, 5);
-      if (r && r.picked) console.log("inbox_process", JSON.stringify(r));
+      if (r) {
+        run.inbox_picked = Number(r.picked) || 0;
+        run.inbox_done = Number(r.done) || Number(r.organized) || 0;
+        run.inbox_failed = Number(r.failed) || 0;
+        if (r.last_inbox_id) run.cursor = (run.cursor ? run.cursor + "; " : "") + "last_inbox=" + r.last_inbox_id;
+        if (r.picked) console.log("inbox_process", JSON.stringify(r));
+      }
     } catch (e) {
-      console.log("inbox_process_error", String(e).slice(0, 200));
+      run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "inboxProcess:" + String(e).slice(0, 160);
+    }
+
+    run.finished_at = new Date().toISOString();
+    try {
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO lifeos_cron_run (run_id,cron,scheduled_for,started_at,finished_at,ok," +
+        "cache_rebuilt,cache_pending,inbox_picked,inbox_done,inbox_failed,auth_log_purged,error,cursor,created_at) " +
+        "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)")
+        .bind(run.run_id, run.cron, run.scheduled_for, run.started_at, run.finished_at, run.ok,
+              run.cache_rebuilt, run.cache_pending, run.inbox_picked, run.inbox_done, run.inbox_failed,
+              run.auth_log_purged, run.error, run.cursor, run.started_at).run();
+    } catch (e) {
+      console.log("cron_run_write_failed", String(e).slice(0, 200));
     }
   }
 };
@@ -4175,7 +5380,7 @@ async function handleRequest(request, env, requestId) {
       return json({
         status: "ok",
         service: env.SERVICE_NAME || "lifeos-mvp",
-        version: "1.3.0-ux2",
+        version: "1.5.0-1102",
         mobile_entry: "/m",
         ai_model: env.AI_MODEL || "unset",
         // V5 第 1 步：只暴露通道是否可用，不暴露任何凭证材料
@@ -4203,6 +5408,14 @@ async function handleRequest(request, env, requestId) {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobilePage();
     }
+    // 构建号：公开端点，供页面自愈比对（不含任何敏感信息）
+    if (path === "/m/version") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json({ ok: true, build: MOBILE_BUILD }, 200, {
+        "cache-control": "no-store",
+        "cdn-cache-control": "no-store"
+      });
+    }
     if (path === "/m/manifest.webmanifest") {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileManifest();
@@ -4224,6 +5437,24 @@ async function handleRequest(request, env, requestId) {
         return json({ error: ma.code }, ma.status);
       }
       // 用户手册：内容来自 docs/manual 构建出的同一份文本，App 不再维护第二套文案
+      // 智能对话 / 任务队列：浏览器里只有手机密钥（不是 D1 的 Bearer token），
+      // 所以这里给出与 /api/* 同实现的别名，避免把 write 权限的 token 塞进前端。
+      if (path.startsWith("/m/api/kit/")) return handleKit(request, env, url);
+      if (path === "/m/api/ai-chat/stream" && method === "POST") return aiChatStream(request, env);
+      if (path === "/m/api/ai-chat" && method === "POST") return aiChatRouter(request, env);
+      // 额度看板：手机端只有手机密钥，拿不到 D1 的 Bearer token，所以给同样的别名
+      if (path === "/m/api/quota" && method === "GET") {
+        const force = url.searchParams.get("refresh") === "1";
+        const one = url.searchParams.get("provider");
+        if (one) {
+          const item = await quotaOne(env, one, force);
+          return json({ ok: true, quota: item });
+        }
+        const q = await quotaReportCached(env, force);
+        return json({ ok: true, ...q });
+      }
+      if (path === "/m/api/tasks/list" && method === "GET") return tasksList(env, url);
+      if (path === "/m/api/tasks/delete" && method === "POST") return tasksDelete(request, env);
       if (path === "/m/api/manual" && method === "GET") {
         const ch = url.searchParams.get("chapter");
         if (ch) {
@@ -4341,6 +5572,87 @@ async function handleRequest(request, env, requestId) {
       return json({ ok: true, entities: Object.keys(AUTH_ENTITIES).map((k) => ({
         entity: k, table: AUTH_ENTITIES[k].table, pk: AUTH_ENTITIES[k].pk, writable: AUTH_ENTITIES[k].writable
       })), note: "客户端只需要这些稳定契约，不需要理解 D1 表结构。" });
+    }
+
+    // ================= 算力悬赏池（Task Engine） =================
+    // 三个接口都复用现有 Bearer + D1 凭证鉴权，无独立后门。
+    if (path === "/api/tasks/create") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return tasksCreate(request, env);
+    }
+    if (path === "/api/tasks/poll") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return tasksPoll(request, env);
+    }
+    if (path === "/api/tasks/submit") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return tasksSubmit(request, env);
+    }
+    if (path === "/api/tasks/list") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return tasksList(env, url);
+    }
+    if (path === "/api/tasks/delete") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return tasksDelete(request, env);
+    }
+
+    // ================= 全局检索与聊天记录 =================
+    if (path === "/api/search") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return documentsSearch(env, url);
+    }
+    if (path === "/api/chat") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return chatRecord(request, env);
+    }
+    if (path === "/api/status") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return systemStatus(env);
+    }
+    if (path === "/api/ai-chat/stream") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return aiChatStream(request, env);
+    }
+    if (path === "/api/ai-chat") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return aiChatRouter(request, env);
+    }
+    // 额度监控：能查的自动查，查不到的标 manual_check 并给控制台链接
+    if (path === "/api/quota") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      const force = url.searchParams.get("refresh") === "1";
+      const one = url.searchParams.get("provider");
+      if (one) {
+        const item = await quotaOne(env, one, force);
+        return json({ ok: true, quota: item });
+      }
+      const q = await quotaReportCached(env, force);
+      return json({ ok: true, ...q });
+    }
+    // 诊断：列出各账号可用的模型 id（模型名写错时用来对照）
+    if (path === "/api/ai/models") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json({ ok: true, results: await listProviderModels(env) });
+    }
+    // 诊断：逐个通道发最小请求，返回原始状态码/头/体（不含密钥）
+    if (path === "/api/ai/probe") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json({ ok: true, results: await probeProviders(env) });
+    }
+    // 调度器自检：哪些通道配好了、按什么顺序尝试、今天还剩多少付费预算（不含密钥）
+    if (path === "/api/ai/router") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json({ ok: true, ...routerStatus(env), budget: await budgetStatus(env) });
+    }
+
+    // ================= 文档上传（D1 幂等写入） =================
+    // 入参：{ path, category, source, time_range, content, sha256 }
+    // 语义：sha256 已存在则跳过，不存在才插入；靠唯一索引兜住并发。
+    if (path.startsWith("/api/kit/")) return handleKit(request, env, url);
+    if (path === "/api/upload") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      return documentsUpload(request, env);
     }
 
     if (path === "/api/whoami") {

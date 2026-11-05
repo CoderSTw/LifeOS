@@ -245,20 +245,45 @@ await t("新建文档：补齐 NOT NULL 列，缺原件哈希时如实说明而�
   assert.equal(d.changed.includes("content_hash"), false, "服务端派生列不算客户端改动");
 });
 
-await t("正文超过单条上限：必须截断留痕，不能谎称完整", async () => {
+await t("正文超过单条上限：413 退回并说明分卷，绝不静默截断", async () => {
   const { env, state } = makeEnv({ docRow: null });
   const a = createAuthority(deps);
-  const long = "字".repeat(130000);
-  const d = await (await a.upsert(req({
+  const long = "字".repeat(420000);          // 超过默认上限 400,000 字
+  const r = await a.upsert(req({
     entity: "document", id: "DOC-T-2", operation_id: "op-doc-2",
     fields: { path: "04_财务与资产/超长.md", title: "超长", category: "财务与资产", body_md: long, body_included: 1 }
-  }), env)).json();
-  assert.equal(d.ok, true);
-  assert.equal(d.body_truncated, true, "响应必须告知正文被截断");
-  assert.match(d.note, /完整原文仍在本地原件路径/);
-  const cols = (state.insertedDoc.sql.match(/\((.*)\)/)[1]).split(",");
-  const idx = cols.indexOf("body_truncated");
-  assert.ok(idx >= 0 && Number(state.insertedDoc.binds[idx]) === 1, "body_truncated 必须落库为 1");
+  }), env);
+  const d = await r.json();
+  assert.equal(r.status, 413);
+  assert.equal(d.error, "body_too_large");
+  assert.equal(d.ok, undefined, "超限不得写成 ok:true");
+  assert.equal(d.max_chars, 400000, "必须告知上限");
+  assert.equal(d.actual_chars, 420000, "必须告知实际长度");
+  assert.match(d.detail, /分卷/, "必须给出可执行的下一步：分卷，而不是截断");
+  assert.ok(!state.insertedDoc, "超限行一条都不许落库");
+  const rejected = (state.ops || []).find((o) => o.status === "rejected");
+  assert.ok(rejected, "被拒的写入必须留痕，不能悄悄丢掉");
+  // 上限内的正文：完整落库，且不再打 body_truncated
+  const { env: env2, state: st2 } = makeEnv({ docRow: null });
+  const ok = await (await a.upsert(req({
+    entity: "document", id: "DOC-T-2B", operation_id: "op-doc-2b",
+    fields: { path: "04_财务与资产/刚好够.md", title: "刚好够", category: "财务与资产", body_md: "字".repeat(400000), body_included: 1 }
+  }), env2)).json();
+  assert.equal(ok.ok, true);
+  assert.equal(ok.body_truncated, false, "未超限不应带截断标记");
+});
+
+await t("上限可用环境变量覆盖（不同部署环境不必改代码）", async () => {
+  const { env } = makeEnv({ docRow: null });
+  env.DOC_BODY_MAX_CHARS = "50000";
+  const a = createAuthority(deps);
+  const r = await a.upsert(req({
+    entity: "document", id: "DOC-T-2C", operation_id: "op-doc-2c",
+    fields: { path: "x/小上限.md", title: "小上限", category: "测试", body_md: "字".repeat(60000), body_included: 1 }
+  }), env);
+  const d = await r.json();
+  assert.equal(r.status, 413);
+  assert.equal(d.max_chars, 50000);
 });
 
 await t("必填内容缺失：明确拒绝并说明缺哪个字段，不猜测补数据", async () => {

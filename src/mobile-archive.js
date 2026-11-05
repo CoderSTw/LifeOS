@@ -18,8 +18,26 @@ import { detectFactIntent, factTerms } from "./personal-facts.js";
 
 const ARCHIVE_LIMIT_MAX = 100;
 const PAGE_MAX = 200;
-const DOC_PAGE_CHARS_DEFAULT = 4000;
-const DOC_PAGE_CHARS_MAX = 20000;
+// 阅读器分页：以前每页只有 4,000 字，读一份 5 万字的回忆录要连点十几次，
+// 与任务书"长文连续阅读、不截断"相悖。现在默认 6 万字一页，最多 20 万字。
+const DOC_PAGE_CHARS_DEFAULT = 60000;
+const DOC_PAGE_CHARS_MAX = 200000;
+
+// 2026-11-02（1102）：两份核心回忆录永久置顶。
+// 排序只认 pin_rank（>0 才生效），不再靠 updated_at —— 否则任何一次改写顺序都会把核心档案冲走。
+const PIN_FIRST_ORDER =
+  " ORDER BY (CASE WHEN pin_rank IS NULL OR pin_rank=0 THEN 1 ELSE 0 END)," +
+  " COALESCE(NULLIF(pin_rank,0), 999999), updated_at DESC";
+const PIN_LABELS = {
+  1: { label: "原版 · 本人口述 · 一字不改", tone: "core" },
+  2: { label: "整理版 · 按人生时间线重排", tone: "core" }
+};
+function pinInfo(rank) {
+  const r = Number(rank) || 0;
+  if (r <= 0) return { pinned: false };
+  const p = PIN_LABELS[r] || { label: "核心档案 · 置顶 " + r, tone: "core" };
+  return Object.assign({ pinned: true, pin_rank: r }, p);
+}
 
 const ANALYSIS_RE = /自我认识|分析|报告|画像|模式|洞察|规律|总结/;
 const RAW_UTTERANCE_RE = /原话|随手记录|回忆/;
@@ -85,6 +103,11 @@ export function createMobileArchive(deps) {
     const analysisDocs = await one(env,
       "SELECT COUNT(*) AS n FROM lifeos_document WHERE deleted_at IS NULL AND doc_kind='human'" +
       " AND (category LIKE '%自我认识%' OR title LIKE '%分析%' OR title LIKE '%报告%' OR title LIKE '%模式%' OR title LIKE '%洞察%')");
+    // 核心档案（两份回忆录）：由 pin_rank 固定顺序，永远排在所有分层之前
+    const coreDocs = await all(env,
+      "SELECT doc_id, title, path, category, body_included, bytes, LENGTH(body_md) AS body_chars," +
+      " updated_at, COALESCE(pin_rank,0) AS pin_rank FROM lifeos_document" +
+      " WHERE deleted_at IS NULL AND pin_rank IS NOT NULL AND pin_rank > 0" + PIN_FIRST_ORDER + " LIMIT 10");
     const c = counts || {};
     return json({
       ok: true,
@@ -97,6 +120,12 @@ export function createMobileArchive(deps) {
         { key: "analysis", label: "分析数据", desc: "基于原始资料与 Clean 生成的分析与归纳，标明来源与不确定项。", count: (analysisDocs && analysisDocs.n) || 0 }
       ],
       system_documents: c.system_documents || 0,
+      core_documents: (coreDocs.results || []).map((d) => Object.assign(
+        { id: d.doc_id, title: d.title, path: d.path, category: d.category,
+          chars: Number(d.body_chars || 0), bytes: Number(d.bytes || 0), updated_at: d.updated_at,
+          body_included: Number(d.body_included) ? 1 : 0,
+          route: "#/archive/document/" + d.doc_id },
+        pinInfo(d.pin_rank))),
       documents_without_body: c.asset_documents || 0,
       awaiting_user: c.awaiting_user || 0,
       open_conflicts: (conflicts && conflicts.open_conflicts) || 0,
@@ -216,8 +245,8 @@ export function createMobileArchive(deps) {
     const clause = parts.join(" AND ");
     const selectBody = "FROM lifeos_document WHERE " + clause;
     const finalSql = "SELECT doc_id, title, path, category, doc_kind, adoption_status, body_included, bytes," +
-      " LENGTH(body_md) AS body_chars, updated_at, content_hash " + selectBody +
-      " ORDER BY updated_at DESC LIMIT " + limit + " OFFSET " + offset;
+      " LENGTH(body_md) AS body_chars, updated_at, content_hash, COALESCE(pin_rank,0) AS pin_rank " + selectBody +
+      " " + PIN_FIRST_ORDER + " LIMIT " + limit + " OFFSET " + offset;
     const st = values.length ? env.DB.prepare(finalSql).bind(...values) : env.DB.prepare(finalSql);
     const r = await st.all().catch(() => ({ results: [] }));
     const totalRow = await one(env, "SELECT COUNT(*) AS n " + selectBody, values);
@@ -229,6 +258,7 @@ export function createMobileArchive(deps) {
         const c = documentCredibility(d);
         return Object.assign({}, d, {
           cred_state: c.state, cred_label: c.label,
+          pin: pinInfo(d.pin_rank),
           body_state: Number(d.body_included) === 1
             ? "正文已入库（可阅读，长文分页）"
             : "正文未导入：云端只有索引条目，原件在本地库（见 path），不提供虚构正文。"
@@ -247,7 +277,8 @@ export function createMobileArchive(deps) {
     const wantAll = url.searchParams.get("all") === "1";
     const row = await one(env,
       "SELECT doc_id, path, category, doc_type, title, doc_kind, adoption_status, body_included, bytes," +
-      " LENGTH(body_md) AS body_chars, body_md, review_status, entity_type, entity_id, content_hash, updated_at" +
+      " LENGTH(body_md) AS body_chars, body_md, review_status, entity_type, entity_id, content_hash, updated_at," +
+      " COALESCE(pin_rank,0) AS pin_rank" +
       " FROM lifeos_document WHERE doc_id=?1 OR path=?2 LIMIT 1", [id, id]);
     if (!row) return err("not_found", 404, { id });
 
@@ -265,7 +296,7 @@ export function createMobileArchive(deps) {
       });
     }
     const full = String(row.body_md);
-    const limit = wantAll ? Math.min(full.length, 120000) : maxChars;
+    const limit = wantAll ? Math.min(full.length, DOC_PAGE_CHARS_MAX) : maxChars;
     const body = full.slice(offset, offset + limit);
     const next = offset + body.length;
     const versions = await all(env,
@@ -279,6 +310,7 @@ export function createMobileArchive(deps) {
       has_more: next < full.length, next_offset: next < full.length ? next : null,
       progress: full.length ? Math.min(100, Math.round((next / full.length) * 100)) : 100,
       cred_state: cred.state, cred_label: cred.label,
+      pin: pinInfo(row.pin_rank),
       versions: versions.results || [],
       entity: row.entity_id ? { entity_type: row.entity_type, entity_id: row.entity_id } : null,
       content_hash: row.content_hash, updated_at: row.updated_at,
@@ -372,9 +404,14 @@ export function createMobileArchive(deps) {
     const places = await all(env,
       "SELECT plc_id, name, place_type, location, period FROM lifeos_place WHERE " + wPlaces.sql + " LIMIT " + per, wPlaces.binds);
     const docs = await all(env,
-      "SELECT doc_id, title, path, category, doc_kind, body_included, adoption_status FROM lifeos_document" +
+      // 任务书 §2.6：搜索结果不能只有一个文件名，必须给命中上下文。
+      // excerpt 以第一个检索词为锚点，取其前 90 字起、共 300 字；无正文（仅索引）时返回 null。
+      "SELECT doc_id, title, path, category, doc_kind, body_included, adoption_status, COALESCE(pin_rank,0) AS pin_rank," +
+      " CASE WHEN body_md IS NULL THEN NULL" +
+      "      ELSE substr(body_md, max(instr(body_md, ?1) - 90, 1), 300) END AS excerpt" +
+      " FROM lifeos_document" +
       " WHERE deleted_at IS NULL AND doc_kind<>'system' AND " + wDocs.sql +
-      " ORDER BY updated_at DESC LIMIT " + per, wDocs.binds);
+      PIN_FIRST_ORDER + " LIMIT " + per, [useTerms[0]].concat(wDocs.binds));
     const analysis = await all(env,
       "SELECT doc_id, title, category, doc_kind, body_included FROM lifeos_document" +
       " WHERE deleted_at IS NULL AND doc_kind='human' AND (category LIKE '%自我认识%' OR title LIKE '%分析%' OR title LIKE '%报告%')" +
@@ -439,8 +476,13 @@ export function createMobileArchive(deps) {
             route: "#/archive/raw/" + r.inbox_id
           })).concat((docs.results || []).map((d) => {
             const c = documentCredibility(d);
+            const ex = String(d.excerpt || "").replace(/\s+/g, " ").trim();
             return {
-              id: d.doc_id, title: d.title, date: "", snippet: d.category + " · " + d.path,
+              id: d.doc_id, title: d.title, date: "",
+              // 任务书 §2.6：搜索结果必须给命中上下文，不能只有一个文件名
+              snippet: (ex ? "…" + ex.slice(0, 120) + "…" : d.category + " · " + d.path),
+              source: d.path, body_included: d.body_included,
+              pin: pinInfo(d.pin_rank),
               cred_state: c.state, cred_label: c.label, route: "#/archive/document/" + d.doc_id
             };
           }))
@@ -473,8 +515,14 @@ export function createMobileArchive(deps) {
             cred_state: "conflict", cred_label: CRED_LABEL.conflict, route: "#/review"
           }))
         }
-      ],
-      note: "口径：只在云端已入库的正文与标题里检索。检索不到不等于没发生，只说明这条资料还没进云端。"
+      ]
+      // 这里原本还有一条 note（"口径：只在云端已入库的正文与标题里检索…"），
+      // 与上面第 459 行那条同键重复。JS 对象字面量同键取**最后一个**，
+      // 所以 459 行那个 `intent ? … : …` 三元一直是死代码：
+      // 接口永远只返回通用口径那句，「已先按问题意图检索结构化字段（…）」
+      // 这条更有用的说明从来没发出去过。esbuild 的 duplicate-key 告警指的就是这个。
+      // 删掉重复的那条、保留 459 行：它的 else 分支本来就是这句通用口径，
+      // 所以信息一条没少，反而把意图说明救回来了。
     });
   }
 

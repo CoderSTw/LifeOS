@@ -93,3 +93,35 @@ Phase4/output/
 
 # UX 2.0 本地验收证据（截图、浏览器配置、一次性脚本，不入库）
 diag/
+
+# 批量上传用的本机凭证与一次性播种脚本，绝不入库
+scripts/.lifeos_token
+scripts/_seed_client.sql
+
+# --- 2026-11-05 审计补充：三条真实泄漏口，此前全部「未跟踪但未被忽略」---
+# 审计方法：对每个未跟踪路径跑 `git check-ignore -q`，返回「NOT ignored」即为漏。
+# 风险不是理论上的：这三个路径当时都在 `git status` 里显示成 `??`，
+# 一次最普通的 `git add -A` 就会把它们全部暂存，再 push 就永久进入 git 历史。
+
+# 1) Phase 10 改表前的生产全量导出：121 MB，1295 条 INSERT，
+#    含 documents.body_md —— 也就是 3542 万字个人档案原文
+#    （微信逐字记录、银行流水、Apple Health、回忆录、八字、性经验照录部分）。
+#    与已忽略的 Phase4/sql/、Phase4/p42_backup/ 完全同性质，只是当时漏加了这条。
+Phase10_PreBackup/
+
+# 2) Phase 8 的生产配置备份：内含真实 database_id 等基础设施标识。
+#    上面已有 `wrangler.production.jsonc` 规则，但**匹配不到带 .bak_ 时间戳后缀的副本**，
+#    所以这里按目录整体忽略。
+Phase8_PreBackup/
+
+# 3) 人工改前备份目录（如 备份/2026-11-04_factanswer/）。
+#    里面目前只有源码副本，不含档案；但按本仓库既有约定（backup-phase-2c/ 等一律忽略），
+#    备份产物不入库——真正的版本历史应该由 git 自己承担，见下方说明。
+备份/
+
+# 注：src/lifeos-kit.js 与 src/model-router.js 至今**未被 git 跟踪**，
+# 而这两个文件分别是 RAG/检索/确认卡核心 与 多模型调度/付费护栏核心。
+# 同理 migrations/0017~0025 也全部未入库——这正是「仓库 schema 与生产 schema 漂移、
+# 生产少 32 张 lifeos_* 表」那次事故的根因：迁移文件从 0016 之后就再没提交过。
+# 这些是**应当入库**的（纯代码/纯 DDL，不含个人档案），不能靠 .gitignore 解决，
+# 需要显式 git add。清单见 docs/HANDOFF_2026-11-04.md 的本轮审计追加段。

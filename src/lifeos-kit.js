@@ -591,6 +591,20 @@ export async function tryFactAnswer(env, question) {
       keywords: ["姓名"], retrieval: "self_name_guard", model_used: "none", cached: true };
   }
 
+  // 小抄没有时，查「你亲手确认过」的结构化索引（越点越全，不走模型）
+  try {
+    const fi = await all(env, "SELECT subject, value, occurred_at FROM fact_index ORDER BY id DESC LIMIT 200");
+    const words = q.match(/[\u4e00-\u9fa5]{2,4}/g) || [];
+    let hit = null, wlen = 0;
+    for (const r of fi) {
+      for (const w of words) {
+        if (w.length > wlen && String(r.value || "").indexOf(w) >= 0) { hit = r; wlen = w.length; }
+      }
+    }
+    if (hit) return { ok: true, type: "query", answer: String(hit.value).slice(0, 300),
+      sources: [], keywords: [hit.subject], retrieval: "fact_index",
+      model_used: "none", cached: true, occurred_at: hit.occurred_at || null };
+  } catch {}
   // 亲属关系问题：小抄里没有对应条目时，绝不让模型拿别的名字填空。
   // 实测 2026-11-05：问「我老婆叫什么」，小抄只有母亲张莉，glm-4-flash 直接答
   // 「你老婆叫张莉」——提示词边界被弱模型忽略，必须在代码层兜底。
@@ -611,20 +625,6 @@ export async function tryFactAnswer(env, question) {
     }
   }
 
-  // 小抄没有时，查「你亲手确认过」的结构化索引（越点越全，不走模型）
-  try {
-    const fi = await all(env, "SELECT subject, value, occurred_at FROM fact_index ORDER BY id DESC LIMIT 200");
-    const words = q.match(/[\u4e00-\u9fa5]{2,4}/g) || [];
-    let hit = null, wlen = 0;
-    for (const r of fi) {
-      for (const w of words) {
-        if (w.length > wlen && String(r.value || "").indexOf(w) >= 0) { hit = r; wlen = w.length; }
-      }
-    }
-    if (hit) return { ok: true, type: "query", answer: String(hit.value).slice(0, 300),
-      sources: [], keywords: [hit.subject], retrieval: "fact_index",
-      model_used: "none", cached: true, occurred_at: hit.occurred_at || null };
-  } catch {}
   return null;
 }
 

@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T06:20Z";
+export const MOBILE_BUILD = "2026-11-05T07:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1194,6 +1194,7 @@ body{background:var(--bg)}
       if (d.model_label) {
         meta = d.model_label + (d.elapsed_ms ? ' · ' + (d.elapsed_ms / 1000).toFixed(1) + 's' : '');
         if (d.degraded) meta += ' · 已自动降级';
+        if (d.escalated) meta += ' · 免费模型答不出，已换更强模型重答';
       }
       var info = { understanding: d.understanding, question: text,
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],

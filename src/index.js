@@ -4619,6 +4619,15 @@ const CORE_PREFIX = [
   "此时一律以检索片段为准，片段里也没有就直说「档案里没有记录」。"
 ].join("\n");
 
+// 「档案里没有记录」这类否认句的判据。
+// 单独成函数是因为两个地方要用：清来源卡片、以及决定要不要升级重答一次。
+function looksLikeNoRecord(text) {
+  const t = String(text || "").trim();
+  if (!t || t.length > 160) return false;
+  return /(档案里|档案中|资料里|资料中|记录里|片段)?(没有|未|找不到|看不出)(记录|找到|提及|相关|说明|写)/.test(t)
+    && !/但是|不过|然而/.test(t);
+}
+
 const INTENT_SYSTEM = [
   "你是意图分类器，判断用户这句话是【记录】还是【查询】。",
   "只输出一个英文单词，不要解释、不要标点：RECORD 或 QUERY。",
@@ -4750,9 +4759,13 @@ async function queryDocs(env, terms) {
 // 给模型看的上下文：比 UI 上的 snippet 宽得多，而且**取多个分散窗口**。
 // 原因：档案里同一关键词会出现很多次，关键信息往往不在第一次出现的位置
 // （实测"父亲"首现 3506 字，而"开搅拌罐车"在 18393 字，单窗口必漏）。
-function buildContext(content, terms) {
+function buildContext(content, terms, headChars) {
   const text = String(content || "").replace(/\s+/g, " ").trim();
   if (!text) return "";
+  // 标题命中的文档 = 这篇就是讲它的，开头那段（会话头 / 涉及人物 / 基本信息）往往就是答案本身。
+  // 实测「团团是谁」答「档案里没有记录」：她的定义写在《团团 分析报告》开头 300 字里，
+  // 而窗口都取在关键词密集的中后段——开头从没进过上下文。
+  const head = headChars ? text.slice(0, headChars) : "";
 
   // 只有很小的文档才整篇给。中等以上一律走窗口：
   // 实测把 3 篇 2 万字全文拼成 4.8 万字喂给 glm-4-flash，模型反而答"没有记录"——
@@ -4791,7 +4804,8 @@ function buildContext(content, terms) {
       const end = Math.min(text.length, start + WIN);
       return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
     })
-    .join("\n…\n");
+    .join("\n…\n")
+    .replace(/^/, head ? "【开头】" + head + "\n" : "");
 }
 
 // 命中次数：一个词在一篇里出现越多，越可能真是这篇在讲它
@@ -4970,9 +4984,18 @@ async function retrieveForChat(env, question, extraTerms) {
     where: r.doc_id ? whereOf(r.doc_id) : "",
     snippet: buildSnippet(r.content, terms)
   }));
-  // 分段命中比全文窗口准：窗口就是命中那一段，不再靠关键词位置猜。
-  const contexts = ranked.map((r) => (r.doc_id && boost.byDoc[r.doc_id] ? joinedOf(r.doc_id) : "")
-    || buildContext(r.content, terms));
+  // 分段命中给的是"命中那一段"，全文窗口给的是"关键词周围 900 字"。
+  // 实测只留分段会掉答案：「团团是谁」分段命中的是聊天片段，
+  // 而能说明身份的句子在另一段里——所以两种上下文并起来给，各自截断，总长可控。
+  const contexts = ranked.map((r) => {
+    const titleHit = terms.some((t) => String(r.title || "").indexOf(t) >= 0);
+    const win = buildContext(r.content, terms, titleHit ? 700 : 0);
+    const seg = r.doc_id && boost.byDoc[r.doc_id] ? joinedOf(r.doc_id) : "";
+    // 顺序很关键：文档开头（会话头 / 涉及人物 / 基本信息）放最前，段落命中其次，窗口再次。
+    // 实测「团团是谁」把定义放在上下文末尾时，免费模型直接答「没有记录」；放到开头第一位就答对。
+    if (!seg) return win;
+    return (win.slice(0, 2600) + "\n—\n" + seg.slice(0, 2600));
+  });
 
   // 只有分段索引捞到、关键词 LIKE 漏掉的文档：最多补 3 篇，作为补充上下文。
   const extraIds = [];
@@ -5149,7 +5172,11 @@ async function aiChatStream(request, env) {
     "   不是用户本人；绝不能把联系人名、文件名或发送者标签当作用户的姓名。",
     "   用户问「我是谁 / 我叫什么」时，只有【核心背景】或片段明确写出用户本人姓名才能回答，",
     "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。",
-    "7. 依据只报「片段几」，不要自己编文件名或页码。"
+    "7. 依据只报「片段几」，不要自己编文件名或页码。",
+    "8. 标注【开头】的那段是这篇资料对自己的定义（会话对象、涉及人物、基本信息）。",
+    "   问「X是谁 / X是什么关系 / X在哪」时先看它：只要片段里写了 X 的身份（哪怕写成",
+    "   「团团（对方，导出联系人，职场称谓小刘经理）」这种列表），就照原文把它说出来，",
+    "   不要因为不是用户本人的名字就回答「没有记录」。"
   ].join("\n");
 
   const up = await callModelStream(env, {
@@ -5166,11 +5193,26 @@ async function aiChatStream(request, env) {
   return pipeStream(up, {
     type: "query", intent: "query", understanding,
     sources: hits, keywords: terms, chunk_refs: chunkRefs
+  }, async () => {
+    // 自检升级（FrugalGPT / RouteLLM 的 cascade）：便宜模型说「没有记录」但手里确实有片段时，
+    // 别让它替档案下结论——花一分钱交给更强的模型重答一次。
+    // 实测「团团是谁」：GLM-4-Flash 答「没有记录」，DeepSeek / GLM-5.3-Flash 都能答出本名与称谓。
+    if (!hits.length) return null;
+    const r2 = await callModel(env, {
+      messages: [
+        { role: "system", content: systemMsg },
+        { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+      ],
+      maxTokens: 700, temperature: 0, prefer: "deepseek"
+    });
+      if (!r2.ok) return null;
+      return { answer: String(r2.text || "").trim(), model_label: r2.label, model_used: r2.model,
+        degraded: !!r2.degraded, escalated: true, cost_rmb: r2.cost_rmb || 0 };
   });
 
   // SSE 管道：ask 与 query 共用一份，逐字转发 + 末尾附带来源与理解条。
   // 提到函数尾部是故意的——函数声明在作用域内提升，前面的 ask 分支可以直接用。
-  function pipeStream(up2, meta) {
+  function pipeStream(up2, meta, escalate) {
     const dec = new TextDecoder();
     const stream = new ReadableStream({
       async start(controller) {
@@ -5200,10 +5242,23 @@ async function aiChatStream(request, env) {
           controller.enqueue(sse({ error: String(e).slice(0, 120) }));
         } finally {
           clearTimeout(up2.timer);
+          let final = acc, extra = {};
+          // 弱模型说「没有记录」但手里有片段时，升级重答一次；
+          // 手机渲染的是这条 done 里的 answer，所以逐字效果保留、错答被覆盖掉。
+          if (escalate && hits.length && looksLikeNoRecord(acc)) {
+            try {
+              const better = await escalate();
+              if (better && better.answer && !looksLikeNoRecord(better.answer)) {
+                final = better.answer;
+                extra = { escalated: true, model_label: better.model_label, model_used: better.model_used,
+                  degraded: !!better.degraded, cost_rmb: better.cost_rmb };
+              }
+            } catch { /* 升级失败就保留原答案，不阻断 */ }
+          }
           controller.enqueue(sse({
-            done: true, ok: true, answer: acc,
+            done: true, ok: true, answer: final,
             model_used: up2.model, model_label: up2.label, degraded: up2.tier !== "free",
-            elapsed_ms: up2.elapsed_ms, ...meta
+            elapsed_ms: up2.elapsed_ms, ...meta, ...extra
           }));
           controller.close();
         }
@@ -5320,7 +5375,7 @@ async function aiChatRouter(request, env) {
   }
   // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, found, stage, chunkRefs } =
+  const { terms, hits, contexts, found, stage, chunkRefs, fts } =
     await retrieveForChat(env, content, rewritten.concat(cls.keywords));
 
   // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
@@ -5344,11 +5399,8 @@ async function aiChatRouter(request, env) {
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
-  const answerRes = await callModel(env, {
-    messages: [
-      {
-        role: "system",
-        content: [
+  // 系统提示词抽成变量：首答与「升级重答」必须同一口径，不然升级那次就在换题目。
+  const querySystem = [
           corePrefix,
           "【当前角色】" + maskNote,
           "",
@@ -5371,9 +5423,15 @@ async function aiChatRouter(request, env) {
           "7. 文件名、会话名、联系人名（例如「庄_清洗版_part02.md」里的「庄」）是聊天对象，",
           "   不是用户本人；绝不能把联系人名、文件名或发送者标签当作用户的姓名。",
           "   用户问「我是谁 / 我叫什么」时，只有【核心背景】或片段明确写出用户本人姓名才能回答，",
-          "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。"
-        ].join("\n")
-      },
+          "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。",
+          "8. 标注【开头】的那段是这篇资料对自己的定义（会话对象、涉及人物、基本信息）。",
+          "   问「X是谁 / X是什么关系」时先看它：片段里写了 X 的身份就直接照原文说出来，",
+          "   不要因为「X 不是用户本人」就回「没有记录」。"
+  ].join("\n");
+
+  const answerRes = await callModel(env, {
+    messages: [
+      { role: "system", content: querySystem },
       { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
     ],
     maxTokens: 700,
@@ -5405,6 +5463,23 @@ async function aiChatRouter(request, env) {
     });
   }
 
+  // 弱模型说「没有记录」而手里确实有片段时，升级重答一次（FrugalGPT 的 cascade）。
+  // 实测「团团是谁」：免费 GLM-4-Flash 一口咬定没有记录，DeepSeek 能答出本名与职场称谓。
+  let finalAnswer = answerRes.text, finalMeta = answerRes;
+  if (hits.length && answerRes.tier !== "paid" && looksLikeNoRecord(finalAnswer)) {
+    const r2 = await callModel(env, {
+      messages: [
+        { role: "system", content: querySystem },
+        { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+      ],
+      maxTokens: 700, temperature: 0, timeoutMs: 30000, prefer: "deepseek"
+    });
+    if (r2.ok && !looksLikeNoRecord(r2.text)) {
+      finalAnswer = r2.text;
+      finalMeta = r2;
+    }
+  }
+
   // 调用日志：哪个模型成功、耗时多久、走的哪家
   try {
     await env.DB
@@ -5412,30 +5487,40 @@ async function aiChatRouter(request, env) {
         "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
         "VALUES ('assistant', ?, ?, ?, ?, 0)"
       )
-      .bind(answerRes.text, answerRes.model, answerRes.provider || null, answerRes.ms || 0)
+      .bind(finalAnswer, finalMeta.model, finalMeta.provider || null, finalMeta.ms || 0)
       .run();
   } catch {
     /* 日志失败不影响回答 */
   }
 
-  // 模型明确说"档案里没有"时清空证据卡片：
-  // 答案说没有、下面却挂着三张卡片，用户只会更困惑。
-  const saysNotFound = /(档案里|档案中|资料里|资料中)?(没有|未)(找到|记录|提及|相关)/.test(answerRes.text)
-    && answerRes.text.length <= 160;
+  // 答案说「没有记录」时不挂来源卡片：结论说没有、下面却列三张档案，只会更困惑。
+  const saysNotFound = looksLikeNoRecord(finalAnswer);
 
   return json({
     ok: true,
     type: "query",
     intent: "query", understanding, chunk_refs: chunkRefs,
-    answer: answerRes.text,
+    answer: finalAnswer,
+    escalated: finalMeta !== answerRes,
+    // 排障用：只有显式带 debug 才回，回的是「喂给模型的上下文长什么样」，
+    // 答不上来时先看这一步，别急着怀疑模型。
+    ...(parsed.value.debug ? {
+      debug: {
+        stage, fts, terms,
+        contexts: contexts.map((c, i) => ({
+          title: hits[i] ? hits[i].title : "", where: hits[i] ? hits[i].where : "",
+          chars: c.length, head: c.slice(0, 400)
+        }))
+      }
+    } : {}),
     sources: saysNotFound ? [] : hits,
     keywords: terms,
     intent_source: cls.source,
-    model_used: answerRes.model,
-    model_label: answerRes.label,
+    model_used: finalMeta.model,
+    model_label: finalMeta.label,
     model_preference: pref,
-    elapsed_ms: answerRes.ms,
-    cost_rmb: answerRes.cost_rmb || 0,
+    elapsed_ms: finalMeta.ms,
+    cost_rmb: (answerRes.cost_rmb || 0) + (finalMeta !== answerRes ? (finalMeta.cost_rmb || 0) : 0),
     budget: answerRes.budget,
     degraded: !!answerRes.degraded,
     attempts: answerRes.attempts

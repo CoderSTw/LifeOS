@@ -1115,6 +1115,8 @@ GET /api/ai/router     # 需 Bearer token；返回 budget: { limit_rmb, spent_to
 数据库（migration 0028，已对生产执行）：`doc_chunks` + `doc_chunks_fts`（FTS5，含三个同步触发器）、
 `chat_logs.session_id / msg_key` 及唯一索引。写入幂等不新建表，复用 `lifeos_inbox.idempotency_key UNIQUE`。
 
+补做（同一天）：分段命中之外，标题命中的文档把「【开头】前 700 字」顶到上下文最前；答「没有记录」而手里有片段时自动换更强模型重答一次（流式与桌面两条路，meta 行明说）；fact_index 兜底移到亲属守卫之前，先给有证据的答案再说「没记录」。
+
 验收数字：意图分类线上 **10/10**（规则层本地 15/15，单测 12 项并入 `npm test`）；
 分段索引 **40,390 段 / 445 篇（100%）**，MATCH 300—780ms；
 幂等重发返回 `duplicate=true` 且不新增行；会话二次推送实际新增 0 行；

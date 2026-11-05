@@ -7,7 +7,7 @@
 
 | 项 | 实测结果 | 怎么测的 |
 |---|---|---|
-| `migrations/` 目录 | 25 个文件，`0002` … `0026` | `ls migrations/` |
+| `migrations/` 目录 | 26 个文件，`0002` … `0027` | `ls migrations/` |
 | 生产 D1 的 `d1_migrations` 表 | 2026-11-05 之前**不存在**；现已建立，25 行（`0002`–`0026`） | `SELECT COUNT(*) FROM d1_migrations` → 25 |
 | 生产表/视图/索引 | 50 张业务表 + `_cf_KV`（Cloudflare 内部表）/ 3 视图 / 68 索引，125.44 MB | `sqlite_master` 全量导出 |
 | 迁移声明了但生产没有的表 | **0 张** | `scripts/schema_diff.mjs` 的【A】段 |
@@ -44,7 +44,7 @@ D1 会发现没有 `d1_migrations` 表，于是**新建它并把 `0002`…`0026`
 
 ### 3.1 全新库（本地开发、演练、灾备重建）
 
-一条命令建成，不需要按顺序跑 25 个文件：
+一条命令建成，不需要按顺序跑 26 个文件：
 
 ```bash
 npx wrangler d1 execute <dbname> --local -c wrangler.production.jsonc \
@@ -59,6 +59,10 @@ npx wrangler d1 execute <dbname> --local -c wrangler.production.jsonc \
 > `not authorized: SQLITE_AUTH`——D1 禁止 `CREATE TABLE _cf_KV`，即使有 `IF NOT EXISTS`。
 > 已从基线删除该表，`gen_baseline_migration.mjs` 同步排除 `substr(name,1,4)='_cf_'`。
 > 失败时 D1 整体回滚（实测 `d1_migrations` 仍未创建、表数不变），修掉后可安全重跑。
+
+> **2026-11-05 后续**：`0027_fact_versions.sql` 已用标准
+> `npx wrangler d1 migrations apply lifeos-v2 --remote -c wrangler.production.jsonc` 应用，
+> 台账显示只执行 0027、其余 25 个已登记；`pinned_fact_versions` 建表并回填 10 条基线版本。
 
 重新生成（生产 schema 变了之后）：
 

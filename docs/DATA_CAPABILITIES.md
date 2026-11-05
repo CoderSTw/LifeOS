@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 档案上传 | `POST /api/upload` | 201；写入 67 字测试文档，随后能被搜索、能按 id 读回 | sha256 查重（重复返回 `skipped`）；path 唯一冲突返回 409；单篇 1.5MB 上限；正文原样保存 |
 | 起居注 | `POST /api/chat` | 200 `已保存`，`chat_logs` 可查 | 只存用户原话，不存模型回答；重复内容不去重 |
-| 一页小抄 | `POST /api/kit/facts` | 新增/列表/停用全部成功；`remove` 返回 `removed:true, changes:1` | 按 `fact_key` upsert；停用是 `active=0` 可恢复；新增/改名/停用写 `lifeos_action_log` |
+| 一页小抄 | `POST /api/kit/facts` | 新增/改值/改名/停用全部成功；`remove` 返回 `changes:1`；每次写一版历史 | 按 `fact_key` upsert；停用是 `active=0` 可恢复；`pinned_fact_versions` 记录 `valid_from/valid_to`；审计日志留 before/after |
 | 确认卡 | `POST /api/kit/cards` | 补充动作写入 `原值（补充：…）`，`occurred_at=NULL`，卡片 accepted | 按 kind 解析「对」；只写 `fact_index`，不写小抄；`original_text` 去重 |
 | 任务悬赏 | `POST /m/api/tasks/plan` | DeepSeek 4.5s 生成四段方案；写入 `system_tasks`（type=`mobile_task`, pending） | 6 次/分钟/IP；任务标题取原话前 60 字；方案存 payload.plan |
 | 任务领取/交差 | `POST /api/tasks/poll` / `submit` | 领到测试任务；交差后 completed；结果回读正确 | 原子领取；processing→completed/failed；超时回收 failed |
@@ -56,4 +56,5 @@
 - RAG 只取精排后的 3 篇上下文；候选池 24 篇，超出部分不进入回答。
 - 对话记录只存本机 localStorage 最近 80 条；服务端只存用户原话，不存回答。
 - 上传单篇 1.5MB；超大文件走「数据增补」分片任务。
-- 事实层没有 valid_at/版本号；改值会覆盖当前值（审计里有 before/after，但没有历史查询 UI）。
+- 事实层已有 `valid_from/valid_to` 版本与历史查看；但还没有「一键回滚到某一版」的 UI/接口。
+- 写入仍缺通用 `operation_id` 幂等；目前靠上传 sha256、确认卡原文去重。

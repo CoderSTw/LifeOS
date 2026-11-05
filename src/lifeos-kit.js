@@ -354,6 +354,34 @@ export async function pinnedList(env) {
   return { ok: true, facts: rows };
 }
 
+export async function pinnedHistory(env, key) {
+  const k = s(key, 120).trim();
+  if (!k) return fail("key_required");
+  const rows = await all(env,
+    "SELECT fact_key, value, source, event, valid_from, valid_to, created_at " +
+    "FROM pinned_fact_versions WHERE fact_key=? ORDER BY id DESC LIMIT 50", k);
+  return { ok: true, history: rows };
+}
+
+// 事实层版本：关闭当前有效版本，再追加一版。
+// pinned_facts 保留「当前值」，本表是只追加的时序账本（migration 0027）。
+async function closeFactVersion(env, key) {
+  try {
+    await run(env,
+      "UPDATE pinned_fact_versions SET valid_to=? WHERE fact_key=? AND valid_to IS NULL",
+      nowIso(), key);
+  } catch { /* 迁移未到位时不阻断主操作 */ }
+}
+async function addFactVersion(env, key, value, source, event, endNow) {
+  try {
+    const now = nowIso();
+    await run(env,
+      "INSERT INTO pinned_fact_versions (fact_key, value, source, event, valid_from, valid_to, created_at) " +
+      "VALUES (?,?,?,?,?,?,?)",
+      key, value, source, event, now, endNow ? now : null, now);
+  } catch {}
+}
+
 // 事实层审计：谁在什么时候把哪条事实改成了什么。
 // 2026-11-05 姓名小抄被误停用后没有任何痕迹，这次补上。
 async function auditPinned(env, action, key, before, after, reason) {
@@ -382,7 +410,11 @@ export async function pinnedSet(env, body) {
       "SELECT fact_key, value, source, confirmed_at, active FROM pinned_facts WHERE fact_key=?", key);
     const r = await run(env, "UPDATE pinned_facts SET active=0 WHERE fact_key=?", key);
     const changes = Number((r && r.meta && r.meta.changes) || 0);
-    if (changes > 0) await auditPinned(env, "pin_remove", key, before, null, "pinnedSet remove");
+    if (changes > 0) {
+      await closeFactVersion(env, key);
+      await addFactVersion(env, key, before ? before.value : null, before ? before.source : null, "remove", true);
+      await auditPinned(env, "pin_remove", key, before, null, "pinnedSet remove");
+    }
     return { ok: true, removed: changes > 0, changes };
   }
   if (!value) return fail("value_required");
@@ -401,6 +433,8 @@ export async function pinnedSet(env, body) {
       key, value, source, nowIso(), oldKey);
     const changes = Number((r && r.meta && r.meta.changes) || 0);
     if (changes > 0) {
+      await closeFactVersion(env, oldKey);
+      await addFactVersion(env, key, value, source, "rename", false);
       await auditPinned(env, "pin_update", key, before,
         { fact_key: key, value: value, source: source, active: 1 }, "pinnedSet rename");
       return { ok: true, saved: true, updated: true };
@@ -411,6 +445,9 @@ export async function pinnedSet(env, body) {
     "ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, source=excluded.source, " +
     "confirmed_at=excluded.confirmed_at, active=1",
     key, value, source, nowIso());
+  await closeFactVersion(env, key);
+  const versionEvent = !before ? "add" : (before.active ? "update" : "reactivate");
+  await addFactVersion(env, key, value, source, versionEvent, false);
   await auditPinned(env, before ? "pin_update" : "pin_add", key, before,
     { fact_key: key, value: value, source: source, active: 1 }, "pinnedSet save");
   return { ok: true, saved: true };
@@ -1366,6 +1403,7 @@ export async function handleKit(request, env, url) {
     if (action === "correct" && method === "POST") return ok(await correctionSave(env, body));
     if (action === "facts" && method === "GET") return ok(await pinnedList(env));
     if (action === "facts" && method === "POST") return ok(await pinnedSet(env, body));
+    if (action === "facts/history" && method === "GET") return ok(await pinnedHistory(env, q("key")));
     if (action === "cards" && method === "GET") return ok(await confirmList(env, q("status")));
     if (action === "cards" && method === "POST") return ok(await confirmDecide(env, body));
     if (action === "cards/seed" && method === "POST") return ok(await confirmSeed(env));

@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T04:24Z";
+export const MOBILE_BUILD = "2026-11-05T04:58Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1479,6 +1479,25 @@ body{background:var(--bg)}
     $('factsModal').setAttribute('aria-hidden', 'false');
     loadFacts();
   }
+  function openFactHistory(f) {
+    kit('facts/history?key=' + encodeURIComponent(f.fact_key)).then(function (d) {
+      var rows = d.history || [];
+      $('resTitle').textContent = '事实历史：' + String(f.value || '').slice(0, 40);
+      var lines = rows.map(function (h) {
+        var ev = h.event === 'add' ? '新增'
+          : h.event === 'update' ? '改值'
+          : h.event === 'rename' ? '改名'
+          : h.event === 'remove' ? '停用'
+          : (h.event || '变更');
+        var when = h.valid_from || h.created_at || '';
+        var val = String(h.value || '').slice(0, 160);
+        return when + ' · ' + ev + '：' + val + (h.source ? '（' + factSourceLabel(h.source) + '）' : '');
+      });
+      if (!lines.length) lines = ['暂无历史版本（迁移前的旧条目只保留当前值）。'];
+      $('resBody').textContent = lines.join('\n\n');
+      $('resModal').classList.add('on');
+    }).catch(function (e) { window.alert('读取历史失败：' + (e && e.message)); });
+  }
   function closeFactsModal() {
     $('factsModal').classList.remove('on');
     $('factsModal').setAttribute('aria-hidden', 'true');
@@ -1502,6 +1521,8 @@ body{background:var(--bg)}
         var acts = el('div', 'fact-actions');
         var edit = el('button', 'mini-btn', '编辑'); edit.type = 'button';
         edit.onclick = function () { openFactModal(f); };
+        var hist = el('button', 'mini-btn', '历史'); hist.type = 'button';
+        hist.onclick = function () { openFactHistory(f); };
         var del = el('button', 'mini-btn danger', '停用'); del.type = 'button';
         del.onclick = function () {
           // 小抄是 0 token 直答的唯一来源，误删一条就会让整类问题掉进模型瞎猜。
@@ -1517,7 +1538,7 @@ body{background:var(--bg)}
             });
           }).catch(function (e) { window.alert('停用失败：' + (e && e.message)); });
         };
-        acts.appendChild(edit); acts.appendChild(del);
+        acts.appendChild(edit); acts.appendChild(hist); acts.appendChild(del);
         row.appendChild(acts);
         box.appendChild(row);
       });

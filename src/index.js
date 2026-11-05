@@ -5,7 +5,7 @@
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
-import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
@@ -4755,7 +4755,7 @@ function expandEntities(entities) {
 
 // 单次检索：整词 LIKE 召回，按「出现次数 / 文档长度 × 层级权重」排序。
 // 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
-async function queryDocs(env, rawTerms) {
+async function queryDocsOnce(env, rawTerms, opts) {
   // 每个词先过 likeSafe：D1 官方限制 LIKE/GLOB 模式最长 50 字节（约 15 个汉字），
   // 付费模型扩出的长句一旦被当成正文关键词，整条检索会直接报错——表现成"没查到"。
   const terms = Array.from(new Set((rawTerms || []).map(likeSafe).filter(Boolean)));
@@ -4769,7 +4769,9 @@ async function queryDocs(env, rawTerms) {
   const sql =
     "SELECT doc_id, title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
     "WHERE COALESCE(deleted_at, '') = '' " +
-    "AND category != 'system_status' AND (" + where + ") " +
+    "AND category != 'system_status' " +
+    (rawStreamExcluded(env, opts) ? "AND NOT " + RAW_STREAM_SQL + " " : "") +
+    "AND (" + where + ") " +
     "ORDER BY score DESC, updated DESC LIMIT 24";
   const patterns = terms.map((t) => "%" + t + "%");
   const occBinds = terms.flatMap((t) => [t, t]);
@@ -4790,7 +4792,7 @@ async function queryDocs(env, rawTerms) {
     picked.push(r);
     counts[ser] = (counts[ser] || 0) + 1;
   }
-  return picked;
+  return picked.map((r) => Object.assign({}, r, { stream: isRawStream(r) }));
 }
 
 // 给模型看的上下文：比 UI 上的 snippet 宽得多，而且**取多个分散窗口**。
@@ -4954,15 +4956,17 @@ async function retrieveForChat(env, question, extraTerms) {
   let terms = entities;
   let stage = "phrase";
   let list = [];
+  let tier = "curated";   // 这次问答的证据来自哪一层：curated / curated+stream / stream_open
 
   try {
-    list = await queryDocs(env, entities);
+    // 第一档：只看提纯层（报告/时间线/画像/回忆录…，占全库 9% 字节）。
+    list = await queryDocsOnce(env, entities, {});
 
     // 召回不足（0~1 条）时用同义词扩充："买房" → 购房/房产/不动产
     if (list.length < 2) {
       const expanded = expandEntities(entities);
       if (expanded.length > entities.length) {
-        const more = await queryDocs(env, expanded);
+        const more = await queryDocsOnce(env, expanded, {});
         if (more.length > list.length) { list = more; terms = expanded; stage = "synonym"; }
       }
     }
@@ -4972,16 +4976,23 @@ async function retrieveForChat(env, question, extraTerms) {
       const bi = bigramsOf(entities);
       const changed = bi.join("|") !== entities.join("|");
       if (bi.length && changed) {
-        list = await queryDocs(env, bi);
+        list = await queryDocsOnce(env, bi, {});
         if (list.length) { terms = bi; stage = "bigram"; }
       }
     }
+
+    // 三档都嫌薄，最后才把逐条聊天/账单逐笔带上扫一次——这就是「聊天里确实说过」的那条命。
+    // 只有真不够才升档，所以常态问答仍是 1 次全表 LIKE；升档那次多约 445 行读，tier 会显示在回答下方。
+    if (list.length < 2 && rawStreamExcluded(env, {})) {
+      const wide = await queryDocsOnce(env, terms, { includeRaw: true });
+      if (wide.length > list.length) { list = wide; tier = "curated+stream"; }
+    }
   } catch {
-    return { terms: entities, hits: [], contexts: [], found: false, stage: "error" };
+    return { terms: entities, hits: [], contexts: [], found: false, stage: "error", tier };
   }
 
   if (!list.length) {
-    return { terms: entities, hits: [], contexts: [], found: false, stage: "empty" };
+    return { terms: entities, hits: [], contexts: [], found: false, stage: "empty", tier };
   }
 
   const ranked = rankDocs(list, terms);
@@ -5061,7 +5072,7 @@ async function retrieveForChat(env, question, extraTerms) {
   }
 
   return {
-    terms, hits, contexts, found: true, stage: boost.chunks ? "phrase+fts" : stage,
+    terms, hits, contexts, found: true, tier, tier, stage: boost.chunks ? "phrase+fts" : stage,
     chunkRefs: hits.filter((h) => h.where)
       .map((h) => ({ title: h.title, where: h.where, doc_id: h.doc_id })),
     fts: { chunks: boost.chunks, extra: extraIds.length }
@@ -5197,7 +5208,7 @@ async function aiChatStream(request, env) {
   }
 
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, chunkRefs } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
+  const { terms, hits, contexts, chunkRefs, tier } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
   const context = hits.length
     ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
@@ -5239,7 +5250,7 @@ async function aiChatStream(request, env) {
   }
   return pipeStream(up, {
     type: "query", intent: "query", understanding,
-    sources: hits, keywords: terms, chunk_refs: chunkRefs
+    sources: hits, keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs
   }, async () => {
     // 自检升级（FrugalGPT / RouteLLM 的 cascade）：便宜模型说「没有记录」但手里确实有片段时，
     // 别让它替档案下结论——花一分钱交给更强的模型重答一次。
@@ -5424,7 +5435,7 @@ async function aiChatRouter(request, env) {
   }
   // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, found, stage, chunkRefs, fts } =
+  const { terms, hits, contexts, found, stage, chunkRefs, fts, tier } =
     await retrieveForChat(env, content, rewritten.concat(cls.keywords));
 
   // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
@@ -5436,7 +5447,7 @@ async function aiChatRouter(request, env) {
     return json({
       ok: true,
       type: "query",
-      intent: "query", understanding, chunk_refs: chunkRefs,
+      intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
       answer: "已关闭「让模型阅读档案」，以下为命中的原文摘录：\n\n" + digest,
       sources: hits,
       keywords: terms
@@ -5500,7 +5511,7 @@ async function aiChatRouter(request, env) {
     return json({
       ok: true,
       type: "query",
-      intent: "query", understanding, chunk_refs: chunkRefs,
+      intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
       answer: head + "\n\n" + digest,
       sources: hits,
       keywords: terms,
@@ -5548,7 +5559,7 @@ async function aiChatRouter(request, env) {
   return json({
     ok: true,
     type: "query",
-    intent: "query", understanding, chunk_refs: chunkRefs,
+    intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
     answer: finalAnswer,
     escalated: finalMeta !== answerRes,
     // 排障用：只有显式带 debug 才回，回的是「喂给模型的上下文长什么样」，

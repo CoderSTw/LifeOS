@@ -302,6 +302,61 @@ export function buildSnippet(content, terms) {
   return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
 }
 
+// ---------------- 流水层：逐条微信聊天 + 账单逐笔 ----------------
+// 2026-11-05 从上传清单实测：库里 405 篇正文共 58.3 MB，其中路径带 `/微信/` 的 268 篇就占 49.0 MB（84%），
+// 再加上 `交易数据/逐笔` 7 篇 5.4 MB → 这两类占全库字节的 93%。它们是信息密度最低的一层，
+// 却把每次检索的候选池和传输量都占满：今天离线实测问「我的母亲叫什么」，top-3 全被聊天流水占掉，
+// 回忆录和画像反而被挤出去。这就是「命中率问题」和「额度问题」的共同根源。
+// Owner 的决定（2026-11-05）：**一篇都不删**（桌面还有一份原件，库里这份将来还要当出处证据），
+// 但默认**退出检索层**——AI 召回、档案库搜索、以及以后建 KV 索引都只看提纯层；
+// 命中不足或他显式勾选「含原始聊天」时，才把流水层带上。
+// 判定只看路径，不看正文，所以不需要额外读 content。
+export const STREAM_PATH_MARKERS = ["/微信/", "/交易数据/逐笔", "逐笔"];
+// 名字里带这些词的虽然在微信目录下，其实是提纯产物（每个会话的精读/统计报告、段落索引、总时间线…）：
+// 实测 /微信/ 下 268 篇里有 120 篇是这类，按目录一刀切会把"他想搜的那一层"关掉。
+export const CURATED_NAME_MARKERS = ["报告", "索引", "时间线", "画像", "提炼", "汇总", "总表", "清单"];
+
+export function isRawStream(row) {
+  const p = String((row && (row.path || row.title)) || "").replace(/\\/g, "/");
+  if (!p) return false;
+  if (!STREAM_PATH_MARKERS.some((m) => p.includes(m))) return false;
+  return !CURATED_NAME_MARKERS.some((m) => p.includes(m));
+}
+
+// 同一份名单生成 SQL 判定式，JS 和 SQL 不会各漂一套。模式都是常量，不含用户输入，
+// 且每条都远低于 D1 的 LIKE 模式 50 字节上限。
+export function buildRawStreamSql(col) {
+  const c = String(col || 'path');
+  const FWD = '/';
+  const BACK = "\\";
+  // 每个标记出两种写法：上传清单里的 path 是正斜杠，但历史数据可能是反斜杠。
+  // 反斜杠只写**一个**：SQLite 的 LIKE 不做转义，写两个就匹配不到真实路径（今天生成时踩过，测试里钉住）。
+  function like(m) {
+    const fwd = String(m).split(BACK).join(FWD);
+    const back = fwd.split(FWD).join(BACK);
+    const forms = [];
+    if (fwd.indexOf(BACK) < 0) forms.push(fwd);
+    if (back.indexOf(FWD) < 0) forms.push(back);
+    return forms.map((f) => c + " LIKE '%" + f + "%'").join(' OR ');
+  }
+  const parts = [];
+  for (const m of STREAM_PATH_MARKERS) for (const one of like(m).split(" OR ")) {
+    if (parts.indexOf(one) < 0) parts.push(one);   // "逐笔" 这类没有斜杠的标记，两种形式是同一个，去掉重复
+  }
+  const inStream = '(' + parts.join(' OR ') + ')';
+  const guard = [];
+  for (const m of CURATED_NAME_MARKERS) guard.push("COALESCE(" + c + ", '') NOT LIKE '%" + m + "%'");
+  return '(' + inStream + ' AND ' + guard.join(' AND ') + ')';
+}
+
+export const RAW_STREAM_SQL = buildRawStreamSql("path");
+
+// 默认排除；`RAW_STREAM_SEARCHABLE=1` 环境变量整体退回旧行为，opts.includeRaw 显式覆盖。
+export function rawStreamExcluded(env, opts = {}) {
+  if (typeof opts.includeRaw === "boolean") return !opts.includeRaw;
+  return String((env && env.RAW_STREAM_SEARCHABLE) || "0") !== "1";
+}
+
 // 正文检索核心。opts:
 //   limit              返回条数，默认 SEARCH_LIMIT
 //   excludeCategories  要排除的 documents.category（参数化绑定，不拼字符串）
@@ -340,6 +395,8 @@ export async function contentSearch(env, rawQ, opts = {}) {
   const where = patterns.map(() => "content LIKE ?").join(" OR ");
   const exclude = (Array.isArray(opts.excludeCategories) ? opts.excludeCategories : [])
     .map((c) => String(c)).filter(Boolean);
+  // 流水层默认不进检索（Owner 2026-11-05 决定：留库、但退出检索层）。判定式不含用户输入，是常量。
+  const hideStream = rawStreamExcluded(env, opts);
   const columns0 = String(opts.columns || "title, path, content");
   // 分段命中要按 doc_id 对齐，所以列里必须有 doc_id（调用方没写就替他补上）。
   const columns = /(^|[,\s])doc_id([,\s]|$)/.test(columns0) ? columns0 : ("doc_id, " + columns0);
@@ -352,6 +409,7 @@ export async function contentSearch(env, rawQ, opts = {}) {
     (exclude.length
       ? "AND category NOT IN (" + exclude.map(() => "?").join(",") + ") "
       : "") +
+    (hideStream ? "AND NOT " + RAW_STREAM_SQL + " " : "") +
     "AND (" + where + ") " +
     "ORDER BY score DESC, updated DESC LIMIT " + limit;
   const binds = [
@@ -391,24 +449,45 @@ export async function contentSearch(env, rawQ, opts = {}) {
 // 与 manual（使用指南，手机端有专门的「怎么用」面板走 /api/kit/guide 直读）。
 // 刻意保留 correction——纠正记录（如「误读纠正_青岛买房」）正是人该搜到的权威答案。
 // documents.category 为 NOT NULL，故 NOT IN 不存在 NULL 静默排除整行的问题。
+// 检索阶梯：先只看提纯层；候选少于 minRows 再把流水层带上（这样"聊天里确实说过"的事实不会丢）。
+// 返回 tier 给上层显示，成本面板能说清这次是"提纯层命中"还是"把 5 千万字流水也扫了一遍"。
+export async function contentSearchLadder(env, rawQ, opts = {}) {
+  const minRows = Number(opts.minRows || 2);
+  const first = await contentSearch(env, rawQ, Object.assign({}, opts, { includeRaw: false }));
+  if (!rawStreamExcluded(env, opts) || first.rows.length >= minRows) {
+    return Object.assign({}, first, { tier: rawStreamExcluded(env, opts) ? "curated" : "all" });
+  }
+  const second = await contentSearch(env, rawQ, Object.assign({}, opts, { includeRaw: true }));
+  const have = new Set(first.rows.map((r) => String(r.doc_id || r.path || r.title)));
+  const added = second.rows.filter((r) => !have.has(String(r.doc_id || r.path || r.title)));
+  return Object.assign({}, second, { rows: first.rows.concat(added), tier: added.length ? "curated+stream" : "curated" });
+}
+
 export const SEARCH_EXCLUDE_PERSONAL = ["system_status", "manual"];
 
-export async function archiveSearch(env, q) {
+export async function archiveSearch(env, q, opts = {}) {
   const term = s(q, 80).trim();
   if (!term) return { ok: true, results: [] };
   // 刻意不选 content：这个接口一次返回 40 条，而 documents 里最大的单篇约 80 万字，
   // 带上 content 最坏要传 30MB 以上，手机流量和 D1 读取额度都吃不消。
   // 所以这里也不出 snippet，只给命中的文件是哪一篇。
-  const { rows } = await contentSearch(env, term, {
+  const ladder = await contentSearchLadder(env, term, {
     limit: 40,
+    minRows: 6,
+    includeRaw: opts.includeRaw,
     excludeCategories: SEARCH_EXCLUDE_PERSONAL,
     columns: "doc_id, title, path, category, LENGTH(content) AS chars"
   });
+  const rows = ladder.rows;
+  const tierName = ladder.tier;
   return {
     ok: true,
     searched: "content",
-    note: "搜的是正文，不只是文件名。系统状态与使用指南不参与个人检索。",
-    results: rows.map((r) => ({ ...r, ai_generated: isAiGenerated(r.title) }))
+    tier: tierName,
+    note: tierName === "curated+stream"
+      ? "提纯层命中不足，已把逐条聊天/账单逐笔一起扫了一遍（结果里带「流水」标记）。"
+      : "默认只搜提纯层（报告/时间线/画像/回忆录等）；逐条聊天与账单逐笔占库 93% 字数，勾选「含原始聊天」再一起搜。",
+    results: rows.map((r) => ({ ...r, ai_generated: isAiGenerated(r.title), stream: isRawStream(r) }))
   };
 }
 
@@ -1541,7 +1620,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
     if (action === "doc" && method === "GET") return ok(await archiveDoc(env, q("id")));
-    if (action === "search" && method === "GET") return ok(await archiveSearch(env, q("q")));
+    if (action === "search" && method === "GET") return ok(await archiveSearch(env, q("q"), { includeRaw: q("include_raw") === "1" }));
     if (action === "correct" && method === "POST") return ok(await correctionSave(env, body));
     if (action === "facts" && method === "GET") return ok(await pinnedList(env));
     if (action === "facts" && method === "POST") return ok(await pinnedSet(env, body));

@@ -1274,6 +1274,8 @@ body{background:var(--bg)}
         meta = d.model_label + (d.elapsed_ms ? ' · ' + (d.elapsed_ms / 1000).toFixed(1) + 's' : '');
         if (d.degraded) meta += ' · 已自动降级';
         if (d.escalated) meta += ' · 免费模型答不出，已换更强模型重答';
+        // 证据来自哪一层要说出来：正常只搜提纯层，只有它不够才把逐条聊天/账单逐笔带上。
+        if (d.retrieval_tier === 'curated+stream') meta += (meta ? ' · ' : '') + '提纯层不够，已含原始聊天';
       }
       var info = { understanding: d.understanding, question: text,
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],

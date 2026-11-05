@@ -5,7 +5,7 @@
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
-import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
@@ -1297,7 +1297,7 @@ async function askHandler(request, env) {
   const conflicts = [];
   const missing = [];
 
-  const like = (t) => "%" + t + "%";
+  const like = (t) => "%" + likeSafe(t) + "%";   // 过 likeSafe：D1 的 LIKE 模式最长 50 字节
   // 每个词一个独立占位符（原先误用同一个 ?n，导致只搜到最后一个词）
   const buildOr = (cols, ts) => {
     const parts = [];
@@ -1935,7 +1935,7 @@ async function assistantPersonContext(env, question) {
       syn.forEach((t) => {
         const g = [];
         ["relation", "aliases_json", "canonical_name"].forEach((col) => {
-          sbinds.push("%" + t + "%");
+          sbinds.push("%" + likeSafe(t) + "%");
           g.push(col + " LIKE ?" + sbinds.length);
         });
         sparts.push("(" + g.join(" OR ") + ")");
@@ -1956,7 +1956,7 @@ async function assistantPersonContext(env, question) {
     const parts = [];
     const binds = [];
     for (const t of terms) {
-      binds.push("%" + t + "%");
+      binds.push("%" + likeSafe(t) + "%");
       parts.push("canonical_name LIKE ?" + binds.length + " OR aliases_json LIKE ?" + binds.length);
     }
     try {
@@ -2140,7 +2140,7 @@ async function assistantTopicCoverage(env, terms) {
   // 统计口径若被碎词占满，逐词统计就没有参考价值了。
   const ts = (terms || []).slice().sort((a, b) => b.length - a.length).slice(0, 3);
   if (!ts.length) return null;
-  const binds = ts.map((t) => "%" + t + "%");
+  const binds = ts.map((t) => "%" + likeSafe(t) + "%");
   const where = (cols, i) => cols.map((c) => c + " LIKE ?" + (i + 1)).join(" OR ");
   // 用单条 SELECT + 标量子查询，而不是 9 段 UNION ALL：
   // D1/SQLite 对 compound SELECT 的词数有限制，UNION 版本会直接报
@@ -4755,7 +4755,10 @@ function expandEntities(entities) {
 
 // 单次检索：整词 LIKE 召回，按「出现次数 / 文档长度 × 层级权重」排序。
 // 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
-async function queryDocs(env, terms) {
+async function queryDocs(env, rawTerms) {
+  // 每个词先过 likeSafe：D1 官方限制 LIKE/GLOB 模式最长 50 字节（约 15 个汉字），
+  // 付费模型扩出的长句一旦被当成正文关键词，整条检索会直接报错——表现成"没查到"。
+  const terms = Array.from(new Set((rawTerms || []).map(likeSafe).filter(Boolean)));
   if (!terms.length) return [];
   const scoreExpr = buildSearchScoreSql(terms, [], terms);
   const where = terms.map(() => "content LIKE ?").join(" OR ");
@@ -7849,7 +7852,7 @@ async function callTool(env, name, args) {
       const parts = [];
       const binds = [];
       cols.forEach((col) => terms.forEach((t) => {
-        binds.push("%" + t + "%");
+        binds.push("%" + likeSafe(t) + "%");
         parts.push(col + " LIKE ?" + binds.length);
       }));
       return { text: "(" + parts.join(" OR ") + ")", binds };

@@ -121,6 +121,13 @@
   **混合召回已完成 2026-11-05**——`doc_chunks` + FTS5 bigram + BM25 与关键词密度合并，
   出处精确到「第 N—M 字」；已索引 40,390 段 / 445 篇（100%），MATCH 300—780ms。
   **向量召回仍未做**（3.9 万段的嵌入成本过高，见执行日志第 2.1 条）。
+- P0-1 索引路线（2026-11-05 深夜定稿，Owner 已批准走 B）：**检索索引从 D1 搬到 KV**。
+  离线实测否决了"每篇存前 60 个高权重词"（召回 0/7，只出现一次的稀有事实进不了索引），
+  改为 **KV 精确倒排 + 分层 BM25**（与全文打分一致率 15/15）：每次问答 D1 读 5 行正文、写 0 行。
+  参数、坑清单（含 Workers 免费档 10 ms CPU、D1 LIKE 模式 50 字节、单库 500 MB）与逐步额度账
+  见 `docs/CORE_INDEX_PLAN.md`；构建以**桌面离线**为主，线上只做发布与验收。
+  同日已上线的护栏：所有 LIKE 词过 `likeSafe()` 按字节截断（超长问法不再被 SQL 打死）+ 7 条测试。
+  **D1 FTS 那条路已判定为"每问都计量的工具，不是缓存"**，方案 A（小表）只在 B 验收不达标时启用。
 - P0-3 写入幂等：**已完成 2026-11-05**——`recordUtterance()` 用 `lifeos_inbox.idempotency_key UNIQUE`
   做 Stripe 式幂等；`taskIntake()` 用 KV 存「规范化原文哈希 → 任务号」一天；会话推送用 `msg_key` 唯一索引。
 - P1-1 会话跨设备：**已完成 2026-11-05**——`chat_logs.session_id / msg_key` + `/api(+/m/api)/session/save|load|list`，
@@ -130,8 +137,9 @@
   model-router 每次调用（含失败）写 `lifeos_ai_usage`；真实 token 计费、按回答显示本次成本仍未做。
 - 新增的理解层（Phase 0b）：`src/intent.js` 四分类 query/record/ask/task + 「我理解成…」改判，
   线上 10 句 9/10（规则层本地 15/15）。
-- 下一步：把手册文案（`manual-content.js` V1.4）对齐到 v3 界面；给 `documents` 写入口挂 `indexDropDoc()`；
-  把成本从「按次估算」改成按 usage 实算。
+- 下一步（按 CORE_INDEX_PLAN.md §8 的时间线）：08:00 同步手册（1 读 1 写）→ 元数据查询定参数（445 行读）→
+  桌面离线构建 KV 精确倒排（D1 写 0 行）→ 发布 514 次 KV 写 → 8 问验收 + `rows_read` 实测 + CPU 实测；
+  之后再补：手册文案对齐、`documents` 写入口挂失效钩子、成本按 usage 实算。
 
 ## 5. 原始建议顺序（保留）
 

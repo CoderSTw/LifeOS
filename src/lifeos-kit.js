@@ -247,9 +247,39 @@ export function buildSearchScoreSql(occTerms = [], hitTerms = [], titleTerms = [
 // 结果乱码查询也能匹配全库（实测 zzzqqqxxx 曾返回 5 条）。故非 CJK 一律整词匹配。
 const SEARCH_CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 
-// 去掉 LIKE 通配符与多余空白，避免用户输入 % 或 _ 把查询变成全表匹配
+// D1 官方硬限制（platform/limits）：**LIKE/GLOB 模式最长 50 字节**（含两侧 %）。
+// 中文一个字 3 字节 → 整词超过 15 字就必然报错，而且是整条检索报错，
+// 用户看到的是"没查到"，实际是 SQL 直接被拒。线上曾以
+// "LIKE or GLOB pattern too complex" 的形式出现过同类失败（见 index.js 附近注释）。
+// 所以任何进 LIKE 的词都必须先过 likeSafe：剥通配符 + 按字节截断。
+export const LIKE_PATTERN_MAX_BYTES = 48;   // 留 2 字节给两侧的 %
+
+export function utf8Bytes(s) {
+  let n = 0;
+  for (const ch of String(s || "")) {
+    const c = ch.codePointAt(0);
+    n += c <= 0x7f ? 1 : c <= 0x7ff ? 2 : c <= 0xffff ? 3 : 4;
+  }
+  return n;
+}
+
+// 截断按字节，但不能切坏中文：逐字累加，超过预算就停在前一个字上。
+export function likeSafe(t) {
+  const s = String(t || "").replace(/[%_\s]+/g, "");
+  if (!s) return "";
+  if (utf8Bytes(s) <= LIKE_PATTERN_MAX_BYTES) return s;
+  let out = "";
+  for (const ch of s) {
+    const next = out + ch;
+    if (utf8Bytes(next) > LIKE_PATTERN_MAX_BYTES) break;
+    out = next;
+  }
+  return out;
+}
+
+// 去掉 LIKE 通配符与多余空白，并按 D1 的 50 字节上限截断，避免超长整词把整条检索打死
 export function cleanTerm(t) {
-  return String(t || "").replace(/[%_\s]+/g, "");
+  return likeSafe(t);
 }
 
 // 从正文里截命中位置附近的一段。优先整词命中位置，找不到则取最早的单字命中位置。

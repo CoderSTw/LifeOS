@@ -253,8 +253,13 @@ score = (整词出现次数 × 100 + 单字命中) / (1 + 字数 / 100000) × �
 
 **E. 版本**
 
-- Worker `b97494bf`，git `d12bce6`（26 文件）
-- `migrations/0026` 仍**未**对生产执行
+- Worker `b97494bf`，git `d12bce6`
+- `migrations/0026` **已于 2026-11-05 01:11 UTC 对生产执行**：`d1_migrations` 建立并登记
+  25 行（`0002`–`0026`），`wrangler d1 migrations list` 返回 `No migrations to apply`；
+  表 53（原 52 + `d1_migrations`）、视图 3、索引 68，`documents` 437 篇 /
+  35,481,394 字与执行前逐字一致。
+  首次执行因基线里带了 `_cf_KV` 报 `SQLITE_AUTH`，D1 整体回滚；剔除该表后重跑成功，
+  `gen_baseline_migration.mjs` 已同步排除 `_cf_*`。
 - 泄漏过的 D1 令牌仍建议轮换（不在 git 提交中，但曾随 HANDOFF 离开本机）
 
 ### 6.21 高定 UI 规范 + 两个线上问题修复（2026-11-04 深夜）

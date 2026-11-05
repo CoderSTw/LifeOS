@@ -23,7 +23,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = path.join(ROOT, "migrations", "0026_production_baseline.sql");
 
-const SQL = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 WHEN 'index' THEN 2 ELSE 3 END, name";
+// 排除 sqlite_* 与 _cf_*：后者是 Cloudflare 内部 KV 表，D1 对 CREATE TABLE _cf_KV
+// 一律返回 SQLITE_AUTH（哪怕带 IF NOT EXISTS）。实测 2026-11-05 首次执行 0026 就栽在这里。
+const SQL = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND substr(name,1,4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 WHEN 'index' THEN 2 ELSE 3 END, name";
 const cmd = 'npx wrangler d1 execute lifeos-v2 --remote -c wrangler.production.jsonc --json --command "' + SQL + '"';
 const out = execSync(cmd, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const rows = JSON.parse(out.slice(out.indexOf("[")))[0].results || [];

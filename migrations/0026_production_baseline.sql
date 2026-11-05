@@ -11,15 +11,11 @@
 --   SQLite 没有 ADD COLUMN IF NOT EXISTS，在已有列的库上重放必失败并中断。
 --   正确姿势见 docs/MIGRATIONS.md。
 
--- 统计：51 张表 / 3 个视图 / 68 个索引 / 0 个触发器
+-- 统计：50 张业务表 + d1_migrations / 3 个视图 / 68 个索引 / 0 个触发器
+-- 不含 Cloudflare 内部表 _cf_KV：D1 对 CREATE TABLE _cf_KV 一律返回 SQLITE_AUTH，
+-- 即使带 IF NOT EXISTS。2026-11-05 首次执行实测。
 
 -- ==================== 表 ====================
-
--- _cf_KV
-CREATE TABLE IF NOT EXISTS _cf_KV (
-        key TEXT PRIMARY KEY,
-        value BLOB
-      ) WITHOUT ROWID;
 
 -- auth_clients
 CREATE TABLE IF NOT EXISTS auth_clients (

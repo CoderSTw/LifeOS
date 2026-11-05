@@ -8,16 +8,18 @@
 | 项 | 实测结果 | 怎么测的 |
 |---|---|---|
 | `migrations/` 目录 | 25 个文件，`0002` … `0026` | `ls migrations/` |
-| 生产 D1 的 `d1_migrations` 表 | **不存在** | `SELECT … FROM d1_migrations` → `no such table: d1_migrations` |
-| 生产表/视图/索引 | 51 表 / 3 视图 / 68 索引，125.44 MB | `sqlite_master` 全量导出 |
+| 生产 D1 的 `d1_migrations` 表 | 2026-11-05 之前**不存在**；现已建立，25 行（`0002`–`0026`） | `SELECT COUNT(*) FROM d1_migrations` → 25 |
+| 生产表/视图/索引 | 50 张业务表 + `_cf_KV`（Cloudflare 内部表）/ 3 视图 / 68 索引，125.44 MB | `sqlite_master` 全量导出 |
 | 迁移声明了但生产没有的表 | **0 张** | `scripts/schema_diff.mjs` 的【A】段 |
 | 生产有但迁移里查不到声明的表 | 1 张：`_cf_KV`（Cloudflare 内部表，不是我们的） | 同上【B】段 |
 
 **结论：表级已经完全对齐。** 2026-11-04 手工补建 32 张 `lifeos_*` 表之后，
 `0002`–`0025` 声明的每一张表在生产都存在。剩下的问题不是「缺表」，是「没人记得应用到哪了」。
 
-生产库从来没有 `d1_migrations`，说明 `wrangler d1 migrations apply` **一次都没跑过**——
-生产 schema 是历次手工 `d1 execute --command` 建起来的。
+2026-11-05 之前生产库没有 `d1_migrations`，说明 `wrangler d1 migrations apply`
+**一次都没跑过**——生产 schema 是历次手工 `d1 execute --command` 建起来的。
+现在基线台账已补建：`wrangler d1 migrations list` 返回 `No migrations to apply`，
+今后不会再把 `0002`…`0026` 当未应用重放。
 
 ## 2. 埋着的雷：不要直接跑 `migrations apply`
 
@@ -49,9 +51,14 @@ npx wrangler d1 execute <dbname> --local -c wrangler.production.jsonc \
   --file migrations/0026_production_baseline.sql
 ```
 
-`0026` 是从生产 `sqlite_master` **逐字导出**的真实 DDL（51 表 + 3 视图 + 68 索引），
-全部带 `IF NOT EXISTS`，末尾还会建好 `d1_migrations` 并把 `0002`…`0026` 全部登记为已应用。
-纯 DDL、**不含任何数据行**，所以不含个人档案，可以入库。
+`0026` 是从生产 `sqlite_master` **逐字导出**的真实 DDL（50 张业务表 + 3 视图 + 68 索引，
+已排除 `_cf_KV`），全部带 `IF NOT EXISTS`，末尾还会建好 `d1_migrations`
+并把 `0002`…`0026` 全部登记为已应用。纯 DDL、**不含任何数据行**，所以不含个人档案，可以入库。
+
+> **2026-11-05 实测踩坑**：导出时带上了 `_cf_KV`，首次对生产执行报
+> `not authorized: SQLITE_AUTH`——D1 禁止 `CREATE TABLE _cf_KV`，即使有 `IF NOT EXISTS`。
+> 已从基线删除该表，`gen_baseline_migration.mjs` 同步排除 `substr(name,1,4)='_cf_'`。
+> 失败时 D1 整体回滚（实测 `d1_migrations` 仍未创建、表数不变），修掉后可安全重跑。
 
 重新生成（生产 schema 变了之后）：
 

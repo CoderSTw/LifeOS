@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T03:57Z";
+export const MOBILE_BUILD = "2026-11-05T04:24Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -116,50 +116,22 @@ body{
   flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
   padding:8px 12px calc(10px + var(--safe-b));
 }
-/* 液态玻璃控件：模型胶囊 + 角色/动作按钮 */
-.glass-pills{
-  display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;
-  scrollbar-width:none;-webkit-overflow-scrolling:touch;
+/* 底部一排五枚：模型 / 角色 / 增补 / 反馈 / 任务对话 */
+.ctrlrow{display:flex;gap:6px;padding:2px 0 8px;align-items:stretch}
+.sel-wrap{position:relative;flex:1;min-width:0;display:flex}
+.ctl-btn{
+  flex:1;min-width:0;border:1px solid var(--line);border-radius:11px;background:var(--card);
+  color:var(--ink2);font-family:inherit;font-size:11.5px;line-height:1.2;padding:9px 4px;
+  text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;
+  box-shadow:0 1px 2px rgba(20,22,28,.03);outline:none;
 }
-.glass-pills::-webkit-scrollbar{display:none}
-.glass-pill{
-  flex:0 0 auto;border:1px solid rgba(255,255,255,.9);border-radius:999px;
-  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
-  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
-  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
-  color:var(--ink2);font-family:inherit;font-size:12.5px;padding:7px 13px;
-  white-space:nowrap;cursor:pointer;transition:transform .2s ease,box-shadow .2s ease;
+.ctl-btn:active{background:var(--soft)}
+.ctl-btn.primary{color:var(--blue);border-color:rgba(77,107,254,.26);background:rgba(77,107,254,.06);font-weight:600}
+.sel-wrap .ctl-btn{appearance:none;-webkit-appearance:none;padding-right:14px}
+.sel-wrap::after{
+  content:'⌄';position:absolute;right:5px;top:50%;transform:translateY(-60%);
+  font-size:10px;color:var(--ink3);pointer-events:none;
 }
-.glass-pill.on{
-  background:linear-gradient(180deg,rgba(77,107,254,.98),rgba(77,107,254,.84));
-  border-color:rgba(255,255,255,.55);color:#fff;font-weight:600;
-  box-shadow:0 8px 20px rgba(77,107,254,.26),0 1px 0 rgba(255,255,255,.35) inset;
-}
-.glass-row{display:flex;gap:8px;padding:0 0 8px;align-items:stretch}
-.glass-select-wrap{position:relative;flex:1;min-width:0;display:flex}
-.glass-select{
-  flex:1;min-width:0;appearance:none;-webkit-appearance:none;outline:none;
-  border:1px solid rgba(255,255,255,.9);border-radius:14px;
-  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
-  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
-  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
-  color:var(--ink2);font-family:inherit;font-size:12.5px;
-  padding:9px 24px 9px 8px;text-align:center;
-}
-.glass-select-wrap::after{
-  content:'⌄';position:absolute;right:9px;top:50%;transform:translateY(-60%);
-  font-size:12px;color:var(--ink3);pointer-events:none;
-}
-.glass-act{
-  flex:1;border:1px solid rgba(255,255,255,.9);border-radius:14px;
-  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
-  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
-  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
-  color:var(--ink2);font-family:inherit;font-size:12.5px;padding:9px 6px;
-  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;
-  white-space:nowrap;transition:transform .2s ease;
-}
-.glass-pill:active,.glass-act:active{transform:scale(.97)}
 .composer{display:flex;align-items:flex-end;gap:8px}
 #input{
   flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--ink);
@@ -235,6 +207,7 @@ body{
   font-family:inherit;font-size:13.5px;line-height:1.7;color:var(--ink2);
   white-space:pre-wrap;word-break:break-word;
 }
+.mh-actions{display:flex;align-items:center;gap:4px}
 .modal-foot{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 .modal-foot .btn{flex:1;margin:0}
 .btn.ghost{background:var(--soft);color:var(--ink2)}
@@ -481,15 +454,17 @@ body{background:var(--bg)}
 </main>
 
 <div class="dock">
-  <div id="modelPills" class="glass-pills" role="group" aria-label="模型">
-    <button class="glass-pill" type="button" data-model="auto">免费接口</button>
-    <button class="glass-pill" type="button" data-model="glm-5.3-flash">GLM-5.3-Flash</button>
-    <button class="glass-pill" type="button" data-model="glm-5.3-flashx">GLM-5.3-FlashX</button>
-    <button class="glass-pill" type="button" data-model="deepseek">DeepSeek</button>
-  </div>
-  <div class="glass-row">
-    <span class="glass-select-wrap">
-      <select id="maskSel" class="glass-select" aria-label="角色">
+  <div class="ctrlrow">
+    <span class="sel-wrap">
+      <select id="modelSel" class="ctl-btn" aria-label="模型">
+        <option value="auto">免费接口</option>
+        <option value="glm-5.3-flash">GLM-5.3-Flash</option>
+        <option value="glm-5.3-flashx">GLM-5.3-FlashX</option>
+        <option value="deepseek">DeepSeek</option>
+      </select>
+    </span>
+    <span class="sel-wrap">
+      <select id="maskSel" class="ctl-btn" aria-label="角色">
         <option value="default">默契老友</option>
         <option value="analyst">理智分析师</option>
         <option value="coach">心理教练</option>
@@ -498,8 +473,9 @@ body{background:var(--bg)}
         <option value="clone">我的口吻</option>
       </select>
     </span>
-    <button id="btnUpload" class="glass-act" type="button">＋ 增补文件</button>
-    <button id="btnWrong" class="glass-act" type="button">↺ 上一条不对</button>
+    <button id="btnUpload" class="ctl-btn" type="button">增补文件</button>
+    <button id="btnWrong" class="ctl-btn" type="button">上一条不对</button>
+    <button id="btnTaskChat" class="ctl-btn primary" type="button">任务对话</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
@@ -512,7 +488,7 @@ body{background:var(--bg)}
 
 <div id="resModal" class="modal" aria-hidden="true">
   <div class="modal-card">
-    <div class="modal-h"><span id="resTitle">任务结果</span><button id="resClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-h"><span id="resTitle">任务详情</span><button id="resClose" class="icon" type="button" aria-label="关闭">✕</button></div>
     <pre id="resBody" class="modal-body"></pre>
   </div>
 </div>
@@ -521,6 +497,19 @@ body{background:var(--bg)}
   <div class="modal-card">
     <div class="modal-h"><span>使用指南</span><button id="guideClose" class="icon" type="button" aria-label="关闭">✕</button></div>
     <div id="guideModalBody" class="modal-body md"></div>
+  </div>
+</div>
+
+<div id="factsModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span>一页小抄</span><span class="mh-actions"><button id="factAdd" class="mini-btn" type="button">＋ 添加</button><button id="factsClose" class="icon" type="button" aria-label="关闭">✕</button></span></div>
+    <div class="modal-body">
+      <div class="fact-intro">
+        这是你的「核心事实」：回答前先查这里，命中就 <b>0 token 直接答</b>，不调模型、不检索。
+        多个问法用 <code>|</code> 分隔，例如 <code>老婆|妻子|配偶</code>。这里不是聊天记录，只放你确认过的硬事实。
+      </div>
+      <div id="factList"></div>
+    </div>
   </div>
 </div>
 
@@ -551,6 +540,22 @@ body{background:var(--bg)}
     <div class="modal-foot">
       <button id="cardCancel" class="btn ghost" type="button">取消</button>
       <button id="cardSave" class="btn" type="button">保存并确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="taskChatModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span>任务对话</span><button id="taskChatClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <p class="subtle">描述你要电脑执行的任务。DeepSeek 会先理解并给出方案，再提交到「待完成」悬赏池；电脑端领取执行后回传结果。</p>
+      <textarea id="taskChatText" rows="4" placeholder="例如：把 2026 年 1-10 月的支付宝账单按类别汇总，输出一张 Markdown 表。"></textarea>
+      <div id="taskChatStatus" class="subtle"></div>
+      <div id="taskChatPlan" class="cc-quote" style="display:none;max-height:220px;margin-top:10px"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="taskChatCancel" class="btn ghost" type="button">取消</button>
+      <button id="taskChatSubmit" class="btn" type="button">生成方案并提交</button>
     </div>
   </div>
 </div>
@@ -632,15 +637,8 @@ body{background:var(--bg)}
     </div>
 
     <div class="fold" id="factFold">
-      <button class="fold-h" type="button" aria-expanded="false"><span>一页小抄</span><span class="caret" aria-hidden="true"></span></button>
-      <div class="fold-body"><div class="fold-inner">
-        <div class="fact-intro">
-          这是你的「核心事实」：回答前先查这里，命中就 <b>0 token 直接答</b>，不调模型、不检索。
-          多个问法用 <code>|</code> 分隔，例如 <code>老婆|妻子|配偶</code>。这里不是聊天记录，只放你确认过的硬事实。
-        </div>
-        <button id="factAdd" class="btn" type="button">＋ 添加一条事实</button>
-        <div id="factList"></div>
-      </div>
+      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>一页小抄</span><span class="ext" aria-hidden="true">↗</span></button>
+      <div class="fold-body"><div class="fold-inner"><p class="subtle">打开管理你的核心事实（0 token 直答的来源）。</p></div>
       </div>
     </div>
 
@@ -808,24 +806,15 @@ body{background:var(--bg)}
   $('taskClose').addEventListener('click', closeDrawers);
   $('setClose').addEventListener('click', closeDrawers);
 
-  // ---------- 模型：液态玻璃胶囊（顺序：免费接口 / GLM-5.3-Flash / FlashX / DeepSeek） ----------
+  // ---------- 模型：单按钮原生选择器（点开像默契老友） ----------
   var MODEL_VALUES = ['auto', 'glm-5.3-flash', 'glm-5.3-flashx', 'deepseek'];
-  if (MODEL_VALUES.indexOf(modelPref) < 0) modelPref = 'auto';
-  function paintModelPills() {
-    var list = document.querySelectorAll('#modelPills .glass-pill');
-    for (var i = 0; i < list.length; i++) {
-      list[i].classList.toggle('on', list[i].getAttribute('data-model') === modelPref);
-    }
-  }
-  var modelPills = document.querySelectorAll('#modelPills .glass-pill');
-  for (var i = 0; i < modelPills.length; i++) {
-    modelPills[i].addEventListener('click', function () {
-      modelPref = this.getAttribute('data-model') || 'auto';
-      try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
-      paintModelPills();
-    });
-  }
-  paintModelPills();
+  var modelSel = $('modelSel');
+  modelSel.value = MODEL_VALUES.indexOf(modelPref) >= 0 ? modelPref : 'auto';
+  modelPref = modelSel.value;
+  modelSel.addEventListener('change', function () {
+    modelPref = this.value || 'auto';
+    try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
+  });
 
   // ---------- 消息渲染 ----------
   function hideEmpty() {
@@ -1012,10 +1001,23 @@ body{background:var(--bg)}
   // ---------- 任务抽屉：三页签 ----------
   var allTasks = [], allCards = [], taskTab = 'confirm';
 
+  function taskPayload(t) {
+    try {
+      var p = typeof t.payload === 'string' ? JSON.parse(t.payload) : t.payload;
+      return p || {};
+    } catch (e) { return {}; }
+  }
+
   function openResultModal(t) {
     $('resTitle').textContent = '#' + t.id + ' ' + (t.title || '');
-    var r = t.result || '（这条任务没有产出内容）';
-    $('resBody').textContent = r.length > 500 ? (r.slice(0, 500) + '\n\n…（仅预览前 500 字）') : r;
+    var p = taskPayload(t);
+    var parts = [];
+    if (t.description) parts.push('任务说明：\n' + t.description);
+    if (p.plan) parts.push('DeepSeek 方案：\n' + p.plan);
+    if (t.result) parts.push('执行结果：\n' + t.result);
+    if (!parts.length) parts.push('（这条任务还没有内容）');
+    var r = parts.join('\n\n────────\n\n');
+    $('resBody').textContent = r.length > 3000 ? (r.slice(0, 3000) + '\n\n…（仅预览前 3000 字）') : r;
     $('resModal').classList.add('on');
   }
   function closeResultModal() {
@@ -1046,9 +1048,72 @@ body{background:var(--bg)}
         .catch(function (e) { del.disabled = false; window.alert('删除失败：' + (e && e.message)); });
     });
     row.appendChild(del);
-    if (taskTab === 'done') row.addEventListener('click', function () { openResultModal(t); });
+    // 待完成看 DeepSeek 方案，已完成看执行结果
+    if (taskTab === 'done' || taskTab === 'open') {
+      row.addEventListener('click', function () { openResultModal(t); });
+    }
     return row;
   }
+
+  // ---------- 任务对话：DeepSeek 出方案 → 写入悬赏池 ----------
+  var taskChatCreatedId = 0;
+  var taskChatBusy = false;
+  function openTaskChat() {
+    taskChatCreatedId = 0; taskChatBusy = false;
+    $('taskChatText').value = '';
+    $('taskChatStatus').textContent = '';
+    $('taskChatPlan').style.display = 'none';
+    $('taskChatPlan').textContent = '';
+    var btn = $('taskChatSubmit');
+    btn.textContent = '生成方案并提交';
+    btn.disabled = false;
+    $('taskChatModal').classList.add('on');
+    $('taskChatModal').setAttribute('aria-hidden', 'false');
+    setTimeout(function () { $('taskChatText').focus(); }, 50);
+  }
+  function closeTaskChat() {
+    $('taskChatModal').classList.remove('on');
+    $('taskChatModal').setAttribute('aria-hidden', 'true');
+  }
+  $('btnTaskChat').addEventListener('click', openTaskChat);
+  $('taskChatClose').addEventListener('click', closeTaskChat);
+  $('taskChatCancel').addEventListener('click', closeTaskChat);
+  $('taskChatModal').addEventListener('click', function (e) { if (e.target === this) closeTaskChat(); });
+  $('taskChatSubmit').addEventListener('click', function () {
+    if (taskChatCreatedId) {
+      closeTaskChat();
+      openDrawer(taskDrawer);
+      setTaskTab('open');
+      loadTasks();
+      return;
+    }
+    if (taskChatBusy) return;
+    var text = ($('taskChatText').value || '').trim();
+    if (!text) { window.alert('先描述一下要让电脑做什么。'); return; }
+    taskChatBusy = true;
+    var btn = $('taskChatSubmit');
+    btn.disabled = true;
+    btn.textContent = 'DeepSeek 正在理解…';
+    $('taskChatStatus').textContent = '正在生成任务方案，请稍等…';
+    $('taskChatPlan').style.display = 'none';
+    api('/m/api/tasks/plan', { method: 'POST', body: JSON.stringify({ content: text }) })
+      .then(function (d) {
+        taskChatBusy = false;
+        btn.disabled = false;
+        taskChatCreatedId = d && d.task ? d.task.id : 0;
+        var plan = (d && d.plan) || '';
+        $('taskChatPlan').textContent = plan;
+        $('taskChatPlan').style.display = plan ? '' : 'none';
+        $('taskChatStatus').textContent = '已提交到「待完成」#' + taskChatCreatedId + '，电脑端会领取执行。';
+        btn.textContent = '去待完成查看';
+      })
+      .catch(function (e) {
+        taskChatBusy = false;
+        btn.disabled = false;
+        btn.textContent = '生成方案并提交';
+        $('taskChatStatus').textContent = '提交失败：' + ((e && e.message) || '未知错误');
+      });
+  });
 
   function decideCard(id, action, edit, supplement) {
     post('cards', {
@@ -1409,6 +1474,18 @@ body{background:var(--bg)}
     setTimeout(function () { $('factKey').focus(); }, 50);
   }
 
+  function openFactsModal() {
+    $('factsModal').classList.add('on');
+    $('factsModal').setAttribute('aria-hidden', 'false');
+    loadFacts();
+  }
+  function closeFactsModal() {
+    $('factsModal').classList.remove('on');
+    $('factsModal').setAttribute('aria-hidden', 'true');
+  }
+  $('factsClose').addEventListener('click', closeFactsModal);
+  $('factsModal').addEventListener('click', function (e) { if (e.target === this) closeFactsModal(); });
+
   function loadFacts() {
     kit('facts').then(function (d) {
       var box = $('factList'); box.textContent = '';
@@ -1601,7 +1678,7 @@ body{background:var(--bg)}
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
     quotaFold: loadQuota, archiveFold: loadArchive,
-    bigFold: loadBigTasks, factFold: loadFacts, insightFold: loadInsights,
+    bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
   };
@@ -1609,8 +1686,9 @@ body{background:var(--bg)}
     var head = fold.querySelector('.fold-h');
     if (!head) return;
     head.addEventListener('click', function () {
-      // 「怎么用」不在抽屉里展开——指南太长，直接弹独立的阅读窗口
+      // 「怎么用」和「一页小抄」不在抽屉里展开——内容长，直接弹独立窗口
       if (fold.id === 'guideFold') { openGuide(); return; }
+      if (fold.id === 'factFold') { openFactsModal(); return; }
       var open = !fold.classList.contains('open');
       fold.classList.toggle('open', open);
       head.setAttribute('aria-expanded', open ? 'true' : 'false');

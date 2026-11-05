@@ -4346,7 +4346,7 @@ async function tasksList(env, url) {
   const COLUMNS = lite
     ? "SELECT id, type, level, title, status, claimed_by, created_at, expires_at " +
       "FROM system_tasks "
-    : "SELECT id, type, level, title, status, claimed_by, created_at, expires_at, result " +
+    : "SELECT id, type, level, title, description, status, claimed_by, created_at, expires_at, payload, result " +
       "FROM system_tasks ";
 
   try {
@@ -4367,6 +4367,69 @@ async function tasksList(env, url) {
     return json({ ok: true, tasks: (rows && rows.results) || [] });
   } catch (e) {
     return err("list_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
+// POST /m/api/tasks/plan —— 手机任务对话：DeepSeek 理解任务，生成方案并写入悬赏池
+async function tasksPlan(request, env) {
+  const rl = await mobileRateLimit(env, request, "task_plan", 6);
+  if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const content = String(parsed.value.content || "").trim();
+  if (!content) return err("content_required", 400);
+  if (content.length > 2000) return err("content_too_long", 413, { max: 2000 });
+
+  const system = [
+    "你是 LifeOS 的任务规划助手。用户会用一句话描述要让电脑执行的任务。",
+    "先判断任务类型（检索档案 / 整理数据 / 生成文档 / 代码 / 其他），再给出可执行方案。",
+    "只输出 Markdown，最多 500 字，严格用这四段：",
+    "## 任务理解",
+    "一句话复述目标，并列出需要哪些输入、权限或缺失信息。",
+    "## 执行步骤",
+    "1. ...（可执行、可核对）",
+    "## 产出",
+    "明确交付物：文件路径/格式/结论/数据表。",
+    "## 风险",
+    "可能缺什么；不要编造。",
+    "不要寒暄，不要调用工具。"
+  ].join("\n");
+
+  let r;
+  try {
+    r = await callModel(env, {
+      messages: [{ role: "system", content: system }, { role: "user", content }],
+      maxTokens: 900,
+      temperature: 0.2,
+      timeoutMs: 30000,
+      prefer: "deepseek"
+    });
+  } catch (e) {
+    return err("plan_failed", 502, { detail: String(e).slice(0, 200) });
+  }
+  if (!r || !r.ok) return err("plan_failed", 502, { detail: (r && (r.detail || r.code)) || "no_model" });
+  const plan = String(r.text || "").trim();
+  if (!plan) return err("empty_plan", 502);
+
+  const title = content.replace(/\s+/g, " ").slice(0, 60);
+  const payload = {
+    request: content,
+    plan,
+    model: r.label || r.model || "deepseek",
+    source: "mobile_task_chat"
+  };
+  try {
+    const row = await env.DB
+      .prepare(
+        "INSERT INTO system_tasks (type, level, title, description, status, payload, created_at) " +
+        "VALUES ('mobile_task', 'green', ?, ?, 'pending', ?, datetime('now')) RETURNING *"
+      )
+      .bind(title, content, JSON.stringify(payload))
+      .first();
+    return json({ ok: true, task: row, plan, model: payload.model, degraded: !!r.degraded }, 201);
+  } catch (e) {
+    return err("create_failed", 500, { detail: String(e).slice(0, 200) });
   }
 }
 
@@ -4597,7 +4660,7 @@ function expandEntities(entities) {
 // 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
 async function queryDocs(env, terms) {
   if (!terms.length) return [];
-  const scoreExpr = buildSearchScoreSql(terms, []);
+  const scoreExpr = buildSearchScoreSql(terms, [], terms);
   const where = terms.map(() => "content LIKE ?").join(" OR ");
   // RAG 检索只排除 system_status：系统状态自述篇幅大（每篇约 25KB），既烧 token
   // 又可能被模型当成用户的人生素材，是检索污染的主源。
@@ -4607,11 +4670,27 @@ async function queryDocs(env, terms) {
     "SELECT title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
     "WHERE COALESCE(deleted_at, '') = '' " +
     "AND category != 'system_status' AND (" + where + ") " +
-    "ORDER BY score DESC, updated DESC LIMIT 12";
+    "ORDER BY score DESC, updated DESC LIMIT 24";
   const patterns = terms.map((t) => "%" + t + "%");
-  const binds = terms.flatMap((t) => [t, t]);
-  const rows = await env.DB.prepare(sql).bind(...binds, ...patterns).all();
-  return (rows && rows.results) || [];
+  const occBinds = terms.flatMap((t) => [t, t]);
+  const titleBinds = terms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
+  const rows = await env.DB.prepare(sql).bind(...occBinds, ...titleBinds, ...patterns).all();
+  const list = (rows && rows.results) || [];
+  // 来源多样性：同一会话/系列最多 2 篇，避免一个「团团_清洗版」占满候选池。
+  // 先多捞 24 篇再在 JS 里收口，保证其他会话的分析报告有机会进入精排。
+  const seriesOf = (r) => String(r.title || r.path || "")
+    .replace(/_(?:清洗版|分析报告|分析素材|part\d+).*$/i, "")
+    .replace(/\.md$/i, "");
+  const picked = [];
+  const counts = {};
+  for (const r of list) {
+    if (picked.length >= 12) break;
+    const ser = seriesOf(r);
+    if ((counts[ser] || 0) >= 2) continue;
+    picked.push(r);
+    counts[ser] = (counts[ser] || 0) + 1;
+  }
+  return picked;
 }
 
 // 给模型看的上下文：比 UI 上的 snippet 宽得多，而且**取多个分散窗口**。
@@ -4705,7 +4784,28 @@ function rankDocs(list, terms) {
 
   // 按密度 × 层级排序，不再用绝对次数——否则 79 万字原始记录会重新压回提炼层。
   keep.sort((a, b) => b.score - a.score);
-  return keep.slice(0, 3).map((x) => x.r);
+  // 来源多样性（MMR 的简化版）：同一会话/同一系列最多取 2 篇，
+  // 避免一个「团团_清洗版」用 12 个 part 把上下文占满。
+  const seriesOf = (x) => String((x.r && x.r.title) || (x.r && x.r.path) || "")
+    .replace(/_(?:清洗版|分析报告|分析素材|part\d+).*$/i, "")
+    .replace(/\.md$/i, "");
+  const picked = [];
+  const seen = new Set();
+  const counts = {};
+  for (const x of keep) {
+    if (picked.length >= 3) break;
+    const ser = seriesOf(x);
+    if ((counts[ser] || 0) >= 2) continue;
+    picked.push(x); seen.add(x); counts[ser] = (counts[ser] || 0) + 1;
+  }
+  // 池子不够 3 篇同系列时，用被跳过的补齐，绝不为了多样性少给上下文
+  if (picked.length < 3) {
+    for (const x of keep) {
+      if (picked.length >= 3) break;
+      if (!seen.has(x)) picked.push(x);
+    }
+  }
+  return picked.map((x) => x.r);
 }
 
 // 第一步：让极速模型把问题改写成 3-5 个「档案里可能出现的同义词/实体」。
@@ -5463,6 +5563,7 @@ async function handleRequest(request, env, requestId) {
       }
       if (path === "/m/api/tasks/list" && method === "GET") return tasksList(env, url);
       if (path === "/m/api/tasks/delete" && method === "POST") return tasksDelete(request, env);
+      if (path === "/m/api/tasks/plan" && method === "POST") return tasksPlan(request, env);
       if (path === "/m/api/manual" && method === "GET") {
         const ch = url.searchParams.get("chapter");
         if (ch) {

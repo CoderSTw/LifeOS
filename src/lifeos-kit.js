@@ -192,16 +192,20 @@ export function docLayerWeight(category, title, path) {
   return 1.0;
 }
 
-// 相关性打分 SQL。occTerms 按「出现次数 × 100」计分，hitTerms 只按 0/1 计分。
+// 相关性打分 SQL。occTerms 按「出现次数 × 100」计分，hitTerms 只按 0/1 计分，
+// titleTerms 命中标题/路径时给固定加权（字段加权，成熟搜索的常规做法）。
 // 两者相加后除以文档长度（每 10 万字折算一次），再乘层级权重——
 // 解决「91 万字账单靠绝对次数压住 3 万字分析报告」的系统性偏差。
-// 绑定顺序：先每个 occTerm 两个 ?, 再每个 hitTerm 一个 ?。
-export function buildSearchScoreSql(occTerms = [], hitTerms = []) {
+// 绑定顺序：occTerm ×2 → hitTerm ×1 → titleTerm ×2（title/path 各一个）。
+export function buildSearchScoreSql(occTerms = [], hitTerms = [], titleTerms = []) {
   const parts = [];
   for (let i = 0; i < occTerms.length; i++) {
     parts.push("((LENGTH(content) - LENGTH(REPLACE(content, ?, ''))) / LENGTH(?) * " + SEARCH_WHOLE_WEIGHT + ")");
   }
   for (let i = 0; i < hitTerms.length; i++) parts.push("(content LIKE ?)");
+  if (titleTerms.length) {
+    parts.push("(CASE WHEN " + titleTerms.map(() => "title LIKE ? OR path LIKE ?").join(" OR ") + " THEN 8000 ELSE 0 END)");
+  }
   if (!parts.length) return "0";
   return "(" + parts.join(" + ") + ") * 1.0 / (1 + LENGTH(content) / " + SEARCH_DENSITY_UNIT + ".0) * " + SEARCH_LAYER_SQL;
 }
@@ -271,7 +275,7 @@ export async function contentSearch(env, rawQ, opts = {}) {
   // 单字项 = patterns 去掉整词本身（非 CJK 查询时 patterns 只有整词，此项为空）
   const chars = patterns.filter((p) => p !== q);
 
-  const scoreExpr = buildSearchScoreSql([q], chars);
+  const scoreExpr = buildSearchScoreSql([q], chars, [q]);
   const where = patterns.map(() => "content LIKE ?").join(" OR ");
   const exclude = (Array.isArray(opts.excludeCategories) ? opts.excludeCategories : [])
     .map((c) => String(c)).filter(Boolean);
@@ -290,6 +294,7 @@ export async function contentSearch(env, rawQ, opts = {}) {
   const binds = [
     q, q,
     ...chars.map((p) => "%" + p + "%"),
+    "%" + q + "%", "%" + q + "%",
     ...exclude,
     ...patterns.map((p) => "%" + p + "%")
   ];
@@ -349,6 +354,22 @@ export async function pinnedList(env) {
   return { ok: true, facts: rows };
 }
 
+// 事实层审计：谁在什么时候把哪条事实改成了什么。
+// 2026-11-05 姓名小抄被误停用后没有任何痕迹，这次补上。
+async function auditPinned(env, action, key, before, after, reason) {
+  try {
+    const stamp = nowIso().replace(/\D/g, "").slice(0, 14);
+    const rand = Math.random().toString(36).slice(2, 8);
+    await run(env,
+      "INSERT INTO lifeos_action_log (log_id, actor, action, entity_type, entity_id, " +
+      "before_json, after_json, reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      "LOG-" + stamp + "-" + rand, "mobile_api", action, "pinned_fact", key,
+      before ? JSON.stringify(before) : null,
+      after ? JSON.stringify(after) : null,
+      reason || "", nowIso());
+  } catch { /* 审计失败不阻断主操作 */ }
+}
+
 export async function pinnedSet(env, body) {
   const key = s(body.fact_key, 120).trim();
   const value = s(body.value, 1000).trim();
@@ -357,12 +378,18 @@ export async function pinnedSet(env, body) {
   if (body.remove) {
     // 必须校验 changes：旧版不校验，key 编码不对（例如中文被 GBK 发成乱码）
     // 时匹配 0 行也回 removed:true，等于静默失败。
+    const before = await one(env,
+      "SELECT fact_key, value, source, confirmed_at, active FROM pinned_facts WHERE fact_key=?", key);
     const r = await run(env, "UPDATE pinned_facts SET active=0 WHERE fact_key=?", key);
     const changes = Number((r && r.meta && r.meta.changes) || 0);
+    if (changes > 0) await auditPinned(env, "pin_remove", key, before, null, "pinnedSet remove");
     return { ok: true, removed: changes > 0, changes };
   }
   if (!value) return fail("value_required");
   const source = s(body.source || "manual", 120);
+  const before = await one(env,
+    "SELECT fact_key, value, source, confirmed_at, active FROM pinned_facts WHERE fact_key=?",
+    oldKey && oldKey !== key ? oldKey : key);
   // 编辑时允许改「问法」：把旧主键原地换成新主键。
   // 若新主键已被另一条 active 事实占用，明确 409，绝不覆盖别人的值。
   if (oldKey && oldKey !== key) {
@@ -373,13 +400,19 @@ export async function pinnedSet(env, body) {
       "UPDATE pinned_facts SET fact_key=?, value=?, source=?, confirmed_at=?, active=1 WHERE fact_key=?",
       key, value, source, nowIso(), oldKey);
     const changes = Number((r && r.meta && r.meta.changes) || 0);
-    if (changes > 0) return { ok: true, saved: true, updated: true };
+    if (changes > 0) {
+      await auditPinned(env, "pin_update", key, before,
+        { fact_key: key, value: value, source: source, active: 1 }, "pinnedSet rename");
+      return { ok: true, saved: true, updated: true };
+    }
   }
   await run(env,
     "INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES (?,?,?,?,1) " +
     "ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, source=excluded.source, " +
     "confirmed_at=excluded.confirmed_at, active=1",
     key, value, source, nowIso());
+  await auditPinned(env, before ? "pin_update" : "pin_add", key, before,
+    { fact_key: key, value: value, source: source, active: 1 }, "pinnedSet save");
   return { ok: true, saved: true };
 }
 
@@ -479,6 +512,26 @@ export async function tryFactAnswer(env, question) {
   if (/我叫什么|我的名字|我是谁|我叫啥/.test(q)) {
     return { ok: true, type: "query", answer: "档案里没有记录你的名字。", sources: [],
       keywords: ["姓名"], retrieval: "self_name_guard", model_used: "none", cached: true };
+  }
+
+  // 亲属关系问题：小抄里没有对应条目时，绝不让模型拿别的名字填空。
+  // 实测 2026-11-05：问「我老婆叫什么」，小抄只有母亲张莉，glm-4-flash 直接答
+  // 「你老婆叫张莉」——提示词边界被弱模型忽略，必须在代码层兜底。
+  // 有了对应小抄（键里含这些词）时上面的 pick() 已经命中，不会走到这里。
+  const RELATION_GUARDS = [
+    { re: /老婆|媳妇|妻子|配偶|爱人|对象/, label: "配偶" },
+    { re: /孩子|儿子|女儿|子女/, label: "孩子" },
+    { re: /哥哥|姐姐|弟弟|妹妹|兄弟|姐妹|我哥|我姐|我弟|我妹/, label: "兄弟姐妹" }
+  ];
+  for (const g of RELATION_GUARDS) {
+    if (g.re.test(q)) {
+      return {
+        ok: true, type: "query",
+        answer: "档案里没有记录你" + g.label + "的信息。可以先在一页小抄里添加一条。",
+        sources: [], keywords: [g.label], retrieval: "relation_guard",
+        model_used: "none", cached: true
+      };
+    }
   }
 
   // 小抄没有时，查「你亲手确认过」的结构化索引（越点越全，不走模型）

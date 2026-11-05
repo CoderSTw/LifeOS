@@ -2135,6 +2135,10 @@ body{background:var(--bg)}
     }).catch(function (e) { box.appendChild(el('p', 'subtle', '成本读不到：' + (e && e.message))); });
 
     kit('index/status').then(function (st) {
+      if (st && st.error === 'read_unavailable') {
+        box.appendChild(el('p', 'subtle', '分段索引状态今天读不出来（多半是数据库当日额度用尽），索引本身没有丢。'));
+        return;
+      }
       var row = el('div', 'krow');
       row.appendChild(el('div', 'kmain', '分段索引 ' + (st.coverage || 0) + '%（' +
         (st.indexed_docs || 0) + '/' + (st.total_docs || 0) + ' 篇 · ' + (st.chunks || 0) + ' 段）'));

@@ -257,7 +257,12 @@ export async function indexStatus(env) {
   const indexed = a ? Number(a.chunks) || 0 : 0;
   const totalDocs = b ? Number(b.docs) || 0 : 0;
   const doneDocs = a ? Number(a.docs) || 0 : 0;
+  // 两条查询都读不出来时必须说实话：报 0% 会被理解成"索引没了"，
+  // 实际多半只是 D1 当日读额度用尽（2026-11-05 实测）。
+  const unreadable = !a && !b;
   return {
+    ok: !unreadable,
+    ...(unreadable ? { error: "read_unavailable", note: "今天读不出来（多半是 D1 额度用尽），不代表索引丢失。" } : {}),
     chunks: indexed,
     indexed_docs: doneDocs,
     total_docs: totalDocs,

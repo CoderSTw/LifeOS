@@ -47,8 +47,10 @@ import {
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
-  indexBuildStep, indexStatus, indexDropDoc, chunkBodies, bigramTokens, buildMatchExpr
+  indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkBodies,
+  bigramTokens, buildMatchExpr, locateHit, indexEnabled
 } from "./chunk-index.js";
+import { quotaState } from "./quota.js";
 // 升级记录：docs/CHANGELOG.md 构建出来的同一份内容，App 里读的就是它
 import { CHANGELOG } from "./changelog-content.js";
 // V5.2 §8：模型配置向导（官方入口 + 与代码一致的 Secret 名称）
@@ -5000,20 +5002,26 @@ async function retrieveForChat(env, question, extraTerms) {
     .filter(Boolean)
     .map((row) => String(row.body || ""))
     .join("\n…\n");
+  // 引用定位默认在"已经读进内存的正文"里算偏移：0 次额外查询、0 行写入。
+  // 分段 FTS 索引还在，但默认关闭——它曾一天内把 D1 免费档的读写额度一起打满。
+  const localOf = (r) => locateHit(r.content, terms);
 
   // 命中位置：段落索引能把「来源」精确到第几段、多少字，而不是只说一个文件名。
-  const whereOf = (docId) => {
-    const b = boost.byDoc && boost.byDoc[docId];
-    if (!b || !b.chunks || !b.chunks.length) return "";
-    const c = b.chunks[0];
-    return "第 " + (Number(c.char_start) + 1) + "—" + c.char_end + " 字";
+  const whereOf = (r) => {
+    const b = r.doc_id && boost.byDoc && boost.byDoc[r.doc_id];
+    if (b && b.chunks && b.chunks.length) {
+      const c = b.chunks[0];
+      return "第 " + (Number(c.char_start) + 1) + "—" + c.char_end + " 字";
+    }
+    const loc = localOf(r);
+    return loc ? loc.label : "";
   };
 
   const hits = ranked.map((r) => ({
     title: r.title || String(r.path || "").split(/[\\/]/).pop() || "",
     path: r.path,
     doc_id: r.doc_id,
-    where: r.doc_id ? whereOf(r.doc_id) : "",
+    where: whereOf(r),
     snippet: buildSnippet(r.content, terms)
   }));
   // 分段命中给的是"命中那一段"，全文窗口给的是"关键词周围 900 字"。
@@ -5022,7 +5030,8 @@ async function retrieveForChat(env, question, extraTerms) {
   const contexts = ranked.map((r) => {
     const titleHit = terms.some((t) => String(r.title || "").indexOf(t) >= 0);
     const win = buildContext(r.content, terms, titleHit ? 700 : 0);
-    const seg = r.doc_id && boost.byDoc[r.doc_id] ? joinedOf(r.doc_id) : "";
+    const seg = (r.doc_id && boost.byDoc[r.doc_id] ? joinedOf(r.doc_id) : "")
+      || (localOf(r) ? localOf(r).body : "");
     // 顺序很关键：文档开头（会话头 / 涉及人物 / 基本信息）放最前，段落命中其次，窗口再次。
     // 实测「团团是谁」把定义放在上下文末尾时，免费模型直接答「没有记录」；放到开头第一位就答对。
     if (!seg) return win;

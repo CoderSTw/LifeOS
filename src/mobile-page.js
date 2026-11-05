@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T08:52Z";
+export const MOBILE_BUILD = "2026-11-05T09:35Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -2279,10 +2279,28 @@ body{background:var(--bg)}
           return b.provider + ' ' + b.n + ' 次';
         }).join(' · ')));
       }
+      var q = c.d1 || null;
+      if (q) {
+        box.appendChild(el('p', 'subtle', 'D1 额度（北京 ' + q.day + '）：批量写入 ' +
+          q.bulk_rows_written + ' / ' + q.bulk_rows_cap + ' 行，剩 ' + q.bulk_rows_left +
+          ' 行；免费档硬上限 写 ' + (q.d1_free_caps.rows_written_per_day / 10000) + ' 万行、读 ' +
+          (q.d1_free_caps.rows_read_per_day / 10000) + ' 万行/天'));
+      }
+      if (c.d1) {
+        var d = c.d1;
+        box.appendChild(el('p', 'subtle', 'D1 额度（北京 ' + d.day + '）：批量写入 ' +
+          d.bulk_rows_written + ' / ' + d.bulk_rows_cap + ' 行，还剩 ' + d.bulk_rows_left +
+          ' 行。免费档硬上限：写 10 万行/天、读 500 万行/天。'));
+      }
       box.appendChild(el('p', 'subtle', c.note || ''));
     }).catch(function (e) { box.appendChild(el('p', 'subtle', '成本读不到：' + (e && e.message))); });
 
     kit('index/status').then(function (st) {
+      if (st && st.enabled === false) {
+        // 分段索引默认关着：检索靠关键词密度 + 已读正文里的分段定位，不再占 D1 额度
+        box.appendChild(el('p', 'subtle', st.note || '分段索引未启用（默认）。'));
+        return;
+      }
       if (st && st.error === 'read_unavailable') {
         box.appendChild(el('p', 'subtle', '分段索引状态今天读不出来（多半是数据库当日额度用尽），索引本身没有丢。'));
         return;

@@ -10,11 +10,21 @@
 //   2) 引用粒度。原来只能说「来源：某某.md」，分段后能说
 //      「来源：某某.md 第 12 段（第 8,412—9,311 字）」，用户可以当场核对。
 //
-// 成本控制：这条链路 0 次模型调用，纯 CPU + D1 写入。
-// FTS5 用 external content 模式（正文只在 doc_chunks 存一份），官方推荐用法。
+// 成本控制：这条链路 0 次模型调用。但**它会写 D1，而且写得不便宜**——
+// 2026-11-05 实测：4 万段 + FTS 触发器把免费档的 10 万行写/天当天打满，
+// 反复 JOIN 这张表找未建文档又把 500 万行读/天打满，全站 503。
+// Owner 不升付费档 ⇒ 这套派生索引默认关闭（D1_INDEX_ENABLED=1 才开），
+// 引用定位改由 Worker 在已经读到的正文里用 JS 算，见 locateHit()。
 // ============================================================
 
-export const CHUNK_SIZE = 900;          // 每段目标字数
+import { quotaState, countBulkWrites, takeBulkWriteBudget } from "./quota.js";
+
+// 索引总开关：默认关
+export function indexEnabled(env) {
+  return String((env && env.D1_INDEX_ENABLED) || "0") === "1";
+}
+
+export const CHUNK_SIZE = 1600;         // 每段目标字数（900 时 4 万段，1600 时约 2.3 万段）
 export const CHUNK_TOLERANCE = 160;     // 段落边界容差：宁可长一点也不在句中折断
 
 const CJK_RUN = /[㐀-䶿一-鿿豈-﫿぀-ヿ]+/g;
@@ -98,6 +108,45 @@ export function splitChunks(text, size = CHUNK_SIZE) {
   return chunks;
 }
 
+// 分段定位（不查库、不写库）：在已经读进内存的正文里算出"命中的那一段"。
+// 这是把 FTS 索引拿掉之后仍然能给出「第 N—M 字」引用的办法——
+// 反正检索阶段本来就要把候选文档的正文读出来，再算一次偏移是 0 成本。
+export function locateHit(content, terms, size = CHUNK_SIZE) {
+  const text = String(content || "");
+  if (!text) return null;
+  const list = (terms || []).map((t) => String(t || "").trim()).filter((t) => t.length >= 2);
+  if (!list.length) return null;
+  // 候选段 = 每个查询词第一次出现所在的段；哪一段同时含有的查询词最多，哪一段就是答案段。
+  // 平手取更靠前的（档案里"这个人是谁"的说明往往写在开头）。
+  const candidates = new Set();
+  for (const t of list) {
+    const i = text.indexOf(t);
+    if (i >= 0) candidates.add(Math.floor(i / size));
+  }
+  if (!candidates.size) return null;
+  let bestIdx = -1;
+  let bestHits = -1;
+  for (const idx of Array.from(candidates).sort((a, b) => a - b)) {
+    const seg = text.slice(idx * size, idx * size + size);
+    let hits = 0;
+    let longest = "";
+    for (const t of list) if (seg.indexOf(t) >= 0) { hits++; if (t.length > longest.length) longest = t; }
+    if (hits > bestHits) { bestHits = hits; bestIdx = idx; }
+  }
+  const start = bestIdx * size;
+  const end = Math.min(text.length, start + size);
+  const seg = text.slice(start, end);
+  let term = "";
+  for (const t of list) if (seg.indexOf(t) >= 0 && t.length > term.length) term = t;
+  return {
+    index: bestIdx, start, end, term, hits: bestHits,
+    total: Math.ceil(text.length / size),
+    label: "第 " + (start + 1) + "—" + end + " 字",
+    body: seg
+  };
+}
+
+
 function chunkIdOf(docId, seq) {
   return docId + "#" + String(seq).padStart(3, "0");
 }
@@ -115,19 +164,16 @@ const STMTS_PER_BATCH = 4;
 // D1 免费档是 100,000 行写/天；2026-11-05 回填 4 万段直接把当天额度吃光，
 // 导致他后面「记一笔」报 400。默认上限 20,000 段/天 ≈ 8 万行，给交互式写入留足余量。
 async function writeBudgetLeft(env) {
-  const cap = Math.max(0, Number(env.CHUNK_INDEX_DAILY_SEGMENTS || 20000));
-  const day = new Date().toISOString().slice(0, 10);
-  let used = 0;
-  try { used = Number(await env.KV.get("chunk_index:writes:" + day)) || 0; } catch {}
-  return { cap, used, left: Math.max(0, cap - used), day };
+  // 统一走 quota 模块：一段 ≈ doc_chunks 1 行 + FTS 触发器若干行，按 4 行保守估
+  const capSeg = Math.max(0, Number(env.CHUNK_INDEX_DAILY_SEGMENTS || 5000));
+  const st = await quotaState(env);
+  const usedSeg = Math.floor(Math.min(st.bulk_rows_written, capSeg * 4) / 4);
+  return { cap: capSeg, used: usedSeg, left: Math.max(0, capSeg - usedSeg), day: st.day };
 }
 
 async function addWriteBudget(env, day, segments) {
-  try {
-    const k = "chunk_index:writes:" + day;
-    const cur = Number(await env.KV.get(k)) || 0;
-    await env.KV.put(k, String(cur + segments), { expirationTtl: 60 * 60 * 30 });
-  } catch { /* 记账失败不能拖垮建索引 */ }
+  // 记账口径和申请预算一致：一段按 4 行算
+  await countBulkWrites(env, segments * 4);
 }
 
 async function readCursor(env) {
@@ -144,6 +190,11 @@ async function writeCursor(env, c) {
 }
 
 export async function indexBuildStep(env, opts = {}) {
+  if (!indexEnabled(env)) {
+    return { ok: false, disabled: true, chunks_written: 0,
+      note: "分段索引默认关闭：它曾经一天内把 D1 免费档读写额度打满。" +
+        "要重开请设 D1_INDEX_ENABLED=1，并分批跑（默认每天只允许 5,000 段）。" };
+  }
   const maxChunks = Math.max(40, Math.min(1200, Number(opts.maxChunks) || 600));
 
   // 写入预算护栏（2026-11-05 实测教训）：
@@ -247,6 +298,26 @@ async function buildOneSlice(env, cursor, cap) {
   };
 }
 
+const STATUS_KEY = "chunk_index:status";
+// 状态查询会扫 doc_chunks 全部行（4 万行）。以前每次打开手机设置都算一遍，
+// 一天下来光"看看状态"就能啃掉一块读额度。改成 12 小时算一次，其余时间用缓存。
+export async function indexStatusCached(env, force) {
+  if (!indexEnabled(env)) {
+    return { ok: true, enabled: false, chunks: 0, indexed_docs: 0, total_docs: 0,
+      pending_docs: 0, coverage: 0, fts_ready: false,
+      note: "分段索引未启用（默认）。检索走关键词密度 + 已读正文里的分段定位，不额外占 D1 额度。" };
+  }
+  if (!force && env.KV) {
+    try {
+      const hit = await env.KV.get(STATUS_KEY);
+      if (hit) return JSON.parse(hit);
+    } catch {}
+  }
+  const st = await indexStatus(env);
+  try { if (env.KV) await env.KV.put(STATUS_KEY, JSON.stringify(st), { expirationTtl: 43200 }); } catch {}
+  return st;
+}
+
 export async function indexStatus(env) {
   const a = await env.DB.prepare(
     "SELECT COUNT(*) AS chunks, COUNT(DISTINCT doc_id) AS docs FROM doc_chunks"
@@ -273,6 +344,46 @@ export async function indexStatus(env) {
 }
 
 // 文档正文改了：把它旧的分段整批删掉，下次 step 重建。
+// 回收索引占用的空间（可选运维）。
+// 分两步走，避免一条 DROP 把当天额度打满：
+//   1) 先删触发器 —— 否则每删一段都会触发 FTS 内部写入，等于删一行付两倍额度；
+//   2) 再按批删行 / 最后删表。每批都要先申请 quota 预算，申请不到就停下等明天。
+export async function purgeChunks(env, opts = {}) {
+  const limit = Math.max(1, Math.min(20000, Number(opts.limit) || 4000));
+  const wantDrop = !!opts.drop;
+  // 删一段 = doc_chunks 1 行 + FTS 内部若干行，预算按 2 倍申请，宁可多留余量
+  const budget = await takeBulkWriteBudget(env, limit * 2);
+  if (!budget.ok) return { ok: false, reason: budget.reason, budget };
+
+  const del = env.DB.prepare(
+    "DELETE FROM doc_chunks WHERE rowid IN (SELECT rowid FROM doc_chunks LIMIT " + limit + ")"
+  );
+  let rs;
+  try {
+    rs = await env.DB.batch([
+      env.DB.prepare("DROP TRIGGER IF EXISTS doc_chunks_ai"),
+      env.DB.prepare("DROP TRIGGER IF EXISTS doc_chunks_ad"),
+      env.DB.prepare("DROP TRIGGER IF EXISTS doc_chunks_au"),
+      env.DB.prepare("DROP TABLE IF EXISTS doc_chunks_fts"),
+      del,
+      ...(wantDrop ? [env.DB.prepare("DROP TABLE IF EXISTS doc_chunks")] : [])
+    ]);
+  } catch (e) {
+    return { ok: false, error: "purge_failed", detail: String(e).slice(0, 200), budget };
+  }
+  const deleted = Number((rs[4] && rs[4].meta && rs[4].meta.changes) || 0);
+  if (env.KV) { try { await env.KV.delete(STATUS_KEY); } catch {} }
+  let remaining = 0;
+  if (!wantDrop) {
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM doc_chunks").first().catch(() => null);
+    remaining = left ? Number(left.n) || 0 : 0;
+  }
+  return {
+    ok: true, dropped: wantDrop, deleted, remaining,
+    budget: { used: budget.used, cap: budget.cap, left: budget.left }
+  };
+}
+
 export async function indexDropDoc(env, docId) {
   const r = await env.DB.prepare("DELETE FROM doc_chunks WHERE doc_id = ?1").bind(docId).run();
   return { ok: true, removed: (r && r.meta && r.meta.changes) || 0 };
@@ -284,6 +395,7 @@ export async function indexDropDoc(env, docId) {
 // 2026-11-05 实测当天 500 万行读额度就是被 FTS 探测打满的。
 // 同一个问题短期内重复问，绝不再扫一遍索引——这是成熟 RAG 系统的标配前置缓存。
 export async function chunkSearch(env, terms, limit = 12) {
+  if (!indexEnabled(env)) return { rows: [], expr: "", disabled: true };
   const expr = buildMatchExpr(terms);
   if (!expr) return { rows: [], expr: "" };
   const cacheKey = "fts:" + expr.length + ":" + expr;

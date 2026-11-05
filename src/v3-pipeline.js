@@ -19,6 +19,7 @@
 // ============================================================
 
 import { chunkSearch } from "./chunk-index.js";
+import { quotaState } from "./quota.js";
 
 const sha256HexLocal = async (text) => {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
@@ -264,6 +265,8 @@ export async function sessionList(env) {
 //   trend7      = 近 7 天花费，用来看有没有失控
 export async function costPanel(env) {
   const budget = Number(env.MODEL_DAILY_BUDGET_RMB || 0.5);
+  // 额度面板一起给出：他不升付费档，那么"今天还剩多少 D1 额度"就是能不能用的第一道问题
+  const d1 = await quotaState(env).catch(() => null);
   // 读不到就标读不到：面板显示 0 会被当成「今天没花钱」，那是骗人。
   // 实测 2026-11-05：D1 当日读额度打满时，这几条查询会静默返回空。
   const missing = [];
@@ -296,6 +299,7 @@ export async function costPanel(env) {
     ok_today: Number((total && total.ok_n) || 0),
     by_provider: (calls && calls.results) || [],
     trend7: (trend && trend.results) || [],
+    d1: d1 || null,
     note: "免费模型一律记 0 成本；这里的数字是按次估算口径，不是账单。",
     ...(missing.length ? { unavailable: missing,
       unavailable_note: "这几项今天读不出来（多半是 D1 当日读额度已满），数字不代表真实为零。" } : {})

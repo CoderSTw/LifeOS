@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import {
   normalizeUtterance, ruleClassify, fallbackKeywords, understandingLine, classifyIntent
 } from "../src/intent.js";
+import { indexBuildStep, indexStatusCached, chunkSearch, locateHit, purgeChunks } from "../src/chunk-index.js";
+import { quotaState, takeBulkWriteBudget } from "../src/quota.js";
 import {
   bigramTokens, queryTokensOf, buildMatchExpr, splitChunks
 } from "../src/chunk-index.js";
@@ -113,6 +115,79 @@ t("分段：段落边界优先，偏移连续无缝", () => {
   assert.equal(parts[parts.length - 1].end, text.length);
   // 拼回去必须与原文一字不差：引用「第 N—M 字」的前提就是偏移可信
   assert.equal(parts.map((p) => p.body).join(""), text);
+});
+
+
+// ---------------- D1 额度护栏：默认不跑重活 ----------------
+
+t("分段索引默认关闭，且关闭时根本不碰数据库", async () => {
+  let touched = 0;
+  const boomDb = { prepare() { touched++; throw new Error("D1 不该被访问"); } };
+  const env = { DB: boomDb, KV: null };
+  const st = await indexBuildStep(env, {});
+  assert.equal(st.disabled, true);
+  assert.equal(st.chunks_written, 0);
+  const cs = await chunkSearch(env, ["团团"], 5);
+  assert.equal(cs.disabled, true);
+  assert.equal(touched, 0, "关闭状态下不允许出现任何 D1 调用");
+});
+
+t("状态查询在关闭时不扫表", async () => {
+  const boomDb = { prepare() { throw new Error("D1 不该被访问"); } };
+  const st = await indexStatusCached({ DB: boomDb, KV: null });
+  assert.equal(st.enabled, false);
+  assert.match(st.note, /未启用/);
+});
+
+t("引用定位在内存里算：不查库也能给出「第 N—M 字」", () => {
+  const body = "开头介绍。".repeat(300) + "团团是微信联系人，本名刘家亦，职场称谓小刘经理。" + "。".repeat(2000);
+  const hit = locateHit(body, ["团团", "刘家亦", "小刘经理"]);
+  assert.ok(hit, "应该命中");
+  assert.equal(hit.hits, 3, "同一格里应同时含 3 个查询词");
+  assert.match(hit.label, /^第 \d+—\d+ 字$/);
+  assert.equal(hit.total, Math.ceil(body.length / 1600));
+  assert.equal(locateHit("完全无关的一段话", ["团团"]), null);
+});
+
+t("额度台账：预算用完就拒绝，不再偷偷跑", async () => {
+  const store = {};
+  const KV = {
+    async get(k) { return store[k] === undefined ? null : store[k]; },
+    async put(k, v) { store[k] = v; }
+  };
+  const env = { KV, BULK_WRITE_ROWS_PER_DAY: 100 };
+  const first = await takeBulkWriteBudget(env, 60);
+  assert.equal(first.ok, true);
+  const second = await takeBulkWriteBudget(env, 60);
+  assert.equal(second.ok, false);
+  assert.match(second.reason, /明天 00:00/);
+  const st = await quotaState(env);
+  assert.equal(st.bulk_rows_written, 60);
+  assert.equal(st.bulk_rows_left, 40);
+});
+
+
+t("回收索引也要先申请预算：没预算就一条语句都不发", async () => {
+  const store = {};
+  const KV = {
+    async get(k) { return store[k] === undefined ? null : store[k]; },
+    async put(k, v) { store[k] = v; },
+    async delete(k) { delete store[k]; }
+  };
+  let batches = 0;
+  const DB = {
+    prepare() { return { bind() { return this; }, async first() { return { n: 0 }; } }; },
+    async batch() { batches++; return [{}, {}, {}, {}, { meta: { changes: 400 } }]; }
+  };
+  const env = { DB, KV, BULK_WRITE_ROWS_PER_DAY: 100 };
+  const first = await purgeChunks(env, { limit: 40 });     // 需要 80 行预算，够
+  assert.equal(first.ok, true);
+  assert.equal(first.deleted, 400);
+  assert.equal(batches, 1);
+  const second = await purgeChunks(env, { limit: 40 });   // 预算只剩 20，必须拒绝
+  assert.equal(second.ok, false);
+  assert.equal(batches, 1, "被拒绝时不该再发任何 D1 批次");
+  assert.match(second.reason, /预算/);
 });
 
 run().then(() => console.log("v3-pipeline: " + n + " 项通过"))

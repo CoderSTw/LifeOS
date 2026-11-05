@@ -7,16 +7,25 @@
 //   所有内部接口统一走 /api/kit/* 与 /m/api/kit/*，由 handleKit 分发。
 
 import {
-  indexBuildStep, indexStatus, indexDropDoc, chunkSearch
+  indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
 
 // 分段索引的三个薄封装：包一层 try/catch，迁移还没到位时也不要把整个设置页打挂。
 async function kitIndexStatus(env) {
-  try { return await indexStatus(env); }
+  // 走带缓存的版本：状态查询要扫全表，不能每次开设置都算
+  try { return await indexStatusCached(env); }
   catch (e) { return { ok: false, error: String(e).slice(0, 160), chunks: 0, coverage: 0 }; }
 }
 async function kitIndexBuild(env, maxChunks) {
   try { return await indexBuildStep(env, { maxChunks }); }
+  catch (e) { return { ok: false, error: String(e).slice(0, 200) }; }
+}
+async function kitIndexPurge(env, body) {
+  try {
+    return await purgeChunks(env, {
+      limit: Number(body.limit || 4000), drop: !!body.drop
+    });
+  }
   catch (e) { return { ok: false, error: String(e).slice(0, 200) }; }
 }
 async function kitIndexDrop(env, docId) {
@@ -1507,6 +1516,9 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));
     if (action === "index/build" && method === "POST") {
       return ok(await kitIndexBuild(env, Number(body.max_chunks || 400)));
+    }
+    if (action === "index/purge" && method === "POST") {
+      return ok(await kitIndexPurge(env, body));
     }
     if (action === "index/drop" && method === "POST") {
       return ok(await kitIndexDrop(env, String(body.doc_id || "")));

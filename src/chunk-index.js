@@ -111,6 +111,25 @@ const CURSOR_KEY = "chunk_index:cursor";
 const ROWS_PER_STMT = 10;    // × 9 变量 = 90：实测 25 行 ×4 条一批会撞 D1 的变量上限
 const STMTS_PER_BATCH = 4;
 
+// 每天允许索引链路占用的行数（一段 = doc_chunks 一行 + FTS 索引若干行，按 4 倍保守计）。
+// D1 免费档是 100,000 行写/天；2026-11-05 回填 4 万段直接把当天额度吃光，
+// 导致他后面「记一笔」报 400。默认上限 20,000 段/天 ≈ 8 万行，给交互式写入留足余量。
+async function writeBudgetLeft(env) {
+  const cap = Math.max(0, Number(env.CHUNK_INDEX_DAILY_SEGMENTS || 20000));
+  const day = new Date().toISOString().slice(0, 10);
+  let used = 0;
+  try { used = Number(await env.KV.get("chunk_index:writes:" + day)) || 0; } catch {}
+  return { cap, used, left: Math.max(0, cap - used), day };
+}
+
+async function addWriteBudget(env, day, segments) {
+  try {
+    const k = "chunk_index:writes:" + day;
+    const cur = Number(await env.KV.get(k)) || 0;
+    await env.KV.put(k, String(cur + segments), { expirationTtl: 60 * 60 * 30 });
+  } catch { /* 记账失败不能拖垮建索引 */ }
+}
+
 async function readCursor(env) {
   try {
     const raw = await env.KV.get(CURSOR_KEY);
@@ -126,8 +145,22 @@ async function writeCursor(env, c) {
 
 export async function indexBuildStep(env, opts = {}) {
   const maxChunks = Math.max(40, Math.min(1200, Number(opts.maxChunks) || 600));
+
+  // 写入预算护栏（2026-11-05 实测教训）：
+  // 回填 4 万段把 D1 免费档的「每天 10 万行写入」额度吃光，当天记一笔直接 400。
+  // 索引是可重建的派生层，交互式写入（他说的话）才是不可失的——预算永远先留给后者。
+  const budget = await writeBudgetLeft(env);
+  if (budget.left <= 0) {
+    return {
+      ok: true, skipped: "daily_write_budget", chunks_written: 0,
+      used: budget.used, cap: budget.cap,
+      note: "今天给索引用的写入额度用完，明天自动继续；他的原话优先。",
+      status: await indexStatus(env)
+    };
+  }
+
   const done = [];
-  let remaining = maxChunks, written = 0, hitWall = null;
+  let remaining = Math.min(maxChunks, budget.left), written = 0, hitWall = null;
 
   while (remaining > 0) {
     let cursor = await readCursor(env);
@@ -192,11 +225,19 @@ async function buildOneSlice(env, cursor, cap) {
   for (let i = 0; i < statements.length; i += STMTS_PER_BATCH) {
     try { await env.DB.batch(statements.slice(i, i + STMTS_PER_BATCH)); }
     catch (e) {
-      return { error: "batch_failed", detail: String(e).slice(0, 200),
+      const msg = String(e).slice(0, 240);
+      if (/free tier daily row write limit/i.test(msg)) {
+        // 今天 D1 的写入额度已经见底：直接打满预算，后面几次调用不必再来撞。
+        try { await env.KV.put("chunk_index:writes:" + new Date().toISOString().slice(0, 10),
+          String(1e9), { expirationTtl: 60 * 60 * 30 }); } catch {}
+      }
+      return { error: "batch_failed", detail: msg,
         doc_id: doc.doc_id, offset: startIdx + (i * ROWS_PER_STMT), chunks: 0, more: false };
     }
   }
 
+  const day = new Date().toISOString().slice(0, 10);
+  await addWriteBudget(env, day, take.length);
   const nextOffset = startIdx + take.length;
   const more = nextOffset < pieces.length;
   await writeCursor(env, more ? { doc_id: doc.doc_id, offset: nextOffset } : null);
@@ -234,16 +275,30 @@ export async function indexDropDoc(env, docId) {
 
 // ---------------- 检索 ----------------
 // 返回按 BM25 排好序的 chunk 候选；rank 越小（负得越多）越相关。
+// 结果缓存（KV，6 小时）：一次 MATCH 在大表上读的行数远大于其它查询，
+// 2026-11-05 实测当天 500 万行读额度就是被 FTS 探测打满的。
+// 同一个问题短期内重复问，绝不再扫一遍索引——这是成熟 RAG 系统的标配前置缓存。
 export async function chunkSearch(env, terms, limit = 12) {
   const expr = buildMatchExpr(terms);
   if (!expr) return { rows: [], expr: "" };
+  const cacheKey = "fts:" + expr.length + ":" + expr;
+  if (env.KV) {
+    try {
+      const hit = await env.KV.get(cacheKey, "json");
+      if (hit) return { rows: (hit && hit.rows) || [], expr, cached: true };
+    } catch { /* 缓存不可用就直查 */ }
+  }
   const sql =
     "SELECT f.rowid AS rid, bm25(doc_chunks_fts) AS rank, " +
     "c.chunk_id, c.doc_id, c.seq, c.char_start, c.char_end, c.title, c.path, c.category " +
     "FROM doc_chunks_fts f JOIN doc_chunks c ON c.rowid = f.rowid " +
     "WHERE doc_chunks_fts MATCH ?1 ORDER BY rank LIMIT ?2";
   const r = await env.DB.prepare(sql).bind(expr, Math.max(1, Math.min(40, limit))).all();
-  return { rows: (r && r.results) || [], expr };
+  const rows = (r && r.results) || [];
+  if (env.KV && rows.length) {
+    try { await env.KV.put(cacheKey, JSON.stringify({ rows }), { expirationTtl: 21600 }); } catch {}
+  }
+  return { rows, expr };
 }
 
 // 取分段正文：只取选中的几条，避免一次拉几十万字

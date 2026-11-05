@@ -44,7 +44,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS } from "./intent.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionLoad, sessionList,
-  costPanel, hybridBoost, normalizeText
+  costPanel, hybridBoost, normalizeText, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
   indexBuildStep, indexStatus, indexDropDoc, chunkBodies, bigramTokens, buildMatchExpr
@@ -255,8 +255,21 @@ async function authenticateD1(env, token, mask) {
       "  JOIN auth_clients c ON c.client_id = k.client_id " +
       " WHERE k.key_hash = ?"
     ).bind(hash).first();
-  } catch {
-    return { ok: false, code: "auth_backend_error", mask };
+  } catch (e) {
+    // 认证查询失败要把原因留在响应与日志里：静默 401 会让人以为是密钥错了。
+    // 实测 2026-11-05：D1 当日读/写额度打满时，这条 catch 把所有接口变成"密钥无效"，
+    // 排查方向被彻底带偏（其实是后台额度，不是密钥）。额度问题单独给一个码，
+    // 并写清什么时候自动恢复，让他知道"等就行"，而不是反复重配密钥。
+    const detail = String(e).slice(0, 180);
+    console.log("auth_backend_error", detail);
+    const quota = /free tier daily row (read|write) limit/i.test(detail);
+    return {
+      ok: false,
+      code: quota ? "backend_quota" : "auth_backend_error",
+      mask, detail,
+      quota_kind: quota ? (/read/i.test(detail) ? "read" : "write") : null,
+      recover_at: quota ? "次日 00:00 UTC（北京时间 08:00）" : null
+    };
   }
 
   if (!row) return { ok: false, code: "invalid_token", mask };
@@ -383,7 +396,18 @@ async function guard(env, request, path, preAuth) {
       mask: auth.mask, role: auth.role, action,
       path, method: request.method, result: auth.code, ...ids
     });
-    return err(auth.code, 401, { action });
+    // detail 只在后台本身出错时才有内容（不含密钥材料），用来区分
+    // "密钥错了" 与 "数据库暂时写不进去/读不出来"——这两种处理方式完全不同。
+    if (auth.code === "backend_quota") {
+      // 后台额度问题不该伪装成鉴权问题：给 503 + 恢复时间，前端直接说人话。
+      return err("backend_quota", 503, {
+        action, kind: auth.quota_kind, recover_at: auth.recover_at,
+        message: "数据库今天的" + (auth.quota_kind === "read" ? "读取" : "写入") +
+          "额度用完了，" + auth.recover_at + "自动恢复。密钥没问题，不用重填。",
+        detail: auth.detail
+      });
+    }
+    return err(auth.code, 401, { action, ...(auth.detail ? { detail: auth.detail } : {}) });
   }
 
   if (!hasPermission(auth.role, action)) {
@@ -5090,7 +5114,10 @@ async function aiChatStream(request, env) {
       duplicate: !!rec.duplicate, inbox_id: rec.inbox_id,
       msg: rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
-        : "已存入云端起居注（原话永久保留，稍后自动整理）。"
+        : (rec.buffered
+            ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
+            : "已存入云端起居注（原话永久保留，稍后自动整理）。"),
+      buffered: !!rec.buffered
     });
   }
 
@@ -5321,8 +5348,10 @@ async function aiChatRouter(request, env) {
       ok: true, type: "record", intent: "record", understanding,
       msg: rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
-        : "已存入云端起居注（原话永久保留，稍后自动整理）。",
-      duplicate: !!rec.duplicate, inbox_id: rec.inbox_id, op: rec.op,
+        : (rec.buffered
+            ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
+            : "已存入云端起居注（原话永久保留，稍后自动整理）。"),
+      duplicate: !!rec.duplicate, buffered: !!rec.buffered, inbox_id: rec.inbox_id, op: rec.op,
       intent_source: cls.source, model_used: "none"
     });
   }
@@ -5667,6 +5696,11 @@ export default {
       inbox_picked: 0, inbox_done: 0, inbox_failed: 0, auth_log_purged: 0, error: null, cursor: null
     };
     // 知识层：每周最多一条主动洞察 + 领一张上传整理任务（都用规则，不调模型）
+    try {
+      // 先补传被额度挡在原话缓冲里的话：他说的话永远排在派生工作前面。
+      const drained = await drainBufferedRecords(env, 30);
+      if (drained && drained.drained) run.cursor = "buffered_drained=" + drained.drained;
+    } catch (e) { /* 补传失败下一轮再来 */ }
     try {
       await weeklyEnsure(env);
       await runPendingTask(env);

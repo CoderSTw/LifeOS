@@ -81,10 +81,51 @@ export async function recordUtterance(env, args = {}) {
     const again = await env.DB.prepare("SELECT inbox_id FROM lifeos_inbox WHERE idempotency_key = ?1")
       .bind(idemKey).first();
     if (again) return { ok: true, duplicate: true, inbox_id: again.inbox_id, raw_state: "saved", op: idemKey };
-    return { ok: false, code: "record_failed", detail: String(e).slice(0, 200) };
+    // 库里写不进去（实测 2026-11-05：D1 免费档当日 10 万行写入额度用尽）时，
+    // 原话先留在 KV 缓冲，每轮 cron 再补进库。原则是「宁可多存一条，也不丢用户的话」，
+    // 绝不能让额度问题变成"他说的话消失了"。
+    const detail = String(e).slice(0, 200);
+    if (env.KV) {
+      try {
+        await env.KV.put("buffered_record:" + idemKey, JSON.stringify({
+          content, source, occurredAt: args.occurredAt || null,
+          sessionId: args.sessionId || "default", inbox_id: inboxId, failed_at: now, detail
+        }), { expirationTtl: 60 * 60 * 24 * 14 });
+        return { ok: true, duplicate: false, buffered: true, inbox_id: inboxId,
+          raw_state: "buffered", op: idemKey };
+      } catch { /* 缓冲也写不进就如实失败 */ }
+    }
+    return { ok: false, code: "record_failed", detail };
   }
   return { ok: true, duplicate: false, inbox_id: inboxId, status: "pending",
     received_at: now, raw_state: "saved", op: idemKey };
+}
+
+// 补传 KV 缓冲的原话：额度恢复后（UTC 零点）由 cron 每轮清一小批。
+// 用 surrogate 幂等键（buffered:<key>）落库，避免把缓冲键当成用户自带键；
+// 内容本身已由 recordUtterance 的 14 天 TTL 保证不会无限堆积。
+export async function drainBufferedRecords(env, max = 20) {
+  if (!env.KV) return { ok: true, drained: 0, remaining: 0 };
+  let list;
+  try { list = await env.KV.list({ prefix: "buffered_record:", limit: max }); }
+  catch { return { ok: false, code: "kv_list_failed" }; }
+  const keys = (list && list.keys) || [];
+  let drained = 0, failed = 0;
+  for (const k of keys) {
+    let item;
+    try { item = JSON.parse(await env.KV.get(k.name)); } catch { item = null; }
+    if (!item || !item.content) { try { await env.KV.delete(k.name); } catch {} continue; }
+    const r = await recordUtterance(env, {
+      content: item.content, source: item.source || "mobile",
+      occurredAt: item.occurredAt, sessionId: item.sessionId,
+      operationId: "buffered:" + String(k.name).slice("buffered_record:".length)
+    });
+    // buffered=true 说明还是写不进去：留着下一轮再试，不重复消耗额度。
+    if (r.ok && !r.buffered) { try { await env.KV.delete(k.name); drained++; } catch {} }
+    else if (r.buffered) { failed++; break; }
+    else failed++;
+  }
+  return { ok: true, drained, failed, remaining: keys.length - drained };
 }
 
 // ---------------------------------------------------------------- 派任务
@@ -223,21 +264,25 @@ export async function sessionList(env) {
 //   trend7      = 近 7 天花费，用来看有没有失控
 export async function costPanel(env) {
   const budget = Number(env.MODEL_DAILY_BUDGET_RMB || 0.5);
-  const today = await env.DB.prepare(
+  // 读不到就标读不到：面板显示 0 会被当成「今天没花钱」，那是骗人。
+  // 实测 2026-11-05：D1 当日读额度打满时，这几条查询会静默返回空。
+  const missing = [];
+  const grab = (label, p) => Promise.resolve(p).then((v) => (v == null ? (missing.push(label), null) : v));
+  const today = await grab('daily_cost', env.DB.prepare(
     "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = date('now')"
-  ).first().catch(() => null);
-  const calls = await env.DB.prepare(
+  ).first().catch(() => null));
+  const calls = await grab('by_provider', env.DB.prepare(
     "SELECT provider, COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
     "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now') GROUP BY provider ORDER BY n DESC"
-  ).all().catch(() => null);
-  const trend = await env.DB.prepare(
+  ).all().catch(() => null));
+  const trend = await grab('trend7', env.DB.prepare(
     "SELECT date, ROUND(cost_rmb,4) AS spent FROM daily_cost " +
     "WHERE date >= date('now','-6 day') ORDER BY date DESC"
-  ).all().catch(() => null);
-  const total = await env.DB.prepare(
+  ).all().catch(() => null));
+  const total = await grab('calls_today', env.DB.prepare(
     "SELECT COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
     "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now')"
-  ).first().catch(() => null);
+  ).first().catch(() => null));
   const spent = Number((today && today.spent) || 0);
   return {
     ok: true,
@@ -250,7 +295,9 @@ export async function costPanel(env) {
     ok_today: Number((total && total.ok_n) || 0),
     by_provider: (calls && calls.results) || [],
     trend7: (trend && trend.results) || [],
-    note: "免费模型一律记 0 成本；这里的数字是按次估算口径，不是账单。"
+    note: "免费模型一律记 0 成本；这里的数字是按次估算口径，不是账单。",
+    ...(missing.length ? { unavailable: missing,
+      unavailable_note: "这几项今天读不出来（多半是 D1 当日读额度已满），数字不代表真实为零。" } : {})
   };
 }
 

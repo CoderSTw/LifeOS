@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T03:43Z";
+export const MOBILE_BUILD = "2026-11-05T03:48Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -116,17 +116,23 @@ body{
   flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
   padding:8px 12px calc(10px + var(--safe-b));
 }
-.pills{
-  display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;
-  scrollbar-width:none;-webkit-overflow-scrolling:touch;
+/* 原生选择器：模型 + 角色，iPhone 设置页那种两枚并排 */
+.ctrlrow{display:flex;gap:8px;padding:2px 0 8px}
+.ctl-sel{
+  flex:1;min-width:0;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+  font-family:inherit;font-size:14px;line-height:1.2;
+  padding:9px 10px;border-radius:12px;outline:none;
 }
-.pills::-webkit-scrollbar{display:none}
-.pill{
-  flex:0 0 auto;border:1px solid var(--line);background:var(--card);color:var(--ink2);
-  font-family:inherit;font-size:12.5px;padding:6px 12px;border-radius:999px;
-  cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,border-color .15s;
+.ctl-sel:focus{border-color:var(--blue);background:var(--card)}
+/* 两个动作：并排、等宽、低存在感 */
+.actrow{display:flex;gap:8px;padding:0 0 8px}
+.act{
+  flex:1;border:0;background:var(--soft);color:var(--ink2);
+  font-family:inherit;font-size:13px;padding:9px 8px;border-radius:12px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:5px;
 }
-.pill[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.act:active{background:var(--line)}
+.act-ico{font-size:15px;line-height:1;color:var(--ink3)}
 .composer{display:flex;align-items:flex-end;gap:8px}
 #input{
   flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--ink);
@@ -417,14 +423,14 @@ body{background:var(--bg)}
 </main>
 
 <div class="dock">
-  <div id="pills" class="pills" role="group" aria-label="模型选择">
-    <button class="pill" type="button" data-model="auto" aria-pressed="true">自动路由</button>
-    <button class="pill" type="button" data-model="glm-5.3-flash" aria-pressed="false">GLM-5.3-Flash</button>
-    <button class="pill" type="button" data-model="glm-5.3-flashx" aria-pressed="false">GLM-5.3-FlashX</button>
-    <button class="pill" type="button" data-model="deepseek" aria-pressed="false">DeepSeek</button>
-  </div>
-  <div class="toolrow">
-    <select id="maskSel" class="mini-sel" aria-label="角色">
+  <div class="ctrlrow">
+    <select id="modelSel" class="ctl-sel" aria-label="模型">
+      <option value="auto">免费接口</option>
+      <option value="glm-5.3-flash">GLM-5.3-Flash</option>
+      <option value="glm-5.3-flashx">GLM-5.3-FlashX</option>
+      <option value="deepseek">DeepSeek</option>
+    </select>
+    <select id="maskSel" class="ctl-sel" aria-label="角色">
       <option value="default">默契老友</option>
       <option value="analyst">理智分析师</option>
       <option value="coach">心理教练</option>
@@ -432,8 +438,10 @@ body{background:var(--bg)}
       <option value="bazi">八字命理师</option>
       <option value="clone">我的口吻</option>
     </select>
-    <button id="btnUpload" class="upbtn" type="button">＋ 增补文件</button>
-    <button id="btnWrong" class="upbtn" type="button">上一条不对</button>
+  </div>
+  <div class="actrow">
+    <button id="btnUpload" class="act" type="button"><span class="act-ico">＋</span>增补文件</button>
+    <button id="btnWrong" class="act" type="button"><span class="act-ico">↺</span>上一条不对</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
@@ -631,6 +639,10 @@ body{background:var(--bg)}
 
   var KEY_STORE = 'lifeos_key_v1';
   var MODEL_STORE = 'lifeos_model_pref_v1';
+  var CHAT_STORE = 'lifeos_chat_v1';
+  var chatHistory = [];
+  try { chatHistory = JSON.parse(localStorage.getItem(CHAT_STORE) || '[]') || []; } catch (e) { chatHistory = []; }
+  if (!Array.isArray(chatHistory)) chatHistory = [];
 
   var $ = function (id) { return document.getElementById(id); };
   var chat = $('chat'), empty = $('empty'), input = $('input'), sendBtn = $('send');
@@ -653,6 +665,18 @@ body{background:var(--bg)}
   }
 
   function setConn(text) { $('conn').textContent = text; }
+
+  // 对话记录只存在本机：退出/重进还能看到上次的问与答（像 DeepSeek 客户端）。
+  // 只存用户与 LifeOS 的消息，不存「已存入起居注」这类系统提示。
+  function saveChat() {
+    try {
+      var tail = chatHistory.slice(-80).map(function (m) {
+        return { r: m.r, t: String(m.t || '').slice(0, 8000), meta: String(m.meta || '').slice(0, 200) };
+      });
+      localStorage.setItem(CHAT_STORE, JSON.stringify(tail));
+    } catch (e) {}
+  }
+  function remember(m) { chatHistory.push(m); saveChat(); }
 
   function api(path, opts) {
     opts = opts || {};
@@ -694,23 +718,15 @@ body{background:var(--bg)}
   $('taskClose').addEventListener('click', closeDrawers);
   $('setClose').addEventListener('click', closeDrawers);
 
-  // ---------- 模型胶囊 ----------
-  function paintPills() {
-    var list = document.querySelectorAll('#pills .pill');
-    for (var i = 0; i < list.length; i++) {
-      list[i].setAttribute('aria-pressed',
-        list[i].getAttribute('data-model') === modelPref ? 'true' : 'false');
-    }
-  }
-  var pills = document.querySelectorAll('#pills .pill');
-  for (var i = 0; i < pills.length; i++) {
-    pills[i].addEventListener('click', function () {
-      modelPref = this.getAttribute('data-model') || 'auto';
-      try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
-      paintPills();
-    });
-  }
-  paintPills();
+  // ---------- 模型：原生下拉（顺序：免费接口 / GLM-5.3-Flash / FlashX / DeepSeek） ----------
+  var MODEL_VALUES = ['auto', 'glm-5.3-flash', 'glm-5.3-flashx', 'deepseek'];
+  var modelSel = $('modelSel');
+  modelSel.value = MODEL_VALUES.indexOf(modelPref) >= 0 ? modelPref : 'auto';
+  modelPref = modelSel.value;
+  modelSel.addEventListener('change', function () {
+    modelPref = this.value || 'auto';
+    try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
+  });
 
   // ---------- 消息渲染 ----------
   function hideEmpty() {
@@ -718,15 +734,16 @@ body{background:var(--bg)}
     empty = null;
   }
 
-  function addUser(text) {
+  function addUser(text, noSave) {
     hideEmpty();
     var row = el('div', 'msg user');
     row.appendChild(el('div', 'bubble', text));
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
+    if (!noSave) remember({ r: 'u', t: String(text || '') });
   }
 
-  function addAi(text, sources, meta) {
+  function addAi(text, sources, meta, noSave) {
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
@@ -773,6 +790,7 @@ body{background:var(--bg)}
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
+    if (!noSave) remember({ r: 'a', t: String(text || ''), meta: meta || '' });
   }
 
   function addNote(text) {
@@ -1839,6 +1857,17 @@ body{background:var(--bg)}
   }
   setTimeout(showWeekly, 600);
   loadUiConfig();
+
+  // ---------- 恢复上次对话（本机） ----------
+  if (chatHistory.length) {
+    hideEmpty();
+    chatHistory.forEach(function (m) {
+      if (!m) return;
+      if (m.r === 'u') addUser(m.t, true);
+      else if (m.r === 'a') addAi(m.t, null, m.meta || '', true);
+    });
+    chat.scrollTop = chat.scrollHeight;
+  }
 
   // ---------- 启动 ----------
   if (activeKey) {

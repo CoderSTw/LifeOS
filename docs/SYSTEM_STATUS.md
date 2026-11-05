@@ -1063,7 +1063,7 @@ GET /api/ai/probe      # 逐通道发最小请求，返回真实状态码与响�
 
 `role='user'` 行存用户原话，`role='assistant'` 行存问答产出。
 
-### 6.5 每日付费预算护栏（2026-11-04 上线）
+### 6.5 每日付费预算护栏（2026-11-04 上线，2026-11-05 按 Owner 口径从 1.0 收到 0.5）
 
 **规则：每天付费模型最多花 1.00 元，超了只走免费池。**
 
@@ -1077,8 +1077,8 @@ GET /api/ai/probe      # 逐通道发最小请求，返回真实状态码与响�
 
 行为：
 
-- `cost_rmb < 1.0`：正常调用，付费成功后立即记账。
-- `cost_rmb >= 1.0`：**所有付费模型被跳过**，只走免费池；响应里的 `attempts` 会显示 `skipped_budget_exhausted`。
+- `cost_rmb < 0.5`：正常调用，付费成功后立即记账。
+- `cost_rmb >= 0.5`：**所有付费模型被跳过**，只走免费池；响应里的 `attempts` 会显示 `skipped_budget_exhausted`。
 - 付费被跳过且免费池也全挂：返回 `code=budget_exhausted`，提示「今日付费预算已用完，请明天再试」，同时仍返回命中的原文摘录，不让用户空手而归。
 - `daily_cost` 读不出来（表缺失/DB 异常）时按**已用完**处理（fail-closed）：宁可降级到免费池，也不在数据库异常时放开付费。
 
@@ -1089,3 +1089,35 @@ GET /api/ai/router     # 需 Bearer token；返回 budget: { limit_rmb, spent_to
 ```
 
 **注意**：这道护栏只管 `/api/ai-chat` 的调度链。AI 助理走的是 `ai-gateway.js` 自己那套预算（`budgetState`），两套独立，互不影响。
+
+
+### 6.30 v3 理解层 + 分段索引 + 会话/成本（2026-11-05，Phase 0—3）
+
+主矛盾定死在这一轮：**他的输入是自然语言，而系统的操作是数据库式的**。
+所以先加一层「理解」，再让四类意图各走各的链路，而不是把所有话都塞进同一个问答接口。
+
+新增模块：
+
+| 文件 | 职责 | 参照的成熟方案 |
+|---|---|---|
+| `src/intent.js` | 规范化 → 规则分类 → 低置信才调免费模型，同时产出检索词与「我理解成…」 | RouteLLM / FrugalGPT（便宜优先）、Semantic Router（能确定性判定就不花钱）、LlamaIndex router（分类与扩写合并成一次调用） |
+| `src/v3-pipeline.js` | 记一笔（幂等 L0）、派任务（方案→悬赏池）、跨设备会话、成本面板、分段召回合并 | Stripe Idempotency Keys、Letta/MemGPT（先存原文再加工）、ChatML 会话三元组 |
+| `src/chunk-index.js` | ≤900 字分段 + bigram 预分词 + FTS5 BM25 + 字区间引用 | SQLite FTS5 external-content + 触发器（官方推荐）、中文 bigram 分词（多数中文 SQLite 检索项目的通用做法） |
+
+四类意图与执行：`query` 检索后作答并给出处；`record` 落 inbox 等后台整理；`ask` 只聊天不检索；
+`task` 直接生成四段方案进「待完成」悬赏池，不在手机上硬答。
+每条回答上方带「我理解成：…」，点一下可改判重发（`force_intent`）。
+
+手机端界面（Phase 0）：底部由五枚等权按钮改成 **1 个输入框 + 1 枚 AI 模式胶囊 + 1 枚 ＋**；
+模型与角色合并进同一个底部面板；设置分成 常用 / 档案与数据 / 事实与洞察 / 界面与接入 四组；
+新增「今日成本」面板（含分段索引进度与「再建一批」）。
+
+数据库（migration 0028，已对生产执行）：`doc_chunks` + `doc_chunks_fts`（FTS5，含三个同步触发器）、
+`chat_logs.session_id / msg_key` 及唯一索引。写入幂等不新建表，复用 `lifeos_inbox.idempotency_key UNIQUE`。
+
+验收数字：意图分类线上 **9/10**（规则层本地 15/15）；分段索引 **26,950 段 / 431 篇（97%）**，
+MATCH 280—370ms；幂等重发返回 `duplicate=true` 且不新增行；会话二次推送实际新增 0 行；
+成本面板 ¥0.03 / ¥0.50、今日 7 次调用（含按家拆分）。
+
+细节与遗留（向量召回、14 篇超大文档未建完、手册文案过期、12 条改进点）见
+`docs/LIFEOS_V3_EXECUTION_LOG.md`。

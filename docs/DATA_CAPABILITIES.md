@@ -58,3 +58,21 @@
 - 上传单篇 1.5MB；超大文件走「数据增补」分片任务。
 - 事实层已有 `valid_from/valid_to` 版本与历史查看；但还没有「一键回滚到某一版」的 UI/接口。
 - 写入仍缺通用 `operation_id` 幂等；目前靠上传 sha256、确认卡原文去重。
+
+
+## v3 新增能力实测（2026-11-05）
+
+| 能力 | 接口 | 实测结果 |
+|---|---|---|
+| 意图分类 | `POST /api/intent`（手机同 `/m/api/intent`） | 线上 10 句 **10/10**；规则层 0 token 命中 6 句，其余走免费模型；平均 1.4s（缓存命中后 0.45s） |
+| 幂等记一笔 | `POST /api/record`、`/m/api/ai-chat(/stream)` 的 record 分支 | 同 `operation_id` 二次提交 → 200 + `duplicate=true`，`lifeos_inbox` 不新增行 |
+| 派任务 | `/api/ai-chat` 的 task 分支、`/m/api/tasks/plan` | DeepSeek 四段方案写入 `system_tasks`（type=mobile_task, pending），桌面端 `tasks/poll` 可领取 |
+| 分段索引 | `POST /api/kit/index/build`、`GET /api/kit/index/status`、`GET /api/kit/index/probe?t=` | 38,270 段 / 444 篇（100% 覆盖）；单段 ≤900 字；一次调用 400 段 4.5s；MATCH 294—454ms |
+| 混合召回 | `/api/ai-chat` query 分支（`retrieveForChat`） | 「金色港湾在哪」返回 5 条带「第 N—M 字」的引用；`/api/search` 结果也带命中字区间 |
+| 事实冲突 | `GET /api/kit/facts/conflicts` | 当前 0 组；同义问法不同答案时按组列出 |
+| 事实回滚 | `POST /api/kit/facts/rollback` | 从 `pinned_fact_versions` 取任意版本立为当前值；不存在的版本返回 404（顺带修好 kit 把 404 包成 200 的老 bug） |
+| 跨设备会话 | `POST /api/session/save`、`GET /api/session/load`、`/api/session/list` | 同 `msg_key` 二次推送新增 0 行；拉回条数与推送一致 |
+| 成本面板 | `GET /api/cost` | 上限 0.50 / 当日已用 / 剩余 / 今日调用次数与成功数 / 按提供商 / 近 7 天；model-router 现在每次调用（含失败）都写 `lifeos_ai_usage` |
+
+边界与未做：向量召回未做（3.9 万段的嵌入成本）；`documents` 正文被更正后不会自动重建分段（需要挂 `indexDropDoc`）；
+`/m/api/ai-chat/stream` 只在本机有手机密钥的设备上可验证，本轮用同一分支的 `/api/ai-chat` 做了等价验证。

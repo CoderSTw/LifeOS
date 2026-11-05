@@ -121,3 +121,5 @@ node scripts/schema_diff.mjs
 `migrations/0017`–`0026`、`docs/SYSTEM_STATUS.md`、`docs/HANDOFF_2026-11-04.md`、
 `docs/USER_GUIDE.md`、`docs/Task_Engine_Design.md`、`docs/MIGRATIONS.md` 一并 `git add` 提交。
 建议**先轮换那枚明文泄漏过的 D1 令牌再提交**（详见 HANDOFF 第 10.1 节）。
+
+| 0028 | 2026-11-05 | 已对生产执行 | `doc_chunks` + `doc_chunks_fts`（FTS5 external-content + 三个同步触发器）；`chat_logs.session_id / msg_key` + 唯一索引。分段索引解决中文 2 字召回与「引用精确到第几字」；两个列支撑跨设备会话与幂等写入。 |

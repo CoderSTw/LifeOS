@@ -458,6 +458,15 @@ export async function tryFactAnswer(env, question) {
   if (best) return { ok: true, type: "query", answer: best.value, sources: [],
     keywords: [best.fact_key], retrieval: "pinned_fact", model_used: "none", cached: true };
 
+  // 自报姓名类问题：小抄里没有姓名条目时，绝不能让模型从联系人名/文件名里猜。
+  // 实测 2026-11-05：姓名小抄被误停用后，问「我叫什么」检索到庄的聊天记录，
+  // glm-4-flash 把会话对象「庄」答成了用户的名字（「你叫庄。」）。
+  // 这类问题答案只有两种：小抄里的姓名，或「档案里没有记录」；不交给模型自由发挥。
+  if (/我叫什么|我的名字|我是谁|我叫啥/.test(q)) {
+    return { ok: true, type: "query", answer: "档案里没有记录你的名字。", sources: [],
+      keywords: ["姓名"], retrieval: "self_name_guard", model_used: "none", cached: true };
+  }
+
   // 小抄没有时，查「你亲手确认过」的结构化索引（越点越全，不走模型）
   try {
     const fi = await all(env, "SELECT subject, value, occurred_at FROM fact_index ORDER BY id DESC LIMIT 200");

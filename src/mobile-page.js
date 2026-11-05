@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T00:33Z";
+export const MOBILE_BUILD = "2026-11-05T03:22Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1184,6 +1184,9 @@ body{background:var(--bg)}
         r.appendChild(el('span', 'kmain', f.fact_key + '：' + f.value));
         var del = el('button', 'del', '✕'); del.type = 'button';
         del.onclick = function () {
+          // 小抄是 0 token 直答的唯一来源，误删一条就会让整类问题掉进模型瞎猜。
+          // 实测 2026-11-05：姓名条目被误停用后，「我叫什么」被答成「你叫庄」。
+          if (!window.confirm('停用这条小抄？\n云端数据不会删除，之后可以恢复。')) return;
           post('facts', { fact_key: f.fact_key, remove: true }).then(loadFacts);
         };
         r.appendChild(del); box.appendChild(r);

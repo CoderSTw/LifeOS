@@ -74,6 +74,25 @@ const actual = (md.match(/手册版本：\s*(\S+)/) || [])[1];
 if (claimed && claimed !== actual) fails.push("功能状态清单写的版本是 " + claimed + "，手册实际是 " + actual);
 else if (claimed) ok.push("清单与手册版本一致（" + claimed + "）");
 
+// 3.5 升级记录同源检查：改了 docs/CHANGELOG.md 忘了构建，App 里就会讲旧故事
+const CL_MD = path.join(ROOT, "docs/CHANGELOG.md");
+const CL_JS = path.join(ROOT, "src/changelog-content.js");
+if (fs.existsSync(CL_MD) && fs.existsSync(CL_JS)) {
+  const clMd = fs.readFileSync(CL_MD, "utf8");
+  const clGen = fs.readFileSync(CL_JS, "utf8");
+  const clNow = crypto.createHash("sha256").update(clMd, "utf8").digest("hex");
+  const clEmbedded = (clGen.match(/"source_sha256":"([0-9a-f]{64})"/) || [])[1];
+  if (!clEmbedded) fails.push("升级记录内容文件里没有源指纹：跑 node scripts/build-changelog.mjs");
+  else if (clEmbedded !== clNow) fails.push("docs/CHANGELOG.md 已改动但 App 里的升级记录未重建（期望 " + clEmbedded.slice(0, 12) + "，实际 " + clNow.slice(0, 12) + "）：跑 npm run changelog");
+  else {
+    const days = (clGen.match(/"date":"\d{4}-\d{2}-\d{2}"/g) || []).length;
+    if (days < 1) fails.push("升级记录没解析出任何一天，构建脚本可能坏了");
+    else ok.push("升级记录 Markdown 与 App 内容同源（" + days + " 天）");
+  }
+} else if (!fs.existsSync(CL_JS)) {
+  fails.push("缺少 src/changelog-content.js（先跑 npm run changelog）");
+}
+
 console.log("manual-check：");
 ok.forEach((s) => console.log("  ok - " + s));
 fails.forEach((s) => console.log("  FAIL - " + s));

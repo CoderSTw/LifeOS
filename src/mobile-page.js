@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T07:40Z";
+export const MOBILE_BUILD = "2026-11-05T08:52Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -166,6 +166,21 @@ body{
 }
 .und-tag.on{background:var(--blue);color:#fff}
 .cite{font-size:11.5px;color:var(--ink3);margin-top:6px;cursor:pointer;text-decoration:underline dotted}
+/* 升级记录：未读小圆点 + 分类标签（类名用 ASCII，避免中文选择器的兼容麻烦） */
+.ndot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--red);
+  margin-left:6px;vertical-align:2px}
+.lg-kind{display:inline-block;font-size:11px;border-radius:6px;padding:1px 6px;margin-right:6px;
+  border:1px solid var(--line);color:var(--ink2);vertical-align:1px}
+.lg-kind.k-ui{color:var(--blue);border-color:rgba(77,107,254,.28)}
+.lg-kind.k-data{color:var(--green);border-color:rgba(34,160,107,.28)}
+.lg-kind.k-arch{color:#7A5AF8;border-color:rgba(122,90,248,.28)}
+.lg-kind.k-fix{color:var(--yellow);border-color:rgba(216,150,20,.3)}
+.lg-kind.k-ops{color:var(--red);border-color:rgba(229,72,77,.3)}
+.lg-item{padding:9px 0;border-bottom:1px solid var(--line)}
+.lg-item:last-child{border-bottom:0}
+.lg-day{font-size:15px;font-weight:var(--fw-strong);margin:16px 0 2px}
+.lg-sub{font-size:11.5px;color:var(--ink3);margin:0 0 6px}
+.lg-note{font-size:12.5px;color:var(--ink2);margin:4px 0 0;line-height:1.7}
 /* 设置分组 */
 .set-group{
   font-size:11.5px;color:var(--ink3);letter-spacing:.06em;
@@ -543,7 +558,13 @@ body{background:var(--bg)}
 
 <div id="guideModal" class="modal" aria-hidden="true">
   <div class="modal-card">
-    <div class="modal-h"><span>使用指南</span><button id="guideClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-h">
+      <span>使用指南</span>
+      <span class="mh-actions">
+        <button id="guideLogBtn" class="mini-btn" type="button">升级记录</button>
+        <button id="guideClose" class="icon" type="button" aria-label="关闭">✕</button>
+      </span>
+    </div>
     <div id="guideModalBody" class="modal-body md"></div>
   </div>
 </div>
@@ -608,6 +629,16 @@ body{background:var(--bg)}
   </div>
 </div>
 
+<div id="logModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h">
+      <span>升级记录</span>
+      <button id="logClose" class="icon" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div id="logBody" class="modal-body md"></div>
+  </div>
+</div>
+
 <div id="docModal" class="modal" aria-hidden="true">
   <div class="modal-card">
     <div class="modal-h">
@@ -627,6 +658,7 @@ body{background:var(--bg)}
 </div>
 
 <div id="sheetScrim" class="scrim2"></div>
+<script type="application/json" id="changelogData">__LIFEOS_CHANGELOG__</script>
 <div id="modeSheet" class="sheet" aria-hidden="true">
   <div class="sheet-grab"></div>
   <div id="modeSheetBody"></div>
@@ -653,6 +685,15 @@ body{background:var(--bg)}
     <div class="fold" id="guideFold">
       <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>怎么用</span><span class="ext" aria-hidden="true">↗</span></button>
       <div class="fold-body"><div class="fold-inner"><div id="guideBody" class="md"><p class="subtle">加载中…</p></div></div>
+      </div>
+    </div>
+
+    <div class="fold" id="logFold">
+      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog">
+        <span data-latest="__LIFEOS_LOG_DATE__">升级记录<i id="logDot" class="ndot" hidden></i></span>
+        <span class="ext" aria-hidden="true">↗</span>
+      </button>
+      <div class="fold-body"><div class="fold-inner"><p class="subtle">每次改了什么，用大白话按天记在这儿。</p></div>
       </div>
     </div>
 
@@ -798,6 +839,14 @@ body{background:var(--bg)}
 (function () {
   'use strict';
 
+  // 升级记录随页面一起下发：不联网、不鉴权、不占后端额度也能看。
+  // 2026-11-05 后端 D1 读额度打满那天，问答全部 503，只有这个板块还能正常打开。
+  var CHANGELOG_DATA = null;
+  try {
+    var clNode = document.getElementById('changelogData');
+    if (clNode) CHANGELOG_DATA = JSON.parse(clNode.textContent);
+  } catch (e) { CHANGELOG_DATA = null; }
+
   var KEY_STORE = 'lifeos_key_v1';
   var MODEL_STORE = 'lifeos_model_pref_v1';
   var MASK_STORE = 'lifeos_mask_v1';
@@ -839,6 +888,32 @@ body{background:var(--bg)}
   }
 
   function setConn(text) { $('conn').textContent = text; }
+
+  // ---------- 时间：库里存 UTC，一律换算成北京时间给他看 ----------
+  // 之前直接把 D1 的 datetime('now') 显示出来，那是 UTC，比他当地晚 8 小时：
+  // 下午记的东西会显示成凌晨，看时间线的人只会以为自己记错了。
+  function utcMs(v) {
+    var m = String(v || '').match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?/);
+    if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    var t = Date.parse(String(v || ''));
+    return isNaN(t) ? null : t;
+  }
+  function bjText(v, full) {
+    var ms = utcMs(v);
+    if (ms === null) return String(v || '');
+    var d = new Date(ms + 480 * 60000);            // UTC+8 = 北京
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var now = new Date(Date.now() + 480 * 60000);
+    var hm = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+    if (!full) {
+      if (d.getUTCFullYear() === now.getUTCFullYear() && d.getUTCMonth() === now.getUTCMonth() &&
+        d.getUTCDate() === now.getUTCDate()) return '今天 ' + hm;
+      var yes = new Date(now.getTime() - 86400000);
+      if (d.getUTCFullYear() === yes.getUTCFullYear() && d.getUTCMonth() === yes.getUTCMonth() &&
+        d.getUTCDate() === yes.getUTCDate()) return '昨天 ' + hm;
+    }
+    return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + hm;
+  }
 
   // 对话记录只存在本机：退出/重进还能看到上次的问与答（像 DeepSeek 客户端）。
   // 只存用户与 LifeOS 的消息，不存「已存入起居注」这类系统提示。
@@ -1268,7 +1343,7 @@ body{background:var(--bg)}
     var body = el('div', 'body');
     body.appendChild(el('div', 'tt', '#' + t.id + '　' + (t.title || '(无标题)')));
     var sub = t.claimed_by ? ('领取人 ' + t.claimed_by) : '未领取';
-    if (t.created_at) sub += ' · ' + t.created_at;
+    if (t.created_at) sub += ' · ' + bjText(t.created_at);
     body.appendChild(el('div', 'tm', sub));
     row.appendChild(body);
     var del = el('button', 'del', '🗑️');
@@ -1569,8 +1644,8 @@ body{background:var(--bg)}
       var x = d.doc;
       $('docTitle').textContent = x.title || '原文';
       $('docMeta').textContent = x.category + ' / ' + x.path +
-        '\n' + num(x.chars) + ' · 存入 ' + (x.created_at || '') +
-        ' · 事发 ' + (x.occurred_at || '未标注') + ' · 写下 ' + (x.recorded_at || '未标注') +
+        '\n' + num(x.chars) + ' · 存入 ' + bjText(x.created_at) +
+        ' · 事发 ' + (x.occurred_at || '未标注') + ' · 写下 ' + (x.recorded_at ? bjText(x.recorded_at) : '未标注') +
         (x.ai_generated ? ' · AI 生成' : ' · 原文');
       renderMd(x.content.slice(0, 30000), $('docRender'));
       if (x.content.length > 30000) {
@@ -1584,7 +1659,7 @@ body{background:var(--bg)}
       $('docMode').classList.add('on');
       var box = $('docCorrect');
       (d.corrections || []).forEach(function (c) {
-        box.appendChild(el('div', 'subtle', '更正于 ' + c.edited_at + '：' + c.old_text + ' → ' + c.new_text));
+        box.appendChild(el('div', 'subtle', '更正于 ' + bjText(c.edited_at) + '：' + c.old_text + ' → ' + c.new_text));
       });
       var i1 = inp('要改的旧字（原话保留）'), i2 = inp('改成什么');
       var btn = el('button', 'btn', '改这条（留痕）'); btn.type = 'button';
@@ -1732,7 +1807,7 @@ body{background:var(--bg)}
           : (h.event === 'rollback' ? '回滚' : (h.event || '变更'));
         var line = el('div', 'krow');
         var main = el('div', 'kmain');
-        main.textContent = (h.valid_from || h.created_at || '') + ' · ' + ev + '：' +
+        main.textContent = bjText(h.valid_from || h.created_at) + ' · ' + ev + '：' +
           String(h.value || '（空）').slice(0, 120) +
           (h.source ? '（' + factSourceLabel(h.source) + '）' : '');
         line.appendChild(main);
@@ -1756,6 +1831,78 @@ body{background:var(--bg)}
       $('resModal').classList.add('on');
     }).catch(function (e) { window.alert('读取历史失败：' + (e && e.message)); });
   }
+  // ---------- 升级记录 ----------
+  // 参照成熟做法：Keep a Changelog 的四类（界面 / 数据 / 架构 / 修复）+ App 内"What's new"未读点。
+  // 内容来自 docs/CHANGELOG.md 构建出的同一份，App 不自己另写一套说法。
+  var LOG_SEEN = 'lifeos_changelog_seen_v1';
+  var LOG_KIND_CLASS = { '界面': 'k-ui', '数据': 'k-data', '架构': 'k-arch', '修复': 'k-fix',
+    '事故': 'k-ops', '事故与加固': 'k-ops' };
+  function renderChangelog(cl) {
+    var box = $('logBody'); box.textContent = '';
+    var days = (cl && cl.days) || [];
+    if (cl && cl.intro) box.appendChild(el('p', 'lg-note', cl.intro));
+    days.forEach(function (d) {
+      box.appendChild(el('div', 'lg-day', (d.date || '') + (d.note ? '（' + d.note + '）' : '')));
+      box.appendChild(el('div', 'lg-sub', '共 ' + d.items.length + ' 条 · 北京时间'));
+      d.items.forEach(function (it) {
+        var item = el('div', 'lg-item');
+        var head = el('div');
+        var tag = el('span', 'lg-kind ' + (LOG_KIND_CLASS[it.kind] || ''), it.kind || '改动');
+        head.appendChild(tag);
+        head.appendChild(document.createTextNode(it.title || ''));
+        item.appendChild(head);
+        if (it.body) item.appendChild(el('div', 'lg-note', it.body));
+        box.appendChild(item);
+      });
+    });
+    box.appendChild(el('p', 'lg-sub',
+      '源文件 docs/CHANGELOG.md · 构建于 ' + bjText((cl && cl.built_at) || '', true) + '（北京时间）'));
+  }
+  function openChangelog() {
+    $('logModal').classList.add('on');
+    $('logModal').setAttribute('aria-hidden', 'false');
+    $('logBody').textContent = '';
+    var cl = CHANGELOG_DATA;
+    if (cl && cl.days && cl.days.length) {
+      renderChangelog(cl);
+      rememberLogSeen(cl);
+      return;
+    }
+    $('logBody').appendChild(el('p', 'subtle', '加载中…'));
+    api('/m/api/changelog').then(function (d) {
+      cl = d.changelog || d;
+      renderChangelog(cl);
+      rememberLogSeen(cl);
+    }).catch(function (e) {
+      $('logBody').textContent = '读取失败：' + ((e && e.message) || '未知错误');
+    });
+  }
+  function rememberLogSeen(cl) {
+    var latest = (cl && cl.days && cl.days[0] && cl.days[0].date) || latestLogDate();
+    if (latest) { try { localStorage.setItem(LOG_SEEN, latest); } catch (e) {} }
+    markLogSeen();
+  }
+  function latestLogDate() {
+    var host = $('logFold') ? $('logFold').querySelector('[data-latest]') : null;
+    return host ? (host.getAttribute('data-latest') || '') : '';
+  }
+  function markLogSeen() {
+    var dot = $('logDot');
+    if (!dot) return;
+    var seen = '';
+    try { seen = localStorage.getItem(LOG_SEEN) || ''; } catch (e) {}
+    // 最新日期已经随页面下发（data-latest），红点判定不联网、不需要密钥。
+    var latest = (CHANGELOG_DATA && CHANGELOG_DATA.days && CHANGELOG_DATA.days[0] &&
+      CHANGELOG_DATA.days[0].date) || latestLogDate();
+    dot.hidden = !(latest && latest !== seen);
+  }
+  function closeLogModal() {
+    $('logModal').classList.remove('on');
+    $('logModal').setAttribute('aria-hidden', 'true');
+  }
+  $('logClose').addEventListener('click', closeLogModal);
+  $('logModal').addEventListener('click', function () { if (this.classList.contains('on')) closeLogModal(); });
+
   function closeFactsModal() {
     $('factsModal').classList.remove('on');
     $('factsModal').setAttribute('aria-hidden', 'true');
@@ -1788,7 +1935,7 @@ body{background:var(--bg)}
         var row = el('div', 'fact-row');
         row.appendChild(el('div', 'fact-value', f.value));
         row.appendChild(el('div', 'fact-keys', '问法：' + f.fact_key));
-        row.appendChild(el('div', 'fact-meta', factSourceLabel(f.source) + ' · ' + (f.confirmed_at || '')));
+        row.appendChild(el('div', 'fact-meta', factSourceLabel(f.source) + ' · ' + bjText(f.confirmed_at, true)));
         var acts = el('div', 'fact-actions');
         var edit = el('button', 'mini-btn', '编辑'); edit.type = 'button';
         edit.onclick = function () { openFactModal(f); };
@@ -1981,6 +2128,7 @@ body{background:var(--bg)}
     head.addEventListener('click', function () {
       // 「怎么用」和「一页小抄」不在抽屉里展开——内容长，直接弹独立窗口
       if (fold.id === 'guideFold') { openGuide(); return; }
+      if (fold.id === 'logFold') { openChangelog(); return; }
       if (fold.id === 'factFold') { openFactsModal(); return; }
       var open = !fold.classList.contains('open');
       fold.classList.toggle('open', open);
@@ -2364,7 +2512,7 @@ body{background:var(--bg)}
 
   // ---------- 界面编排：顺序与显示存在云端，改样子不用部署 ----------
   var PANEL_DEFS = [
-    ['guideFold', '怎么用'], ['quotaFold', '模型额度'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
+    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
     ['bigFold', '后台任务'], ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
     ['timelineFold', '时间线'], ['exportFold', '带走我的数据'], ['moduleFold', '模块开关'],
     ['uiFold', '界面编排'], ['keyFold', '访问密钥']
@@ -2471,6 +2619,10 @@ body{background:var(--bg)}
       paintGuide(box, d.guide && d.guide.content);
     }).catch(function () { paintGuide(box, GUIDE_FALLBACK); });
   }
+  function closeGuide() {
+    $('guideModal').classList.remove('on');
+    $('guideModal').setAttribute('aria-hidden', 'true');
+  }
   function openGuide() {
     var box = $('guideModalBody');
     box.textContent = '加载中…';
@@ -2481,6 +2633,8 @@ body{background:var(--bg)}
       .catch(function () { paintGuide(box, GUIDE_FALLBACK); });
   }
   $('emptyGuide').addEventListener('click', openGuide);
+  // 手册里的入口：想知道"哪天改了什么"，一点就到升级记录
+  $('guideLogBtn').addEventListener('click', function () { closeGuide(); openChangelog(); });
   $('guideClose').addEventListener('click', function () {
     $('guideModal').classList.remove('on');
     $('guideModal').setAttribute('aria-hidden', 'true');

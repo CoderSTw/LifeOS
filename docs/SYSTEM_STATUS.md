@@ -1124,3 +1124,32 @@ GET /api/ai/router     # 需 Bearer token；返回 budget: { limit_rmb, spent_to
 
 细节与遗留（向量召回、14 篇超大文档未建完、手册文案过期、12 条改进点）见
 `docs/LIFEOS_V3_EXECUTION_LOG.md`。
+
+
+### 6.31 升级记录板块 + 全局北京时间（2026-11-05 下午）
+
+Owner 两条要求：**手册里要能看到历次升级变动**；**时间全部按北京时间显示**。
+
+升级记录（参照 Keep a Changelog + App 内 What's new 的做法）：
+
+- 权威源文件 `docs/CHANGELOG.md`，用大白话按天写，每条标 **界面 / 数据 / 架构 / 修复 / 事故**，
+  写"改了什么 + 对你有什么用"，不写技术黑话。历史（11-01 至 11-05）已经回补进去。
+- `scripts/build-changelog.mjs` 把它构建进 `src/changelog-content.js`，与 `build-manual.mjs` 同一套路；
+  `scripts/manual-check.mjs` 会核对源文件指纹，改了 md 忘了构建 → `npm test` 直接红。
+- 内容**随页面一起下发**（`<script type="application/json" id="changelogData">`），
+  所以不联网、不鉴权、不占后端额度也能看——今天 D1 读额度打满、问答全 503，这个板块照样能打开。
+- 入口两处：设置 → 常用 → 「升级记录」；使用指南标题栏的「升级记录」按钮。
+  入口上有未读小红点（`data-latest` 与 localStorage 里已读日期比较，不联网判定）。
+- 接口 `GET /m/api/changelog` 与 `GET /api/changelog` 保留，供其它客户端取同一份。
+
+北京时间（成熟做法：存 UTC，按用户时区渲染）：
+
+- `src/time.js` 是唯一口径模块：`utcMs / bjLabel / bjDay / bjToday / BJ_DAY_SQL / BJ_TODAY_SQL`；
+  手机端因为是内联脚本，另有一份等价的 `utcMs/bjText`，`tests/time.test.mjs` 7 项钉住行为。
+- 库里仍存 UTC，不改历史数据；显示层一律 +8：任务时间、档案存入/写下时间、更正时间、
+  事实版本历史、一页小抄确认时间、成本面板构建时间，近一两天直接显示「今天 15:20」「昨天 09:03」。
+- **按天聚合的日界也改成北京零点**：`daily_cost`、成本面板今日花费/调用、近 7 天曲线、
+  每日付费上限判定（`model-router` 的 `date('now','+8 hours')`）。
+  原来 UTC 零点等于北京 08:00，会让"今日额度"每早被莫名清零、夜间花费算到前一天。
+- 一个踩过的坑：`time.js` 里的 `\d` 被写成含 `]` 的坏字符类，导致所有时间走 `Date.parse` 的本地时区分支，
+  整整差 8 小时；现在正则一律用 `[0-9]`，并由单测覆盖。

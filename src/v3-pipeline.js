@@ -269,19 +269,20 @@ export async function costPanel(env) {
   const missing = [];
   const grab = (label, p) => Promise.resolve(p).then((v) => (v == null ? (missing.push(label), null) : v));
   const today = await grab('daily_cost', env.DB.prepare(
-    "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = date('now')"
+    "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = date('now', '+8 hours')"
   ).first().catch(() => null));
   const calls = await grab('by_provider', env.DB.prepare(
     "SELECT provider, COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
-    "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now') GROUP BY provider ORDER BY n DESC"
+    "FROM lifeos_ai_usage WHERE date(ts, '+8 hours') = date('now', '+8 hours') " +
+    "GROUP BY provider ORDER BY n DESC"
   ).all().catch(() => null));
   const trend = await grab('trend7', env.DB.prepare(
     "SELECT date, ROUND(cost_rmb,4) AS spent FROM daily_cost " +
-    "WHERE date >= date('now','-6 day') ORDER BY date DESC"
+    "WHERE date >= date('now', '+8 hours', '-6 day') ORDER BY date DESC"
   ).all().catch(() => null));
   const total = await grab('calls_today', env.DB.prepare(
     "SELECT COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
-    "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now')"
+    "FROM lifeos_ai_usage WHERE date(ts, '+8 hours') = date('now', '+8 hours')"
   ).first().catch(() => null));
   const spent = Number((today && today.spent) || 0);
   return {

@@ -49,6 +49,8 @@ import {
 import {
   indexBuildStep, indexStatus, indexDropDoc, chunkBodies, bigramTokens, buildMatchExpr
 } from "./chunk-index.js";
+// 升级记录：docs/CHANGELOG.md 构建出来的同一份内容，App 里读的就是它
+import { CHANGELOG } from "./changelog-content.js";
 // V5.2 §8：模型配置向导（官方入口 + 与代码一致的 Secret 名称）
 import { MODEL_GUIDE, guideSummary } from "./model-guide.js";
 
@@ -1571,7 +1573,13 @@ async function mobileRateLimit(env, request, scope, limit) {
 
 function mobilePage() {
   // 把构建号注入 HTML：页面靠它和 /m/version 比对，判断自己是不是旧快照
-  const html = MOBILE_HTML.split("__LIFEOS_BUILD__").join(MOBILE_BUILD);
+  // 升级记录的最新日期直接写进页面：红点不必联网就能判定，离线也准。
+  const logLatest = (CHANGELOG.days && CHANGELOG.days[0] && CHANGELOG.days[0].date) || "";
+  // 升级记录整份内嵌进页面。JSON 里的 < 必须转义，否则正文里出现 </script> 会把页面截断。
+  const changelogJson = JSON.stringify(CHANGELOG).replace(/</g, "\u003c");
+  const html = MOBILE_HTML.split("__LIFEOS_BUILD__").join(MOBILE_BUILD)
+    .split("__LIFEOS_LOG_DATE__").join(logLatest)
+    .split("__LIFEOS_CHANGELOG__").join(changelogJson);
   return new Response(html, {
     status: 200,
     headers: {
@@ -5845,6 +5853,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/intent" && method === "POST") return intentPreview(request, env);
       if (path === "/m/api/record" && method === "POST") return recordEndpoint(request, env);
       if (path === "/m/api/cost" && method === "GET") return json(await costPanel(env));
+      if (path === "/m/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
       if (path === "/m/api/session/save" && method === "POST") return sessionEndpoint(request, env);
       if (path === "/m/api/session/load" && method === "GET") return json(await sessionLoad(env, {
         session_id: url.searchParams.get("session_id") || "default",
@@ -6051,6 +6060,7 @@ async function handleRequest(request, env, requestId) {
     if (path === "/api/intent" && method === "POST") return intentPreview(request, env);
     if (path === "/api/record" && method === "POST") return recordEndpoint(request, env);
     if (path === "/api/cost" && method === "GET") return json(await costPanel(env));
+    if (path === "/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
     if (path === "/api/session/save" && method === "POST") return sessionEndpoint(request, env);
     if (path === "/api/session/load" && method === "GET") {
       return json(await sessionLoad(env, {

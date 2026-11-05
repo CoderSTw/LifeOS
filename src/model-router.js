@@ -38,7 +38,8 @@ function dailyBudgetRmb(env) {
 async function readTodayCost(env) {
   try {
     const row = await env.DB
-      .prepare("SELECT cost_rmb FROM daily_cost WHERE date = date('now')")
+      // 日界按北京时间：UTC 零点是他早上 8 点，会让"今日额度"在早晨莫名清零
+      .prepare("SELECT cost_rmb FROM daily_cost WHERE date = date('now', '+8 hours')")
       .first();
     const n = row ? Number(row.cost_rmb) : 0;
     return { ok: true, spent: Number.isFinite(n) ? n : 0 };
@@ -52,7 +53,7 @@ async function addTodayCost(env, cny) {
   try {
     await env.DB
       .prepare(
-        "INSERT INTO daily_cost (date, cost_rmb) VALUES (date('now'), ?) " +
+        "INSERT INTO daily_cost (date, cost_rmb) VALUES (date('now', '+8 hours'), ?) " +
         "ON CONFLICT(date) DO UPDATE SET cost_rmb = cost_rmb + excluded.cost_rmb"
       )
       .bind(cny)

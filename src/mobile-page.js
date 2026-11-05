@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T03:48Z";
+export const MOBILE_BUILD = "2026-11-05T03:51Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -208,6 +208,31 @@ body{
   font-family:inherit;font-size:13.5px;line-height:1.7;color:var(--ink2);
   white-space:pre-wrap;word-break:break-word;
 }
+.modal-foot{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+.modal-foot .btn{flex:1;margin:0}
+.btn.ghost{background:var(--soft);color:var(--ink2)}
+.field-label{display:block;font-size:12px;color:var(--ink3);margin:12px 0 6px}
+.modal-body input[type=text],.modal-body textarea{
+  width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;
+  padding:10px 12px;font-family:inherit;font-size:16px;background:var(--bg);color:var(--ink);outline:none;
+}
+.modal-body textarea{resize:vertical;min-height:88px;line-height:1.55}
+/* 一页小抄 */
+.fact-intro{font-size:12px;color:var(--ink3);line-height:1.65;margin:2px 0 10px}
+.fact-intro code{background:var(--soft);border-radius:4px;padding:1px 4px;font-size:11.5px}
+.fact-row{padding:11px 0;border-bottom:1px solid var(--line)}
+.fact-row:last-child{border-bottom:0}
+.fact-value{font-size:14px;color:var(--ink);line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.fact-keys{font-size:11.5px;color:var(--ink3);margin-top:3px;word-break:break-all}
+.fact-meta{font-size:11px;color:var(--ink3);margin-top:2px}
+.fact-actions{display:flex;gap:8px;margin-top:8px}
+.fact-actions .mini-btn{flex:1;padding:7px 0}
+.mini-btn.danger{color:var(--red);border-color:rgba(229,72,77,.32)}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(84px + var(--safe-b));z-index:70;
+  background:#1F2430;color:#fff;border-radius:12px;padding:12px 14px;font-size:13px;
+  display:flex;align-items:center;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.toast button{margin-left:auto;background:none;border:0;color:#9DB7FF;font-family:inherit;
+  font-size:13px;font-weight:600;cursor:pointer}
 /* 任务行 */
 .task{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
 .task:last-child{border-bottom:0}
@@ -466,6 +491,23 @@ body{background:var(--bg)}
   </div>
 </div>
 
+<div id="factModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span id="factModalTitle">添加事实</span><button id="factClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <label class="field-label" for="factKey">问题 / 关键词（多个用 | 分隔）</label>
+      <input id="factKey" type="text" placeholder="例如：老婆|妻子|配偶">
+      <label class="field-label" for="factVal">答案 / 事实</label>
+      <textarea id="factVal" rows="3" placeholder="例如：我妻子叫庄谨瑜。"></textarea>
+      <p class="subtle" id="factHint">保存后会立刻用于回答。这里只放你确认过的硬事实，不放聊天记录。</p>
+    </div>
+    <div class="modal-foot">
+      <button id="factCancel" class="btn ghost" type="button">取消</button>
+      <button id="factSave" class="btn" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
 <div id="docModal" class="modal" aria-hidden="true">
   <div class="modal-card">
     <div class="modal-h">
@@ -545,11 +587,12 @@ body{background:var(--bg)}
     <div class="fold" id="factFold">
       <button class="fold-h" type="button" aria-expanded="false"><span>一页小抄</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
-        <p class="subtle">你确认过的事实，回答前优先看，改完立刻生效。</p>
+        <div class="fact-intro">
+          这是你的「核心事实」：回答前先查这里，命中就 <b>0 token 直接答</b>，不调模型、不检索。
+          多个问法用 <code>|</code> 分隔，例如 <code>老婆|妻子|配偶</code>。这里不是聊天记录，只放你确认过的硬事实。
+        </div>
+        <button id="factAdd" class="btn" type="button">＋ 添加一条事实</button>
         <div id="factList"></div>
-        <input id="factKey" type="text" placeholder="关键词（多个用 | 分隔）">
-        <input id="factVal" type="text" placeholder="内容">
-        <button id="factSave" class="btn" type="button">保存这条</button>
       </div>
       </div>
     </div>
@@ -1199,30 +1242,110 @@ body{background:var(--bg)}
     }).catch(function () {});
   }
 
-  // ---------- 一页小抄 ----------
+  // ---------- 一页小抄：核心事实（0 token 直答的来源） ----------
+  // 参照成熟方案：ChatGPT「Manage memories」的查看/编辑/删除、Letta 的 core memory
+  // （常驻上下文、可见可改）、Mem0 的 add/update/delete 生命周期。
+  var factEditingKey = null;
+  var factEditingSource = 'mobile_manual';
+  var factToastTimer = null;
+
+  function factSourceLabel(src) {
+    var t = String(src || "");
+    if (t === "manual") return "手动";
+    if (t === "mobile_manual") return "手机添加";
+    if (t.indexOf("confirm_card:") === 0) return "确认卡";
+    return t || "手动";
+  }
+
+  function showFactToast(text, undoFn) {
+    var old = document.getElementById('factToast');
+    if (old) old.remove();
+    var t = el('div', 'toast'); t.id = 'factToast';
+    t.appendChild(el('span', '', text));
+    if (undoFn) {
+      var b = el('button', '', '撤销'); b.type = 'button';
+      b.onclick = function () { t.remove(); undoFn(); };
+      t.appendChild(b);
+    }
+    document.body.appendChild(t);
+    clearTimeout(factToastTimer);
+    factToastTimer = setTimeout(function () { if (t.parentNode) t.remove(); }, 8000);
+  }
+
+  function closeFactModal() {
+    $('factModal').classList.remove('on');
+    $('factModal').setAttribute('aria-hidden', 'true');
+  }
+
+  function openFactModal(f) {
+    factEditingKey = f ? f.fact_key : null;
+    factEditingSource = f ? (f.source || 'mobile_manual') : 'mobile_manual';
+    $('factModalTitle').textContent = f ? '编辑事实' : '添加事实';
+    $('factKey').value = f ? f.fact_key : '';
+    $('factVal').value = f ? f.value : '';
+    $('factHint').textContent = f
+      ? '保存后立刻生效。改「问题 / 关键词」会替换原来的问法。'
+      : '保存后会立刻用于回答。这里只放你确认过的硬事实，不放聊天记录。';
+    $('factModal').classList.add('on');
+    $('factModal').setAttribute('aria-hidden', 'false');
+    setTimeout(function () { $('factKey').focus(); }, 50);
+  }
+
   function loadFacts() {
     kit('facts').then(function (d) {
       var box = $('factList'); box.textContent = '';
-      (d.facts || []).forEach(function (f) {
-        var r = el('div', 'krow');
-        r.appendChild(el('span', 'kmain', f.fact_key + '：' + f.value));
-        var del = el('button', 'del', '✕'); del.type = 'button';
+      var facts = d.facts || [];
+      if (!facts.length) {
+        box.appendChild(el('p', 'subtle', '还没有事实。点上面「添加一条事实」，例如「我的生日」「我母亲叫什么」。'));
+        return;
+      }
+      facts.forEach(function (f) {
+        var row = el('div', 'fact-row');
+        row.appendChild(el('div', 'fact-value', f.value));
+        row.appendChild(el('div', 'fact-keys', '问法：' + f.fact_key));
+        row.appendChild(el('div', 'fact-meta', factSourceLabel(f.source) + ' · ' + (f.confirmed_at || '')));
+        var acts = el('div', 'fact-actions');
+        var edit = el('button', 'mini-btn', '编辑'); edit.type = 'button';
+        edit.onclick = function () { openFactModal(f); };
+        var del = el('button', 'mini-btn danger', '停用'); del.type = 'button';
         del.onclick = function () {
           // 小抄是 0 token 直答的唯一来源，误删一条就会让整类问题掉进模型瞎猜。
           // 实测 2026-11-05：姓名条目被误停用后，「我叫什么」被答成「你叫庄」。
-          if (!window.confirm('停用这条小抄？\n云端数据不会删除，之后可以恢复。')) return;
-          post('facts', { fact_key: f.fact_key, remove: true }).then(loadFacts);
+          if (!window.confirm('停用「' + f.value + '」？\n停用后不再参与回答，但数据不删，可以撤销。')) return;
+          post('facts', { fact_key: f.fact_key, remove: true }).then(function () {
+            loadFacts(); loadArchive();
+            showFactToast('已停用：' + f.value, function () {
+              post('facts', {
+                fact_key: f.fact_key, value: f.value,
+                source: f.source || 'mobile_manual'
+              }).then(function () { loadFacts(); loadArchive(); showFactToast('已恢复'); });
+            });
+          }).catch(function (e) { window.alert('停用失败：' + (e && e.message)); });
         };
-        r.appendChild(del); box.appendChild(r);
+        acts.appendChild(edit); acts.appendChild(del);
+        row.appendChild(acts);
+        box.appendChild(row);
       });
-    }).catch(function () {});
+    }).catch(function (e) { $('factList').textContent = '读取失败：' + (e && e.message); });
   }
+
+  $('factAdd').addEventListener('click', function () { openFactModal(null); });
+  $('factClose').addEventListener('click', closeFactModal);
+  $('factCancel').addEventListener('click', closeFactModal);
+  $('factModal').addEventListener('click', function (e) { if (e.target === this) closeFactModal(); });
   $('factSave').addEventListener('click', function () {
     var k = $('factKey').value.trim(), v = $('factVal').value.trim();
-    if (!k || !v) return;
-    post('facts', { fact_key: k, value: v, source: 'mobile_manual' }).then(function () {
-      $('factKey').value = ''; $('factVal').value = ''; loadFacts(); loadArchive();
-    });
+    if (!k || !v) { window.alert('问法和答案都要填。'); return; }
+    var body = { fact_key: k, value: v, source: factEditingSource || 'mobile_manual' };
+    if (factEditingKey) body.old_key = factEditingKey;
+    post('facts', body).then(function () {
+      var wasEdit = !!factEditingKey;
+      closeFactModal();
+      $('factKey').value = ''; $('factVal').value = '';
+      factEditingKey = null; factEditingSource = 'mobile_manual';
+      loadFacts(); loadArchive();
+      showFactToast(wasEdit ? '已保存修改' : '已添加事实');
+    }).catch(function (e) { window.alert('保存失败：' + (e && e.message)); });
   });
 
   // ---------- 模型洞察：九种卡片，纯统计 ----------

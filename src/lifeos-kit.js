@@ -345,13 +345,14 @@ export async function correctionSave(env, body) {
 // ---------------------------------------------------------------- 一页小抄
 export async function pinnedList(env) {
   const rows = await all(env,
-    "SELECT fact_key, value, source, confirmed_at FROM pinned_facts WHERE active=1 ORDER BY confirmed_at");
+    "SELECT fact_key, value, source, confirmed_at FROM pinned_facts WHERE active=1 ORDER BY confirmed_at DESC");
   return { ok: true, facts: rows };
 }
 
 export async function pinnedSet(env, body) {
   const key = s(body.fact_key, 120).trim();
   const value = s(body.value, 1000).trim();
+  const oldKey = s(body.old_key, 120).trim();
   if (!key) return fail("key_required");
   if (body.remove) {
     // 必须校验 changes：旧版不校验，key 编码不对（例如中文被 GBK 发成乱码）
@@ -361,11 +362,24 @@ export async function pinnedSet(env, body) {
     return { ok: true, removed: changes > 0, changes };
   }
   if (!value) return fail("value_required");
+  const source = s(body.source || "manual", 120);
+  // 编辑时允许改「问法」：把旧主键原地换成新主键。
+  // 若新主键已被另一条 active 事实占用，明确 409，绝不覆盖别人的值。
+  if (oldKey && oldKey !== key) {
+    const exists = await one(env,
+      "SELECT fact_key FROM pinned_facts WHERE fact_key=? AND active=1", key);
+    if (exists) return fail("key_exists", 409, { fact_key: key });
+    const r = await run(env,
+      "UPDATE pinned_facts SET fact_key=?, value=?, source=?, confirmed_at=?, active=1 WHERE fact_key=?",
+      key, value, source, nowIso(), oldKey);
+    const changes = Number((r && r.meta && r.meta.changes) || 0);
+    if (changes > 0) return { ok: true, saved: true, updated: true };
+  }
   await run(env,
     "INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES (?,?,?,?,1) " +
     "ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, source=excluded.source, " +
     "confirmed_at=excluded.confirmed_at, active=1",
-    key, value, s(body.source || "manual", 120), nowIso());
+    key, value, source, nowIso());
   return { ok: true, saved: true };
 }
 

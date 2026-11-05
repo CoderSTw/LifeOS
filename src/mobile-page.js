@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T03:22Z";
+export const MOBILE_BUILD = "2026-11-05T03:43Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -258,7 +258,7 @@ body{
 .q-icon{
   flex:0 0 auto;width:13px;height:13px;display:flex;align-items:center;justify-content:center;
 }
-.q-icon svg{width:100%;height:100%;fill:var(--ink3);display:block}
+.q-icon svg{width:100%;height:100%;fill:currentColor;display:block}
 .q-name{
   flex:1;min-width:0;color:var(--ink);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -371,6 +371,8 @@ body{background:var(--bg)}
 .fold-inner{overflow:hidden;min-height:0}
 .fold.open>.fold-body{grid-template-rows:1fr}
 .fold.open .caret{transform:rotate(90deg)}
+.ext{font-size:13px;color:var(--ink3);line-height:1}
+#guideModal .modal-card{max-height:85vh}
 /* 9) 弹簧：抽屉零回弹，点击微弹 */
 .drawer{transition:transform .34s var(--spring-sheet)}
 .cc-btns .go,.send,.mini-btn{transition:transform .4s var(--spring-tap),background .18s ease,color .18s ease}
@@ -488,7 +490,7 @@ body{background:var(--bg)}
   <div class="drawer-h"><span>设置</span><button id="setClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="drawer-body">
     <div class="fold" id="guideFold">
-      <button class="fold-h" type="button" aria-expanded="false"><span>怎么用</span><span class="caret" aria-hidden="true"></span></button>
+      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>怎么用</span><span class="ext" aria-hidden="true">↗</span></button>
       <div class="fold-body"><div class="fold-inner"><div id="guideBody" class="md"><p class="subtle">加载中…</p></div></div>
       </div>
     </div>
@@ -947,7 +949,11 @@ body{background:var(--bg)}
       var box = el('div', 'cc');
       box.appendChild(el('div', 'cc-h', (c.kind === 'date_ambiguity' ? '日期可能有歧义' :
         c.kind === 'user_report' ? '你标记了不对' :
-        c.kind === 'fact_slice' ? '随机切片 · 点「对」同时进小抄和索引' : '随手翻到一条') + ' · #' + c.id));
+        c.kind === 'fact_slice' ? '我的原话切片 · 点「对」只进结构化索引'
+          : c.kind === 'date_ambiguity' ? '日期歧义 · 补录日不是事发日'
+          : c.kind === 'user_report' ? '你标记过的回答'
+          : c.kind === 'ui_change' ? '界面改动'
+          : '待确认') + ' · #' + c.id));
       box.appendChild(el('div', 'cc-h', '你当时说的原话'));
       var q = el('div', 'cc-quote', c.original_text || '（无）');
       box.appendChild(q);
@@ -1335,7 +1341,7 @@ body{background:var(--bg)}
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
-    guideFold: loadGuide, quotaFold: loadQuota, archiveFold: loadArchive,
+    quotaFold: loadQuota, archiveFold: loadArchive,
     bigFold: loadBigTasks, factFold: loadFacts, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
@@ -1344,6 +1350,8 @@ body{background:var(--bg)}
     var head = fold.querySelector('.fold-h');
     if (!head) return;
     head.addEventListener('click', function () {
+      // 「怎么用」不在抽屉里展开——指南太长，直接弹独立的阅读窗口
+      if (fold.id === 'guideFold') { openGuide(); return; }
       var open = !fold.classList.contains('open');
       fold.classList.toggle('open', open);
       head.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1380,12 +1388,12 @@ body{background:var(--bg)}
   // 提供商展示配置：各家官方 logo（矢量），统一浅灰、统一视觉尺寸
   // 顺序 = 调用优先级，DeepSeek 最后（付费兜底）
   var QUOTA_PROVIDERS = [
-    { key: 'zhipu', name: '智谱 GLM-4-Flash', icon: ICON_ZHIPU },
-    { key: 'modelscope', name: '魔搭 Qwen', icon: ICON_MODELSCOPE },
-    { key: 'siliconflow', name: '硅基流动 Qwen', icon: ICON_SILICONFLOW },
-    { key: 'openrouter', name: 'OpenRouter', icon: ICON_OPENROUTER },
-    { key: 'tencent', name: '腾讯 MiMo', icon: ICON_TENCENT },
-    { key: 'deepseek', name: 'DeepSeek', icon: ICON_DEEPSEEK }
+    { key: 'zhipu', name: '智谱 GLM-4-Flash', icon: ICON_ZHIPU, color: '#2D2D2D' },
+    { key: 'modelscope', name: '魔搭 Qwen', icon: ICON_MODELSCOPE, color: '#624AFF' },
+    { key: 'siliconflow', name: '硅基流动 Qwen', icon: ICON_SILICONFLOW, color: '#6E29F6' },
+    { key: 'openrouter', name: 'OpenRouter', icon: ICON_OPENROUTER, color: '#94A3B8' },
+    { key: 'tencent', name: '腾讯 MiMo', icon: ICON_TENCENT, color: '#0052D9' },
+    { key: 'deepseek', name: 'DeepSeek', icon: ICON_DEEPSEEK, color: '#5786FE' }
   ];
 
   var QUOTA_STORE = 'lifeos_quota_p_v1';
@@ -1430,6 +1438,7 @@ body{background:var(--bg)}
       var row = el('div', 'q-row');
 
       var ico = el('span', 'q-icon');
+      ico.style.color = p.color || '';
       ico.innerHTML = p.icon;
       row.appendChild(ico);
       row.appendChild(el('span', 'q-name', p.name));

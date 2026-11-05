@@ -487,6 +487,13 @@ export async function tryFactAnswer(env, question) {
 // ---------------------------------------------------------------- 确认卡
 const CARD_DAILY_LIMIT = 10;
 
+// 确认卡只从「用户自己的口水原话」里抽：回忆录的口述原话 / 段落索引 / 后来补记的经历。
+// 微信是双人聊天、账单/足迹/健康/Apple/OCR 是死数据，都不需要人确认；
+// 便签里混着论文草稿、党建总结、工资方案，也不适合自动推给人确认；
+// 分析报告是派生摘要，同样不作为切片来源。
+// 抽错源 = 每天让人确认一堆无关噪声（2026-11-05 Owner 投诉）。
+const CARD_SOURCE_WHERE = "category = '回忆录' AND title NOT LIKE '%分析报告%'";
+
 // 文件头元数据行：YAML front matter、会话/时间范围/涉及人物这类块。
 // 它们天生日期密集，旧逻辑「第一条含日期的行」必然选中它们，于是确认卡里
 // 全是「时间范围: 2026-06-19 ～ …」这种垃圾断言。
@@ -498,7 +505,21 @@ function isMetaLine(line) {
   // 实测遗漏形态是 "- 时间范围：…"（前面多一个 "- "）。
   const t = raw.replace(/^[\s|>*+\-]+/, "");
   if (/^(category|source|time_range|status|created|updated)\s*:/i.test(t)) return true;
-  return /^(会话|时间范围|涉及人物|涉及地点|涉及事件|情绪高点|关键词|原始文件|数据源|文件|生成时间|字数|条目数|总条数|清洗后消息数|参与者|并入时间|导出时间)\s*[:：]/.test(t);
+  return /^(会话|时间范围|涉及人物|涉及地点|涉及事件|情绪高点|关键词|原始文件|数据源|文件|生成时间|修改时间|字数|正文字数|文件夹|条目数|总条数|清洗后消息数|参与者|并入时间|导出时间)\s*[:：]/.test(t);
+}
+
+// 账单型行：数字多、中文少，或明显是还款/账单流水。
+// 这些是「死数据」，不该拿来让人点「对」——Owner 2026-11-05 明确要求。
+function looksLikeLedger(t) {
+  const s2 = String(t || "");
+  if (/欠款|还款|账单|余额|转账|分期|借款|贷款|信用卡|花呗|借呗|白条|还款日/.test(s2)) return true;
+  const cn = (s2.match(/[\u4e00-\u9fff]/g) || []).length;
+  const digits = (s2.match(/\d/g) || []).length;
+  return digits >= 12 && cn < 25;
+}
+
+function chineseLen(t) {
+  return (String(t || "").match(/[\u4e00-\u9fff]/g) || []).length;
 }
 
 function claimFromLine(line) {
@@ -513,52 +534,79 @@ function claimFromLine(line) {
   return null;
 }
 
-// 随机切片确认：不调模型抽事实，只挑"信息密度高"的片段给人看。
-// 优先含日期/金额的行，并带前后各两行上下文（单句脱离上下文最容易误判）。
+// 切片确认：只从「用户自己的话」里抽，不调模型。
+//   段落索引 → 每一条 P 行就是一段口述原话；
+//   便签     → 只取「未分类 / 备忘录」里的叙事句，读书笔记和事业单位资料跳过；
+//   其他     → 取一段有上下文的叙事行。
+// 账单流水（数字多、中文少，或含欠款/还款/余额等）一律不进确认池——那是死数据。
 // 人点一次「对」，只往结构化索引写一条；小抄不再自动增长（Owner 2026-11-05 定）。
 export async function factSliceSeed(env, max) {
   if (max <= 0) return 0;
   const docs = await all(env,
     "SELECT doc_id, path, title, category, content FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('system_status','correction','manual') " +
-    "AND (content LIKE '%登记%' OR content LIKE '%元%' OR content LIKE '%20__-__-__%') " +
+    "WHERE COALESCE(deleted_at,'')='' AND " + CARD_SOURCE_WHERE + " " +
     "ORDER BY RANDOM() LIMIT 10");
   let n = 0;
   for (const d of docs) {
     if (n >= max) break;
-    // 先滤掉文件头元数据，否则「第一条含日期/金额的行」永远落在 YAML 头上。
-    // 再滤掉表格行、纯 ASCII 行（邮件头/CSV）与「证据/特征/置信度」这类
-    // 分析报告自述行——它们不是人生事实，点「对」也沉淀不出可用索引。
-    const lines = String(d.content || "").split(/\n/)
-      .filter((l) => {
-        const t = l.trim();
-        if (t.length <= 10 || isMetaLine(t)) return false;
-        if (/^\|/.test(t)) return false;                       // 表格行
-        if (!/[\u4e00-\u9fff]/.test(t)) return false;           // 纯 ASCII（邮件头/时间戳）
-        if (/^\*{0,2}(证据|特征|置信度|判断|说明|备注|结论)\*{0,2}\s*[:：]/.test(t.replace(/^[\s|>*+\-]+/, ""))) return false;
-        if (/派生层|本档|导出包|不脱敏|文件头|并行会话|唯一留存副本|原目录/.test(t)) return false;
-        return true;
-      });
-    const idx = lines.findIndex((l) =>
-      /20\d{2}[-/]\d{1,2}[-/]\d{1,2}/.test(l) || /\d{3,9}(?:\.\d{2})?\s*元/.test(l));
-    if (idx < 0) continue;
-    const from = Math.max(0, idx - 2), to = Math.min(lines.length, idx + 3);
-    const slice = lines.slice(from, to).join("\n").slice(0, 700);
-    const claim = lines[idx].replace(/\*\*/g, "").replace(/^[\s|#>*+\-]+/, "").slice(0, 160);
-    // 断言里必须真有一个日期/金额，且不能只剩日期本身：
-    // 「2023-02-13（周一）」这种裸日期不值得让人点一次「对」。
-    if (!claim || (!/20\d{2}[-/]\d{1,2}[-/]\d{1,2}/.test(claim) && !/\d{3,9}(?:\.\d{2})?\s*元/.test(claim))) continue;
-    const rest = claim
-      .replace(/20\d{2}[-/]\d{1,2}[-/]\d{1,2}/g, "")
-      .replace(/[（）()\s:：,，.。\-—~～|]/g, "");
-    if (rest.length < 6) continue;
-    const dup = await one(env, "SELECT id FROM confirm_cards WHERE original_text=? LIMIT 1", slice);
-    if (dup) continue;
-    await run(env,
-      "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, doc_id, doc_path, status) " +
-      "VALUES ('fact_slice', ?, ?, ?, ?, ?, 'pending')",
-      slice, claim, "点「对」只写进结构化索引，不写小抄", d.doc_id, d.path);
-    n++;
+    const content = String(d.content || "");
+    const title = String(d.title || "");
+    const candidates = [];
+
+    if (/段落索引/.test(title)) {
+      // 口述原话索引：P 行本身就是用户的口水原话
+      for (const raw of content.split(/\n/)) {
+        const m = raw.trim().match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
+        if (!m) continue;
+        const claim = m[1].replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+        if (chineseLen(claim) < 12 || looksLikeLedger(claim)) continue;
+        candidates.push({ claim: claim.slice(0, 160), slice: claim.slice(0, 700) });
+      }
+    } else if (d.category === "便签") {
+      // 一条便签一个候选；只留生活类文件夹，跳过读书笔记/事业单位/歌词/APP
+      const parts = content.split(/\n(?=### \[\d+\])/);
+      for (const p of parts) {
+        if (!/^### \[\d+\]/.test(p.trim())) continue;
+        const folder = (p.match(/-\s*文件夹[:：]\s*(.+)/) || [])[1] || "";
+        if (!/未分类|备忘录/.test(folder)) continue;
+        const body = p.split(/\n/).map((x) => x.trim()).filter((x) =>
+          x && !isMetaLine(x) && !/^#{1,6}\s/.test(x) && !/^[-|]/.test(x) &&
+          !/^---$/.test(x) && /[\u4e00-\u9fff]/.test(x));
+        const picks = body.filter((x) => chineseLen(x) >= 15 && !looksLikeLedger(x));
+        if (!picks.length) continue;
+        // 取这条便签里最长的一句做断言，原文只给正文（去掉文件夹/修改时间等元数据）
+        picks.sort((a, b) => b.length - a.length);
+        candidates.push({ claim: picks[0].slice(0, 160), slice: body.join("\n").slice(0, 700) });
+      }
+    } else {
+      const lines = content.split(/\n/).map((x) => x.trim()).filter((t) =>
+        t.length > 10 && !isMetaLine(t) && !/^\[锚点\]/.test(t) && !/^#{1,6}\s/.test(t) &&
+        !/^\|/.test(t) && /[\u4e00-\u9fff]/.test(t) &&
+        !/^\*{0,2}(证据|特征|置信度|判断|说明|备注|结论)\*{0,2}\s*[:：]/.test(t.replace(/^[\s|>*+\-]+/, "")));
+      for (let i = 0; i < lines.length; i++) {
+        const claim = lines[i].replace(/\*\*/g, "").replace(/^[\s|#>*+\-]+/, "").slice(0, 160);
+        if (chineseLen(claim) < 15 || looksLikeLedger(claim)) continue;
+        const from = Math.max(0, i - 2), to = Math.min(lines.length, i + 3);
+        candidates.push({ claim, slice: lines.slice(from, to).join("\n").slice(0, 700) });
+      }
+    }
+
+    // 打散候选顺序，避免每天总是同一批切片
+    for (let k = candidates.length - 1; k > 0; k--) {
+      const j = Math.floor(Math.random() * (k + 1));
+      const tmp = candidates[k]; candidates[k] = candidates[j]; candidates[j] = tmp;
+    }
+    for (const c of candidates) {
+      if (n >= max) break;
+      if (!c.claim || !c.slice) continue;
+      const dup = await one(env, "SELECT id FROM confirm_cards WHERE original_text=? LIMIT 1", c.slice);
+      if (dup) continue;
+      await run(env,
+        "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, doc_id, doc_path, status) " +
+        "VALUES ('fact_slice', ?, ?, ?, ?, ?, 'pending')",
+        c.slice, c.claim, "点「对」只写进结构化索引，不写小抄", d.doc_id, d.path);
+      n++;
+    }
   }
   return n;
 }
@@ -575,7 +623,7 @@ export async function confirmSeed(env) {
   // 来源一：补录/记录日期型歧义（"青岛买房"那类幻觉的根因）
   const docs = await all(env,
     "SELECT doc_id, path, title, content FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('system_status','correction','manual') " +
+    "WHERE COALESCE(deleted_at,'')='' AND " + CARD_SOURCE_WHERE + " " +
     "AND (content LIKE '%补录%' OR content LIKE '%记录于%') ORDER BY updated DESC LIMIT 8");
   const added = [];
 
@@ -602,27 +650,9 @@ export async function confirmSeed(env) {
     }
   }
 
-  // 来源二：随机抽检旧记录（抓 AI 自信但错得离谱的）。
-  // 从正文中段随机取 400 字窗口；旧版固定 substr(content,1,180) 必然落在
-  // YAML 文件头上，AI 断言只能是「这条还准吗？」这种界面文案。
-  if (need > 0) {
-    const old = await all(env,
-      "SELECT doc_id, path, title, substr(content, 1 + (abs(random()) % MAX(1, LENGTH(content) - 400)), 400) AS excerpt " +
-      "FROM documents " +
-      "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('system_status','correction','manual') " +
-      "AND LENGTH(content) > 1000 ORDER BY RANDOM() LIMIT 12");
-    for (const d of old) {
-      if (need <= 0) break;
-      const dup = await one(env, "SELECT id FROM confirm_cards WHERE original_text=? LIMIT 1", d.excerpt);
-      if (dup) continue;
-      await run(env,
-        "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, doc_id, doc_path, status) " +
-        "VALUES ('random_audit', ?, ?, ?, ?, ?, 'pending')",
-        d.excerpt, "这条还准吗？", "随机翻到的旧记录，只核对不改原文", d.doc_id, d.path);
-      added.push("random_audit");
-      need--;
-    }
-  }
+  // 不再生产 random_audit 卡：随机窗口会把「文件夹/修改时间」这种元数据
+  // 当成原话推给人确认（2026-11-05 实测）。要抽检，用「上一条不对」主动报。
+  // 确认池只留：fact_slice（自己的口述/便签切片）、date_ambiguity、user_report、ui_change。
   return { ok: true, added: added.length, kinds: added };
 }
 

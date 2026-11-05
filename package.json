@@ -9,7 +9,8 @@
     "restore_drill": "node scripts/v60-restore.mjs",
     "manual": "node scripts/build-manual.mjs && node scripts/build-changelog.mjs",
     "reconcile": "node scripts/v60-reconcile.mjs",
-    "changelog": "node scripts/build-changelog.mjs"
+    "changelog": "node scripts/build-changelog.mjs",
+    "changelog:draft": "node scripts/draft_changelog.mjs"
   },
   "keywords": [],
   "author": "",

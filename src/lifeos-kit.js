@@ -1246,10 +1246,15 @@ export async function uiConfigSet(env, body) {
 }
 // 使用指南：存在 documents(category='manual')，改完上传即生效，不用部署
 export async function guideGet(env) {
+  // 带上 doc_id 与 path：scripts/push_manual.mjs 要靠它找回库里那一篇，
+  // 不然同步只能猜路径，猜错就会造出第二份手册。
   const d = await one(env,
-    "SELECT title, content, COALESCE(updated_at, updated) AS updated_at FROM documents " +
+    "SELECT doc_id, title, path, content, COALESCE(updated_at, updated) AS updated_at FROM documents " +
     "WHERE category='manual' AND COALESCE(deleted_at,'')='' ORDER BY updated_at DESC LIMIT 1");
-  return { ok: true, guide: d ? { title: d.title, content: d.content, updated_at: d.updated_at } : null };
+  return { ok: true, guide: d ? {
+    doc_id: d.doc_id, title: d.title, path: d.path,
+    content: d.content, updated_at: d.updated_at
+  } : null };
 }
 
 // 改界面不直接落库：先攒一张确认卡，人点了「对」才真正写 ui_config

@@ -10,9 +10,9 @@
 | 阶段 | 一句话 | 验收 |
 |---|---|---|
 | Phase 0 UI | 底部从五枚等权按钮变成「1 个输入框 + 1 枚 AI 模式胶囊 + 1 枚 ＋」，设置页分四组，模型与角色进一个底部面板。 | 线上 DOM 实测：旧 `#modelSel/#maskSel` 已不存在，`#modeChip/#plusChip/#modeSheet/#plusSheet` 存在，分组为 常用 / 档案与数据 / 事实与洞察 / 界面与接入。 |
-| Phase 0b 理解层 | 新 `src/intent.js`：规范化 → 规则分类（0 token）→ 低置信才叫免费模型，一次调用同时返回意图 + 检索词 + 复述；四条出路 query/record/ask/task 分别执行；回答上方挂「我理解成…」，点一下可改判重发。 | 线上 10 句 **9/10 正确**（验收线 ≥8）；本地 15 句规则层 15/15；其中 5 句因低置信才产生模型调用，平均 1.4s。 |
+| Phase 0b 理解层 | 新 `src/intent.js`：规范化 → 规则分类（0 token）→ 低置信才叫免费模型，一次调用同时返回意图 + 检索词 + 复述；四条出路 query/record/ask/task 分别执行；回答上方挂「我理解成…」，点一下可改判重发。 | 线上 10 句 **10/10 正确**（验收线 ≥8；强制重判同样 10/10）；本地 15 句规则层 15/15；5 句因低置信才产生模型调用，平均 1.4s、缓存命中 0.45s。单测 `tests/v3-pipeline.test.mjs` 12 项通过，已并入 `npm test`。 |
 | Phase 1 写入流水线 | 记一笔统一走 `recordUtterance()`：规范化文本 → 幂等键（客户端 operation_id 或服务端内容哈希）→ `lifeos_inbox.idempotency_key UNIQUE` 落 L0 → 原话同批写进会话流水；L1 抽取仍由每 10 分钟的 inbox 整理器做。 | 同 operation_id 二次提交返回 `duplicate=true`（HTTP 200，不再新增行）。 |
-| Phase 2 混合召回 | 新 `src/chunk-index.js` + migration 0028：正文切成 ≤900 字的段，段内做 bigram 预分词喂 FTS5（external-content + 触发器），BM25 与关键词密度召回合并，并把出处精确到「第 N—M 字」。 | 已索引 **26,950 段 / 431 篇（97%）**；MATCH「文化宫 / 庄谨瑜 / 金色港湾 / 板胡 / 新乡县」各命中 5 段，单次 280—370ms；实问「金色港湾在哪」返回 5 条带字区间引用。 |
+| Phase 2 混合召回 | 新 `src/chunk-index.js` + migration 0028：正文切成 ≤900 字的段，段内做 bigram 预分词喂 FTS5（external-content + 触发器），BM25 与关键词密度召回合并，并把出处精确到「第 N—M 字」。 | 全库 40,390 段 / 445 篇（100%）建成；MATCH 六组关键词各命中 5 段，300—780ms；实问「金色港湾在哪」返回 5 条带字区间引用；`/api/kit/search` 结果也带上「第 N—M 字」。 |
 | Phase 3-A 冲突与回滚 | `facts/conflicts` 找出同义问法指向不同答案的事实组；`facts/rollback` 把 pinned_fact_versions 里任一历史版本重新立为当前值（记新账本，不抹旧账）。 | 冲突组当前 0；回滚不存在的版本正确返回 404（顺带修掉 kit 把 Response 再包一层导致 404→200 的老 bug）。 |
 | Phase 3-B 跨设备会话 | `chat_logs` 加 `session_id / msg_key`，手机端每次对话后推 `session/save`，新设备本机没记录时自动 `session/load` 拉回。 | 同一会话二次推送实际新增 0 行，拉回 2 条。 |
 | Phase 3-C 成本面板 | `/api/cost` 汇总 `daily_cost` + `lifeos_ai_usage`，预算默认改成 **¥0.50/天**（可用 `MODEL_DAILY_BUDGET_RMB` 覆盖），设置页新增「今日成本」；model-router 现在每次调用（含失败）都写一行用量台账。 | 面板显示 上限 0.50 / 已用 0.03 / 今日 7 次（成功 7）/ 按家拆分，与真实调用一致。 |
@@ -29,7 +29,7 @@
 1. **向量召回没做**。D1 有 ANN/`vectorize()` 能力，但 3.9 万个段意味着 ~2 万次嵌入子请求、
    单次 Worker 调用撞 D1 语句预算，回填要跑一整天，收益不确定。
    先把 bigram + BM25 这条路做扎实，向量列进下一轮，并保留 `doc_chunks` 作为将来的嵌入单位。
-2. **索引还差 14 篇没建完**，全是最大的那几篇（最大 916,201 字）。
+2. **超大文档要小批切**：一次 300—600 段会撞 Worker CPU 预算，返回 503；改成每次 60 段 + KV 游标续跑后，最终 445 篇全部建完（40,390 段）。这条经验写进了 `scripts/build_index_loop.mjs`。
    现象：单篇一次切完会撞 Worker CPU 预算，返回 503。
    处理：改成 KV 游标续跑（`chunk_index:cursor`），每次 120 段；回填脚本遇到非 200 立即停，不再空转烧额度。
 3. **手机端 `/m/api/ai-chat/stream` 没用手机密钥实测**。本会话的浏览器里没有存手机访问密钥，
@@ -79,6 +79,6 @@
 ## 四、生产状态快照（本轮结束时）
 
 - Worker：`lifeos-mvp`，本轮最后一次部署后 `MOBILE_BUILD = 2026-11-05T06:20Z`。
-- D1：migration 0028 已执行；`doc_chunks` 26,950 行 / 431 篇；`documents` 445 篇、3,574 万字。
+- D1：migration 0028 已执行；`doc_chunks` 40,390 行 / 445 篇（全覆盖）；`documents` 445 篇、3,574 万字；库体积约 330 MB。
 - 付费预算：¥0.50/天（代码默认，可用 `MODEL_DAILY_BUDGET_RMB` 覆盖），当日已用 ¥0.03。
 - 测试数据已清理：acceptance 写入的 inbox / chat_logs / system_tasks 行全部删除。

@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs && node tests/ai-gateway.test.mjs && node tests/ai-provider.test.mjs && node tests/ai-resources.test.mjs && node tests/v51-credibility.test.mjs && node tests/v51-tools.test.mjs && node tests/v51-review.test.mjs && node tests/v51-archive.test.mjs && node tests/v60-authority.test.mjs && node tests/personal-facts.test.mjs && node scripts/manual-check.mjs",
+    "test": "node tests/assistant-relevance.test.mjs && node tests/assistant-read.test.mjs && node tests/ai-gateway.test.mjs && node tests/ai-provider.test.mjs && node tests/ai-resources.test.mjs && node tests/v51-credibility.test.mjs && node tests/v51-tools.test.mjs && node tests/v51-review.test.mjs && node tests/v51-archive.test.mjs && node tests/v60-authority.test.mjs && node tests/v3-pipeline.test.mjs && node tests/personal-facts.test.mjs && node scripts/manual-check.mjs",
     "backup": "node scripts/v60-dump.mjs && node scripts/v60-schema-export.mjs",
     "restore_drill": "node scripts/v60-restore.mjs",
     "manual": "node scripts/build-manual.mjs",

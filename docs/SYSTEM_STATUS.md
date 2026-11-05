@@ -1115,8 +1115,9 @@ GET /api/ai/router     # 需 Bearer token；返回 budget: { limit_rmb, spent_to
 数据库（migration 0028，已对生产执行）：`doc_chunks` + `doc_chunks_fts`（FTS5，含三个同步触发器）、
 `chat_logs.session_id / msg_key` 及唯一索引。写入幂等不新建表，复用 `lifeos_inbox.idempotency_key UNIQUE`。
 
-验收数字：意图分类线上 **9/10**（规则层本地 15/15）；分段索引 **26,950 段 / 431 篇（97%）**，
-MATCH 280—370ms；幂等重发返回 `duplicate=true` 且不新增行；会话二次推送实际新增 0 行；
+验收数字：意图分类线上 **10/10**（规则层本地 15/15，单测 12 项并入 `npm test`）；
+分段索引 **40,390 段 / 445 篇（100%）**，MATCH 300—780ms；
+幂等重发返回 `duplicate=true` 且不新增行；会话二次推送实际新增 0 行；
 成本面板 ¥0.03 / ¥0.50、今日 7 次调用（含按家拆分）。
 
 细节与遗留（向量召回、14 篇超大文档未建完、手册文案过期、12 条改进点）见

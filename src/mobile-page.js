@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T04:58Z";
+export const MOBILE_BUILD = "2026-11-05T06:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -116,8 +116,62 @@ body{
   flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
   padding:8px 12px calc(10px + var(--safe-b));
 }
-/* 底部一排五枚：模型 / 角色 / 增补 / 反馈 / 任务对话 */
-.ctrlrow{display:flex;gap:6px;padding:2px 0 8px;align-items:stretch}
+/* 底部：1 主输入 + 1 枚模式胶囊 + 一枚「＋」（Phase 0 重排） */
+.ctrlrow{display:flex;gap:8px;padding:2px 0 8px;align-items:center}
+.mode-chip{
+  display:flex;align-items:center;gap:6px;max-width:62%;
+  border:1px solid var(--line);border-radius:999px;background:var(--card);
+  color:var(--ink2);font-family:inherit;font-size:12.5px;line-height:1;padding:7px 12px;
+  cursor:pointer;outline:none;white-space:nowrap;overflow:hidden;
+}
+.mode-chip:active{background:var(--soft)}
+.mode-chip .mc-dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
+.mode-chip .mc-dot.paid{background:var(--yellow)}
+.mode-chip .mc-name{color:var(--ink);font-weight:var(--fw-strong)}
+.mode-chip .mc-sep{color:var(--ink3)}
+.mode-chip .mc-caret{color:var(--ink3);font-size:10px;margin-left:2px}
+.spacer{flex:1}
+.plus-chip{
+  flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);
+  background:var(--card);color:var(--ink2);font-size:18px;line-height:1;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+}
+.plus-chip:active{background:var(--soft)}
+/* 底部动作面板（＋ 与 AI 模式共用） */
+.sheet{
+  position:fixed;left:0;right:0;bottom:0;z-index:65;transform:translateY(102%);
+  transition:transform .34s var(--spring-sheet);
+  background:var(--float);border-radius:18px 18px 0 0;
+  box-shadow:0 -8px 30px rgba(20,22,28,.14);
+  padding:6px 16px calc(14px + var(--safe-b));max-height:76vh;overflow-y:auto;
+}
+.sheet.on{transform:translateY(0)}
+.sheet-grab{width:38px;height:4px;border-radius:999px;background:var(--soft);margin:4px auto 8px}
+.sheet-h{font-size:12px;color:var(--ink3);padding:12px 2px 4px;font-weight:var(--fw-strong)}
+.sheet-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 2px;border-bottom:1px solid var(--line);font-size:14.5px;color:var(--ink);
+  cursor:pointer;background:none;border-left:0;border-right:0;border-top:0;width:100%;
+  font-family:inherit;text-align:left;
+}
+.sheet-row:last-child{border-bottom:0}
+.sheet-row .sr-sub{font-size:12px;color:var(--ink3);margin-top:2px}
+.sheet-row .sr-check{color:var(--blue);font-size:15px;flex:0 0 auto}
+.sheet-row.on{color:var(--blue)}
+/* 理解条 */
+.und{display:inline-flex;align-items:center;gap:6px;margin-bottom:6px}
+.und-tag{
+  font-size:11px;color:var(--ink2);background:var(--soft);border-radius:999px;
+  padding:3px 9px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;
+}
+.und-tag.on{background:var(--blue);color:#fff}
+.cite{font-size:11.5px;color:var(--ink3);margin-top:6px;cursor:pointer;text-decoration:underline dotted}
+/* 设置分组 */
+.set-group{
+  font-size:11.5px;color:var(--ink3);letter-spacing:.06em;
+  padding:18px 0 2px;font-weight:var(--fw-strong);
+}
+.set-group:first-child{padding-top:2px}
 .sel-wrap{position:relative;flex:1;min-width:0;display:flex}
 .ctl-btn{
   flex:1;min-width:0;border:1px solid var(--line);border-radius:11px;background:var(--card);
@@ -153,6 +207,12 @@ body{
   transition:opacity .2s;z-index:30;
 }
 .scrim.on{opacity:1;pointer-events:auto}
+/* 面板用的遮罩要盖过抽屉（z 65），比对话遮罩更深一点 */
+.scrim2{
+  position:fixed;inset:0;background:rgba(20,22,28,.32);opacity:0;pointer-events:none;
+  transition:opacity .2s;z-index:64;
+}
+.scrim2.on{opacity:1;pointer-events:auto}
 .drawer{
   position:fixed;top:0;right:0;bottom:0;width:86%;max-width:400px;background:var(--card);
   transform:translateX(102%);transition:transform .24s cubic-bezier(.22,.61,.36,1);
@@ -455,27 +515,15 @@ body{background:var(--bg)}
 
 <div class="dock">
   <div class="ctrlrow">
-    <span class="sel-wrap">
-      <select id="modelSel" class="ctl-btn" aria-label="模型">
-        <option value="auto">免费接口</option>
-        <option value="glm-5.3-flash">GLM-5.3-Flash</option>
-        <option value="glm-5.3-flashx">GLM-5.3-FlashX</option>
-        <option value="deepseek">DeepSeek</option>
-      </select>
-    </span>
-    <span class="sel-wrap">
-      <select id="maskSel" class="ctl-btn" aria-label="角色">
-        <option value="default">默契老友</option>
-        <option value="analyst">理智分析师</option>
-        <option value="coach">心理教练</option>
-        <option value="intimate">私密教练</option>
-        <option value="bazi">八字命理师</option>
-        <option value="clone">我的口吻</option>
-      </select>
-    </span>
-    <button id="btnUpload" class="ctl-btn" type="button">增补文件</button>
-    <button id="btnWrong" class="ctl-btn" type="button">上一条不对</button>
-    <button id="btnTaskChat" class="ctl-btn primary" type="button">任务对话</button>
+    <button id="btnMode" class="mode-chip" type="button" aria-haspopup="dialog">
+      <span class="mc-dot" id="modeDot"></span>
+      <span class="mc-name" id="modeModel">免费接口</span>
+      <span class="mc-sep">·</span>
+      <span id="modeMask">默契老友</span>
+      <span class="mc-caret">⌄</span>
+    </button>
+    <span class="spacer"></span>
+    <button id="btnPlus" class="plus-chip" type="button" aria-label="更多操作" aria-haspopup="dialog">＋</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
@@ -578,6 +626,16 @@ body{background:var(--bg)}
   </div>
 </div>
 
+<div id="sheetScrim" class="scrim2"></div>
+<div id="modeSheet" class="sheet" aria-hidden="true">
+  <div class="sheet-grab"></div>
+  <div id="modeSheetBody"></div>
+</div>
+<div id="plusSheet" class="sheet" aria-hidden="true">
+  <div class="sheet-grab"></div>
+  <div id="plusSheetBody"></div>
+</div>
+
 <aside id="taskDrawer" class="drawer" aria-hidden="true">
   <div class="drawer-h"><span>任务队列</span><button id="taskClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="task-tabs" role="tablist">
@@ -591,6 +649,7 @@ body{background:var(--bg)}
 <aside id="setDrawer" class="drawer left" aria-hidden="true">
   <div class="drawer-h"><span>设置</span><button id="setClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="drawer-body">
+    <div class="set-group">常用</div>
     <div class="fold" id="guideFold">
       <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>怎么用</span><span class="ext" aria-hidden="true">↗</span></button>
       <div class="fold-body"><div class="fold-inner"><div id="guideBody" class="md"><p class="subtle">加载中…</p></div></div>
@@ -608,6 +667,18 @@ body{background:var(--bg)}
       </div>
     </div>
 
+    <div class="fold" id="costFold">
+      <button class="fold-h" type="button" aria-expanded="false">
+        <span>今日成本</span>
+        <span class="caret" aria-hidden="true"></span>
+      </button>
+      <div class="fold-body"><div class="fold-inner">
+        <div id="costBox"><p class="quiet">加载中…</p></div>
+      </div>
+      </div>
+    </div>
+
+    <div class="set-group">档案与数据</div>
     <div class="fold" id="archiveFold">
       <button class="fold-h" type="button" aria-expanded="false"><span>档案库</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
@@ -636,6 +707,7 @@ body{background:var(--bg)}
       </div>
     </div>
 
+    <div class="set-group">事实与洞察</div>
     <div class="fold" id="factFold">
       <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>一页小抄</span><span class="ext" aria-hidden="true">↗</span></button>
       <div class="fold-body"><div class="fold-inner"><p class="subtle">打开管理你的核心事实（0 token 直答的来源）。</p></div>
@@ -668,6 +740,7 @@ body{background:var(--bg)}
       </div>
     </div>
 
+    <div class="set-group">界面与接入</div>
     <div class="fold" id="moduleFold">
       <button class="fold-h" type="button" aria-expanded="false"><span>模块开关</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner"><div id="moduleSwitches"></div></div>
@@ -727,6 +800,10 @@ body{background:var(--bg)}
 
   var KEY_STORE = 'lifeos_key_v1';
   var MODEL_STORE = 'lifeos_model_pref_v1';
+  var MASK_STORE = 'lifeos_mask_v1';
+  var MOD_STORE = 'lifeos_modules_v1';
+  var SESSION_STORE = 'lifeos_session_v1';
+  var MASK_MODULE = { intimate: 'intimate', bazi: 'bazi', socratic: 'socratic', analyst: 'socratic' };
   var CHAT_STORE = 'lifeos_chat_v1';
   var chatHistory = [];
   try { chatHistory = JSON.parse(localStorage.getItem(CHAT_STORE) || '[]') || []; } catch (e) { chatHistory = []; }
@@ -739,10 +816,19 @@ body{background:var(--bg)}
 
   var activeKey = '';
   var modelPref = 'auto';
+  var maskPref = 'default';
   var busy = false;
+  // 跨设备会话号：本机第一次打开时生成，之后换手机 / 电脑都用它把聊天拉回来。
+  var sessionId = '';
 
   try { activeKey = localStorage.getItem(KEY_STORE) || ''; } catch (e) {}
   try { modelPref = localStorage.getItem(MODEL_STORE) || 'auto'; } catch (e) {}
+  try { maskPref = localStorage.getItem(MASK_STORE) || 'default'; } catch (e) {}
+  try { sessionId = localStorage.getItem(SESSION_STORE) || ''; } catch (e) {}
+  if (!sessionId) {
+    sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
+  }
 
   // ---------- 工具 ----------
   function el(tag, cls, text) {
@@ -759,7 +845,10 @@ body{background:var(--bg)}
   function saveChat() {
     try {
       var tail = chatHistory.slice(-80).map(function (m) {
-        return { r: m.r, t: String(m.t || '').slice(0, 8000), meta: String(m.meta || '').slice(0, 200) };
+        return { r: m.r, t: String(m.t || '').slice(0, 8000), meta: String(m.meta || '').slice(0, 200),
+          und: String(m.und || '').slice(0, 120), uq: String(m.uq || '').slice(0, 300),
+          k: m.k || ('l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+          cites: (m.cites || []).slice(0, 3) };
       });
       localStorage.setItem(CHAT_STORE, JSON.stringify(tail));
     } catch (e) {}
@@ -801,20 +890,126 @@ body{background:var(--bg)}
       d.setAttribute('aria-hidden', 'true');
     });
     scrim.classList.remove('on');
+    closeSheets();
   }
   scrim.addEventListener('click', closeDrawers);
   $('taskClose').addEventListener('click', closeDrawers);
   $('setClose').addEventListener('click', closeDrawers);
 
-  // ---------- 模型：单按钮原生选择器（点开像默契老友） ----------
-  var MODEL_VALUES = ['auto', 'glm-5.3-flash', 'glm-5.3-flashx', 'deepseek'];
-  var modelSel = $('modelSel');
-  modelSel.value = MODEL_VALUES.indexOf(modelPref) >= 0 ? modelPref : 'auto';
-  modelPref = modelSel.value;
-  modelSel.addEventListener('change', function () {
-    modelPref = this.value || 'auto';
-    try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
-  });
+  // ---------- AI 模式：一枚胶囊开一个面板（模型 + 角色两节） ----------
+  // Owner 2026-11-05：五枚等权按钮「抓不住主要矛盾」。
+  // 现在的层级是：输入框（主）→ 模式胶囊（唯一的设置入口）→ ＋（低频动作）。
+  var MODELS = [
+    { v: 'auto', name: '免费接口', sub: '不花钱，优先用它', free: true },
+    { v: 'glm-5.3-flash', name: 'GLM-5.3-Flash', sub: '付费 · 主力', free: false },
+    { v: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', sub: '付费 · 备用', free: false },
+    { v: 'deepseek', name: 'DeepSeek', sub: '付费 · 长文与方案', free: false }
+  ];
+  var MASKS_UI = [
+    { v: 'default', name: '默契老友', sub: '说话直接，不客套' },
+    { v: 'analyst', name: '理智分析师', sub: '讲证据、讲逻辑' },
+    { v: 'coach', name: '心理教练', sub: '先接住情绪，再讲办法' },
+    { v: 'intimate', name: '私密教练', sub: '需要打开「私密」模块' },
+    { v: 'bazi', name: '八字命理师', sub: '需要打开「命理」模块' },
+    { v: 'clone', name: '我的口吻', sub: '照你说话的样子回' }
+  ];
+  var MODEL_VALUES = MODELS.map(function (m) { return m.v; });
+  if (MODEL_VALUES.indexOf(modelPref) < 0) modelPref = 'auto';
+
+  function findModel(v) {
+    for (var i = 0; i < MODELS.length; i++) if (MODELS[i].v === v) return MODELS[i];
+    return MODELS[0];
+  }
+  function findMask(v) {
+    for (var i = 0; i < MASKS_UI.length; i++) if (MASKS_UI[i].v === v) return MASKS_UI[i];
+    return MASKS_UI[0];
+  }
+  function renderModeChip() {
+    var m = findModel(modelPref), k = findMask(maskPref);
+    $('modeModel').textContent = m.name;
+    $('modeMask').textContent = k.name;
+    $('modeDot').className = 'mc-dot' + (m.free ? '' : ' paid');
+  }
+
+  // ---------- 底部面板（AI 模式 / ＋ 共用一套开合） ----------
+  var sheetScrim = $('sheetScrim');
+  var openSheet = null;
+  function closeSheets() {
+    if (openSheet) { openSheet.classList.remove('on'); openSheet.setAttribute('aria-hidden', 'true'); }
+    openSheet = null;
+    sheetScrim.classList.remove('on');
+  }
+  function showSheet(node) {
+    closeSheets();
+    openSheet = node;
+    node.classList.add('on');
+    node.setAttribute('aria-hidden', 'false');
+    sheetScrim.classList.add('on');
+  }
+  sheetScrim.addEventListener('click', closeSheets);
+
+  function sheetRow(title, sub, onPick, checked) {
+    var b = el('button', 'sheet-row' + (checked ? ' on' : ''), '');
+    b.type = 'button';
+    var left = el('div');
+    left.appendChild(el('div', '', title));
+    if (sub) left.appendChild(el('div', 'sr-sub', sub));
+    b.appendChild(left);
+    if (checked) b.appendChild(el('span', 'sr-check', '✓'));
+    b.addEventListener('click', function () { closeSheets(); onPick(); });
+    return b;
+  }
+
+  function openModeSheet() {
+    var body = $('modeSheetBody');
+    body.textContent = '';
+    body.appendChild(el('div', 'sheet-h', '用哪个模型'));
+    MODELS.forEach(function (m) {
+      body.appendChild(sheetRow(m.name, m.sub, function () {
+        modelPref = m.v;
+        try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
+        renderModeChip();
+      }, m.v === modelPref));
+    });
+    body.appendChild(el('div', 'sheet-h', '用哪种口气'));
+    MASKS_UI.forEach(function (k) {
+      body.appendChild(sheetRow(k.name, k.sub, function () {
+        maskPref = k.v;
+        try { localStorage.setItem(MASK_STORE, maskPref); } catch (e) {}
+        renderModeChip();
+        var need = MASK_MODULE[maskPref];
+        var mods = {};
+        try { mods = JSON.parse(localStorage.getItem(MOD_STORE) || '{}') || {}; } catch (e) {}
+        if (need && !mods[need]) setConn('角色：' + k.name + '（要在「模块开关」里打开才生效）');
+      }, k.v === maskPref));
+    });
+    showSheet($('modeSheet'));
+  }
+  $('btnMode').addEventListener('click', openModeSheet);
+  renderModeChip();
+
+  // ---------- 「＋」面板：低频动作收在这儿，不占主界面 ----------
+  function openPlusSheet() {
+    var body = $('plusSheetBody');
+    body.textContent = '';
+    body.appendChild(sheetRow('增补文件', '选文件即入库，原文一字不改', function () {
+      $('fileInput').click();
+    }));
+    body.appendChild(sheetRow('任务对话', '描述要电脑做的活儿，先出方案进「待完成」', function () {
+      openTaskChat();
+    }));
+    body.appendChild(sheetRow('上一条不对', '放进「待确认」，不用解释前因后果', function () {
+      markWrong();
+    }));
+    body.appendChild(sheetRow('一页小抄', '改一条核心事实，回答立刻跟着变', function () {
+      openFactsModal();
+    }));
+    body.appendChild(sheetRow('任务队列', '待确认 / 待完成 / 已完成', function () {
+      openDrawer(taskDrawer); loadTasks();
+    }));
+    showSheet($('plusSheet'));
+  }
+  $('btnPlus').addEventListener('click', openPlusSheet);
 
   // ---------- 消息渲染 ----------
   function hideEmpty() {
@@ -831,27 +1026,61 @@ body{background:var(--bg)}
     if (!noSave) remember({ r: 'u', t: String(text || '') });
   }
 
-  function addAi(text, sources, meta, noSave) {
+  // 理解条：每条回答上面先说「我把它当成什么」，判错了当场点回来。
+  // 参照 ChatGPT / Claude 的意图回显，加上「一处可点 = 一次纠正」的最小闭环。
+  var INTENT_RETRY = { query: '查档案', record: '记一笔', ask: '聊观点', task: '派任务' };
+  function addAi(text, sources, meta, noSave, info) {
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
     b.appendChild(el('span', 'label', 'LifeOS'));
+    info = info || {};
+
+    if (info.understanding) {
+      var und = el('div', 'und');
+      var tag = el('span', 'und-tag', '我理解成：' + info.understanding);
+      tag.title = '判错了？点这里换成别的做法';
+      var lastQ = info.question || '';
+      tag.addEventListener('click', function () {
+        Array.prototype.forEach.call(und.querySelectorAll('.und-tag'), function (x) {
+          x.className = 'und-tag';
+        });
+        tag.className = 'und-tag on';
+        ['query', 'ask', 'record', 'task'].forEach(function (iv) {
+          if (und.querySelector('[data-i=' + iv + ']')) return;
+          var t2 = el('span', 'und-tag', '改成' + INTENT_RETRY[iv]);
+          t2.setAttribute('data-i', iv);
+          t2.addEventListener('click', function () {
+            if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
+            handleSend(lastQ, { forceIntent: iv });
+          });
+          und.appendChild(t2);
+        });
+      });
+      und.appendChild(tag);
+      b.appendChild(und);
+    }
+
     var body = el('div');
     body.textContent = text || '';
     b.appendChild(body);
 
-    // 来源卡片暂时不渲染：用户现在不需要，后端仍在返回 sources，随时可以开回来。
-    // 需要恢复时把下面这段的 SHOW_SOURCES 改成 true 即可。
-    var SHOW_SOURCES = false;
-    if (SHOW_SOURCES && sources && sources.length) {
-      var box = el('div', 'src');
-      sources.forEach(function (s) {
-        var card = el('div', 'src-card');
-        card.appendChild(el('div', 'st', s.title || '未命名资料'));
-        if (s.snippet) card.appendChild(el('div', 'ss', s.snippet));
-        box.appendChild(card);
+    // 出处：Phase 2 之后能精确到「第几段、多少字」，点一下直接看原文。
+    if (info.cites && info.cites.length) {
+      info.cites.slice(0, 3).forEach(function (c) {
+        var line = el('div', 'cite', '出处：' + (c.title || '未命名资料') +
+          (c.where ? ' · ' + c.where : ''));
+        if (c.doc_id) line.addEventListener('click', function () { openDoc(c.doc_id, c.title); });
+        b.appendChild(line);
       });
-      b.appendChild(box);
+    }
+    // 任务方案：默认折起来，想看再点开，别把对话流撑爆。
+    if (info.plan) {
+      var det = document.createElement('details');
+      var sum = el('summary', 'cite', '查看任务方案（' + (info.task_id ? '#' + info.task_id : '') + '）');
+      var pre = el('div', 'cc-quote', info.plan);
+      det.appendChild(sum); det.appendChild(pre);
+      b.appendChild(det);
     }
     if (meta) b.appendChild(el('div', 'meta', meta));
 
@@ -878,7 +1107,9 @@ body{background:var(--bg)}
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
-    if (!noSave) remember({ r: 'a', t: String(text || ''), meta: meta || '' });
+    if (!noSave) remember({ r: 'a', t: String(text || ''), meta: meta || '',
+      und: info.understanding || '', uq: info.question || '',
+      cites: (info.cites || []).slice(0, 3) });
   }
 
   function addNote(text) {
@@ -924,26 +1155,39 @@ body{background:var(--bg)}
     sendBtn.disabled = !!on;
   }
 
-  function handleSend() {
+  // 发送：textOverride 用来支持「改判后重发同一句」。
+  // operation_id 每次新生成：同一句话被用户手动重发算同一次意图，
+  // 但网络重试要用同一个键才幂等——所以键挂在最后一次待发送的消息上。
+  var pendingOp = '';
+  function handleSend(textOverride, opts) {
     if (busy) return;
-    var text = (input.value || '').trim();
+    opts = opts || {};
+    var text = typeof textOverride === 'string' && textOverride ? textOverride : (input.value || '').trim();
     if (!text) return;
     if (!activeKey) { openDrawer(setDrawer); setConn('请先输入访问密钥'); return; }
 
-    input.value = '';
-    input.style.height = 'auto';
-    addUser(text);
+    if (typeof textOverride !== 'string') {
+      input.value = '';
+      input.style.height = 'auto';
+      addUser(text);
+      pendingOp = 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    }
+    var op = pendingOp;
     setBusy(true);
     showTyping();
 
     streamOrApi('/m/api/ai-chat/stream', {
       method: 'POST',
-      body: JSON.stringify({ content: text, model_preference: modelPref, mask: maskPref })
+      body: JSON.stringify({
+        content: text, model_preference: modelPref, mask: maskPref,
+        session_id: sessionId, operation_id: op, force_intent: opts.forceIntent || ''
+      })
     }).then(function (d) {
       setBusy(false);
       hideTyping();
       if (d.type === 'record') {
         addNote(d.msg || '已存入云端起居注。');
+        pushSession();
         return;
       }
       var meta = '';
@@ -951,7 +1195,11 @@ body{background:var(--bg)}
         meta = d.model_label + (d.elapsed_ms ? ' · ' + (d.elapsed_ms / 1000).toFixed(1) + 's' : '');
         if (d.degraded) meta += ' · 已自动降级';
       }
-      addAi(d.answer || '（没有生成内容）', d.sources, meta);
+      var info = { understanding: d.understanding, question: text,
+        cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
+        plan: d.plan || '', task_id: d.task_id || 0 };
+      addAi(d.answer || '（没有生成内容）', d.sources, meta, false, info);
+      pushSession();
     }).catch(function (e) {
       setBusy(false);
       hideTyping();
@@ -959,7 +1207,7 @@ body{background:var(--bg)}
     });
   }
 
-  sendBtn.addEventListener('click', handleSend);
+  sendBtn.addEventListener('click', function () { handleSend(); });
   input.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -981,22 +1229,6 @@ body{background:var(--bg)}
     i.type = type || 'text'; i.placeholder = placeholder;
     return i;
   }
-
-  var MASK_STORE = 'lifeos_mask_v1';
-  var MOD_STORE = 'lifeos_modules_v1';
-  var maskPref = 'default';
-  try { maskPref = localStorage.getItem(MASK_STORE) || 'default'; } catch (e) {}
-  $('maskSel').value = maskPref;
-  var MASK_MODULE = { intimate: 'intimate', bazi: 'bazi', socratic: 'socratic', analyst: 'socratic' };
-  $('maskSel').addEventListener('change', function () {
-    maskPref = this.value;
-    try { localStorage.setItem(MASK_STORE, maskPref); } catch (e) {}
-    var name = this.options[this.selectedIndex].text;
-    var need = MASK_MODULE[maskPref];
-    var m = {};
-    try { m = JSON.parse(localStorage.getItem(MOD_STORE) || '{}') || {}; } catch (e) {}
-    setConn('角色：' + name + (need && !m[need] ? '（可在「模块开关」里打开）' : ''));
-  });
 
   // ---------- 任务抽屉：三页签 ----------
   var allTasks = [], allCards = [], taskTab = 'confirm';
@@ -1075,7 +1307,6 @@ body{background:var(--bg)}
     $('taskChatModal').classList.remove('on');
     $('taskChatModal').setAttribute('aria-hidden', 'true');
   }
-  $('btnTaskChat').addEventListener('click', openTaskChat);
   $('taskChatClose').addEventListener('click', closeTaskChat);
   $('taskChatCancel').addEventListener('click', closeTaskChat);
   $('taskChatModal').addEventListener('click', function (e) { if (e.target === this) closeTaskChat(); });
@@ -1401,7 +1632,6 @@ body{background:var(--bg)}
     });
     if (files.length) st.textContent = '正在上传…';
   }
-  $('btnUpload').addEventListener('click', function () { $('fileInput').click(); });
   $('upPick').addEventListener('click', function () { $('fileInput').click(); });
   $('fileInput').addEventListener('change', function () {
     if (this.files && this.files.length) uploadFiles(this.files);
@@ -1479,22 +1709,45 @@ body{background:var(--bg)}
     $('factsModal').setAttribute('aria-hidden', 'false');
     loadFacts();
   }
+  // 历史 = 可以退回的版本列表（Zep/Graphiti 的时序事实）。
+  // 原来只把账本打给人看，改错了只能重打一遍；现在每一版配一个「回滚」。
   function openFactHistory(f) {
     kit('facts/history?key=' + encodeURIComponent(f.fact_key)).then(function (d) {
       var rows = d.history || [];
       $('resTitle').textContent = '事实历史：' + String(f.value || '').slice(0, 40);
-      var lines = rows.map(function (h) {
+      var box = $('resBody'); box.textContent = '';
+      if (!rows.length) {
+        box.textContent = '暂无历史版本（迁移前的旧条目只保留当前值）。';
+      }
+      rows.forEach(function (h) {
         var ev = h.event === 'add' ? '新增'
           : h.event === 'update' ? '改值'
           : h.event === 'rename' ? '改名'
           : h.event === 'remove' ? '停用'
-          : (h.event || '变更');
-        var when = h.valid_from || h.created_at || '';
-        var val = String(h.value || '').slice(0, 160);
-        return when + ' · ' + ev + '：' + val + (h.source ? '（' + factSourceLabel(h.source) + '）' : '');
+          : (h.event === 'rollback' ? '回滚' : (h.event || '变更'));
+        var line = el('div', 'krow');
+        var main = el('div', 'kmain');
+        main.textContent = (h.valid_from || h.created_at || '') + ' · ' + ev + '：' +
+          String(h.value || '（空）').slice(0, 120) +
+          (h.source ? '（' + factSourceLabel(h.source) + '）' : '');
+        line.appendChild(main);
+        if (h.id && String(h.value || '').trim() && h.event !== 'remove') {
+          var btn = el('button', 'mini-btn', '回滚');
+          btn.type = 'button';
+          btn.addEventListener('click', function () {
+            if (!window.confirm('把「' + f.fact_key + '」退回这一版？\n' + String(h.value).slice(0, 80))) return;
+            btn.disabled = true;
+            post('facts/rollback', { fact_key: f.fact_key, version_id: h.id })
+              .then(function () {
+                closeResultModal(); closeFactsModal(); loadFacts();
+                setConn('已回滚到 ' + (h.valid_from || ''));
+              })
+              .catch(function (e) { btn.disabled = false; window.alert('回滚失败：' + (e && e.message)); });
+          });
+          line.appendChild(btn);
+        }
+        box.appendChild(line);
       });
-      if (!lines.length) lines = ['暂无历史版本（迁移前的旧条目只保留当前值）。'];
-      $('resBody').textContent = lines.join('\n\n');
       $('resModal').classList.add('on');
     }).catch(function (e) { window.alert('读取历史失败：' + (e && e.message)); });
   }
@@ -1509,6 +1762,19 @@ body{background:var(--bg)}
     kit('facts').then(function (d) {
       var box = $('factList'); box.textContent = '';
       var facts = d.facts || [];
+      // 冲突检测：同义问法指向不同答案 = 自相矛盾，先把矛盾摊开给人看。
+      kit('facts/conflicts').then(function (c) {
+        var n = (c && c.count) || 0;
+        if (!n) return;
+        var warn = el('p', 'subtle', '有 ' + n + ' 组同义问法指向不同答案，先核对：');
+        box.appendChild(warn);
+        (c.conflicts || []).slice(0, 6).forEach(function (x) {
+          var t = x.items.map(function (i) {
+            return i.fact_key + '=' + String(i.value).slice(0, 30);
+          }).join(' ｜ ');
+          box.appendChild(el('p', 'fact-keys', '「' + x.token + '」：' + t));
+        });
+      }).catch(function () {});
       if (!facts.length) {
         box.appendChild(el('p', 'subtle', '还没有事实。点上面「添加一条事实」，例如「我的生日」「我母亲叫什么」。'));
         return;
@@ -1682,7 +1948,8 @@ body{background:var(--bg)}
   renderSwitches();
 
   // ---------- 「上一条不对」→ 生成确认卡 ----------
-  $('btnWrong').addEventListener('click', function () {
+  // 从「＋」面板调用；函数声明是提升的，所以前面的面板可以先用它。
+  function markWrong() {
     var msgs = chat.querySelectorAll('.msg');
     var lastUser = '', lastAi = '';
     for (var i = 0; i < msgs.length; i++) {
@@ -1694,12 +1961,12 @@ body{background:var(--bg)}
     post('cards', { action: 'report', content: lastUser, claim: lastAi })
       .then(function () { setConn('已放进「待确认」，有空点一下就行。'); loadTasks(); })
       .catch(function (e) { setConn('标记失败：' + (e && e.message)); });
-  });
+  }
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
     quotaFold: loadQuota, archiveFold: loadArchive,
-    bigFold: loadBigTasks, insightFold: loadInsights,
+    bigFold: loadBigTasks, insightFold: loadInsights, costFold: loadCost,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
   };
@@ -1834,6 +2101,53 @@ body{background:var(--bg)}
         applyQuota(p.key, { reachable: false });
       });
     });
+  }
+
+  // ---------- 今日成本 + 分段索引 ----------
+  // 付费预算是 Owner 定的硬口径（每天五毛），所以同时给已花 / 上限 / 剩余 / 近 7 天。
+  function loadCost() {
+    var box = $('costBox'); box.textContent = '';
+    if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
+    api('/m/api/cost').then(function (c) {
+      var spent = Number(c.spent_today_rmb || 0), limit = Number(c.budget_rmb || 0.5);
+      var head = el('div', 'krow');
+      head.appendChild(el('div', 'kmain', '今日付费 ' + spent.toFixed(2) + ' 元 / 上限 ' + limit.toFixed(2) + ' 元'));
+      head.appendChild(el('div', 'knum', Math.round((c.used_ratio || 0) * 100) + '%'));
+      box.appendChild(head);
+      box.appendChild(el('p', 'subtle', '剩 ' + Number(c.remaining_rmb || 0).toFixed(2) +
+        ' 元 · 今天调用 ' + (c.calls_today || 0) + ' 次（成功 ' + (c.ok_today || 0) + '）' +
+        (c.paid_allowed ? '' : ' · 已到上限，只走免费模型')));
+      var t = (c.trend7 || []).map(function (x) {
+        return String(x.date).slice(5) + ' ' + Number(x.spent).toFixed(2);
+      });
+      if (t.length) box.appendChild(el('p', 'subtle', '近 7 天：' + t.join(' · ')));
+      if ((c.by_provider || []).length) {
+        box.appendChild(el('p', 'subtle', '按家：' + c.by_provider.map(function (b) {
+          return b.provider + ' ' + b.n + ' 次';
+        }).join(' · ')));
+      }
+      box.appendChild(el('p', 'subtle', c.note || ''));
+    }).catch(function (e) { box.appendChild(el('p', 'subtle', '成本读不到：' + (e && e.message))); });
+
+    kit('index/status').then(function (st) {
+      var row = el('div', 'krow');
+      row.appendChild(el('div', 'kmain', '分段索引 ' + (st.coverage || 0) + '%（' +
+        (st.indexed_docs || 0) + '/' + (st.total_docs || 0) + ' 篇 · ' + (st.chunks || 0) + ' 段）'));
+      box.appendChild(row);
+      if ((st.pending_docs || 0) > 0) {
+        var btn = el('button', 'mini-btn', '再建一批');
+        btn.type = 'button';
+        btn.addEventListener('click', function () {
+          btn.disabled = true; btn.textContent = '建索引中…';
+          post('index/build', { max_chunks: 400 }).then(function (d) {
+            btn.disabled = false;
+            btn.textContent = (d && d.done) ? '已建完' : '继续建';
+            loadCost();
+          }).catch(function () { btn.disabled = false; btn.textContent = '再建一批'; loadCost(); });
+        });
+        box.appendChild(btn);
+      }
+    }).catch(function () {});
   }
 
   $('btnSettings').addEventListener('click', function () {
@@ -2204,14 +2518,43 @@ body{background:var(--bg)}
     chatHistory.forEach(function (m) {
       if (!m) return;
       if (m.r === 'u') addUser(m.t, true);
-      else if (m.r === 'a') addAi(m.t, null, m.meta || '', true);
+      else if (m.r === 'a') addAi(m.t, null, m.meta || '', true,
+        { understanding: m.und, question: m.uq, cites: m.cites });
     });
     chat.scrollTop = chat.scrollHeight;
+  }
+
+  // ---------- 跨设备会话：本机没有记录时，从云端把上次对话拉回来 ----------
+  function pullSession() {
+    if (chatHistory.length || !activeKey) return;
+    api('/m/api/session/load?session_id=' + encodeURIComponent(sessionId) + '&limit=40', { method: 'GET' })
+      .then(function (d) {
+        var ms = (d && d.messages) || [];
+        if (!ms.length) return;
+        hideEmpty();
+        ms.forEach(function (m) {
+          if (m.r === 'u') addUser(m.t, false);
+          else addNote(m.t);
+        });
+        setConn('已同步云端会话（' + ms.length + ' 条）');
+      })
+      .catch(function () {});
+  }
+  function pushSession() {
+    if (!activeKey || !chatHistory.length) return;
+    if (pushSession.timer) clearTimeout(pushSession.timer);
+    pushSession.timer = setTimeout(function () {
+      api('/m/api/session/save', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId, messages: chatHistory.slice(-40) })
+      }).catch(function () {});
+    }, 2500);
   }
 
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
+    setTimeout(pullSession, 1200);
   } else {
     setConn('未连接，请先输入访问密钥');
     openDrawer(setDrawer);

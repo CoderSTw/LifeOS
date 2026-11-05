@@ -128,6 +128,11 @@
   见 `docs/CORE_INDEX_PLAN.md`；构建以**桌面离线**为主，线上只做发布与验收。
   同日已上线的护栏：所有 LIKE 词过 `likeSafe()` 按字节截断（超长问法不再被 SQL 打死）+ 7 条测试。
   **D1 FTS 那条路已判定为"每问都计量的工具，不是缓存"**，方案 A（小表）只在 B 验收不达标时启用。
+- P0-1 前置（已上线 2026-11-05 深夜）：**流水层退出检索**。上传清单实测 155 篇逐条微信聊天/账单逐笔
+  占全库字节 91%（53.0/58.3 MB），是命中率与传输量的共同病根。Owner 决定**一篇不删**、只做分层：
+  先只看提纯层（250 篇 5.3 MB），命中 <2 才自动带上流水补扫并在回答下方注明。
+  开关 `RAW_STREAM_SEARCHABLE=1`、单次 `include_raw=1`；测试 7 项，`npm test` 138 绿，部署 `2013d270`。
+  明天 KV 倒排**只建提纯层**，体积与 `len_max` 都因此宽松一档，大文档相关的坑直接消失。
 - P0-3 写入幂等：**已完成 2026-11-05**——`recordUtterance()` 用 `lifeos_inbox.idempotency_key UNIQUE`
   做 Stripe 式幂等；`taskIntake()` 用 KV 存「规范化原文哈希 → 任务号」一天；会话推送用 `msg_key` 唯一索引。
 - P1-1 会话跨设备：**已完成 2026-11-05**——`chat_logs.session_id / msg_key` + `/api(+/m/api)/session/save|load|list`，

@@ -568,13 +568,24 @@ export async function factSliceSeed(env, max) {
     const candidates = [];
 
     if (/段落索引/.test(title)) {
-      // 口述原话索引：P 行本身就是用户的口水原话
-      for (const raw of content.split(/\n/)) {
-        const m = raw.trim().match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
+      // 口述原话索引：P 行是用户的口水原话；切片带前后各 2 行上下文，
+      // 否则卡片里「原文」和「AI 挑出的那句」是同一句，人看不出哪句是哪句。
+      const rawLines = content.split(/\n/);
+      for (let i = 0; i < rawLines.length; i++) {
+        const m = rawLines[i].trim().match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
         if (!m) continue;
         const claim = m[1].replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
         if (chineseLen(claim) < 12 || looksLikeLedger(claim)) continue;
-        candidates.push({ claim: claim.slice(0, 160), slice: claim.slice(0, 700) });
+        const ctx = [];
+        for (let j = Math.max(0, i - 2); j <= Math.min(rawLines.length - 1, i + 2); j++) {
+          const raw = rawLines[j].trim();
+          const pm = raw.match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
+          if (pm) { ctx.push(pm[1].replace(/\*\*/g, "").trim()); continue; }
+          if (/^\[锚点\]/.test(raw) || /^#{1,6}\s/.test(raw) || isMetaLine(raw)) continue;
+          if (!/[\u4e00-\u9fff]/.test(raw)) continue;
+          ctx.push(raw.replace(/\*\*/g, "").replace(/^[\s|#>*+\-]+/, "").trim());
+        }
+        candidates.push({ claim: claim.slice(0, 160), slice: ctx.join("\n").slice(0, 700) });
       }
     } else if (d.category === "便签") {
       // 一条便签一个候选；只留生活类文件夹，跳过读书笔记/事业单位/歌词/APP
@@ -724,16 +735,24 @@ export async function confirmDecide(env, body) {
   let value = "";
   let predicate = "人工确认片段";
   let indexed = true;
-  if (action === "accept") {
+  if (action === "accept" || action === "supplement") {
     if (c.kind === "fact_slice") {
       value = s(c.ai_claim, 1000);           // 卡片高亮的那一行才是断言
     } else if (c.kind === "date_ambiguity") {
       value = s(c.original_text, 1000);      // 断言的是「这段原文里的日期是补录日」
       predicate = "补录日期（非事发）";
-    } else {
+    } else if (action === "accept") {
       // random_audit：只表示「这条旧记录仍然可信」，不是一条新事实；
       // user_report：只表示「那条回答不对」，也不该反向写事实。
       indexed = false;
+    }
+    if (action === "supplement") {
+      const sup = s(body.supplement, 1000).trim();
+      if (!sup) return fail("supplement_required");
+      if (!value) value = s(c.original_text || c.ai_claim, 1000);
+      value = value + "（补充：" + sup + "）";
+      predicate = "人工确认片段（含补充）";
+      indexed = true;
     }
   } else if (action === "edit") {
     value = s(body.edit, 1000).trim();
@@ -759,7 +778,9 @@ export async function confirmDecide(env, body) {
   await confirmSeed(env);
   return {
     ok: true, accepted: true, indexed,
-    note: indexed ? "已写入结构化索引（不写小抄）" : "已确认，本卡不产生事实条目"
+    note: indexed
+      ? (action === "supplement" ? "已补充并写入结构化索引" : "已写入结构化索引（不写小抄）")
+      : "已确认，本卡不产生事实条目"
   };
 }
 

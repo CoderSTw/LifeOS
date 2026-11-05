@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T03:51Z";
+export const MOBILE_BUILD = "2026-11-05T03:57Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -116,23 +116,50 @@ body{
   flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
   padding:8px 12px calc(10px + var(--safe-b));
 }
-/* 原生选择器：模型 + 角色，iPhone 设置页那种两枚并排 */
-.ctrlrow{display:flex;gap:8px;padding:2px 0 8px}
-.ctl-sel{
-  flex:1;min-width:0;border:1px solid var(--line);background:var(--bg);color:var(--ink);
-  font-family:inherit;font-size:14px;line-height:1.2;
-  padding:9px 10px;border-radius:12px;outline:none;
+/* 液态玻璃控件：模型胶囊 + 角色/动作按钮 */
+.glass-pills{
+  display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch;
 }
-.ctl-sel:focus{border-color:var(--blue);background:var(--card)}
-/* 两个动作：并排、等宽、低存在感 */
-.actrow{display:flex;gap:8px;padding:0 0 8px}
-.act{
-  flex:1;border:0;background:var(--soft);color:var(--ink2);
-  font-family:inherit;font-size:13px;padding:9px 8px;border-radius:12px;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;gap:5px;
+.glass-pills::-webkit-scrollbar{display:none}
+.glass-pill{
+  flex:0 0 auto;border:1px solid rgba(255,255,255,.9);border-radius:999px;
+  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
+  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
+  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
+  color:var(--ink2);font-family:inherit;font-size:12.5px;padding:7px 13px;
+  white-space:nowrap;cursor:pointer;transition:transform .2s ease,box-shadow .2s ease;
 }
-.act:active{background:var(--line)}
-.act-ico{font-size:15px;line-height:1;color:var(--ink3)}
+.glass-pill.on{
+  background:linear-gradient(180deg,rgba(77,107,254,.98),rgba(77,107,254,.84));
+  border-color:rgba(255,255,255,.55);color:#fff;font-weight:600;
+  box-shadow:0 8px 20px rgba(77,107,254,.26),0 1px 0 rgba(255,255,255,.35) inset;
+}
+.glass-row{display:flex;gap:8px;padding:0 0 8px;align-items:stretch}
+.glass-select-wrap{position:relative;flex:1;min-width:0;display:flex}
+.glass-select{
+  flex:1;min-width:0;appearance:none;-webkit-appearance:none;outline:none;
+  border:1px solid rgba(255,255,255,.9);border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
+  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
+  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
+  color:var(--ink2);font-family:inherit;font-size:12.5px;
+  padding:9px 24px 9px 8px;text-align:center;
+}
+.glass-select-wrap::after{
+  content:'⌄';position:absolute;right:9px;top:50%;transform:translateY(-60%);
+  font-size:12px;color:var(--ink3);pointer-events:none;
+}
+.glass-act{
+  flex:1;border:1px solid rgba(255,255,255,.9);border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,255,255,.52));
+  box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 6px 16px rgba(20,22,28,.07);
+  backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);
+  color:var(--ink2);font-family:inherit;font-size:12.5px;padding:9px 6px;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;
+  white-space:nowrap;transition:transform .2s ease;
+}
+.glass-pill:active,.glass-act:active{transform:scale(.97)}
 .composer{display:flex;align-items:flex-end;gap:8px}
 #input{
   flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--ink);
@@ -318,8 +345,14 @@ body{
 /* 确认卡 */
 .cc{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
 .cc-h{font-size:12px;color:var(--ink3);margin-bottom:6px}
-.cc-quote{background:var(--soft);border-radius:8px;padding:9px 10px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.cc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.cc-head .cc-h{margin:0}
+.cc-skip{border:0;background:none;color:var(--ink3);font-family:inherit;font-size:12px;padding:2px 4px;cursor:pointer}
+.cc-src{font-size:11px;color:var(--ink3);margin:6px 0 4px;word-break:break-all}
+.cc-quote{background:var(--soft);border-radius:8px;padding:9px 10px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto}
+.cc-hit{background:rgba(77,107,254,.14);color:var(--ink);border-radius:3px;padding:0 2px;font-weight:600}
 .cc-claim{border:0.5px solid #85B7EB;border-radius:8px;padding:9px 10px;font-size:13px;color:var(--blue);margin-top:8px;line-height:1.6}
+.cc-hint{font-size:11.5px;color:var(--ink3);margin-top:6px;line-height:1.5}
 .cc-btns{display:flex;gap:8px;margin-top:10px}
 .cc-btns button{flex:1;font-family:inherit;font-size:13px;padding:8px 4px;border-radius:8px;border:0.5px solid var(--line);background:transparent;color:var(--ink2);cursor:pointer}
 .cc-btns .go{border-color:var(--blue);background:var(--blue);color:#fff}
@@ -448,25 +481,25 @@ body{background:var(--bg)}
 </main>
 
 <div class="dock">
-  <div class="ctrlrow">
-    <select id="modelSel" class="ctl-sel" aria-label="模型">
-      <option value="auto">免费接口</option>
-      <option value="glm-5.3-flash">GLM-5.3-Flash</option>
-      <option value="glm-5.3-flashx">GLM-5.3-FlashX</option>
-      <option value="deepseek">DeepSeek</option>
-    </select>
-    <select id="maskSel" class="ctl-sel" aria-label="角色">
-      <option value="default">默契老友</option>
-      <option value="analyst">理智分析师</option>
-      <option value="coach">心理教练</option>
-      <option value="intimate">私密教练</option>
-      <option value="bazi">八字命理师</option>
-      <option value="clone">我的口吻</option>
-    </select>
+  <div id="modelPills" class="glass-pills" role="group" aria-label="模型">
+    <button class="glass-pill" type="button" data-model="auto">免费接口</button>
+    <button class="glass-pill" type="button" data-model="glm-5.3-flash">GLM-5.3-Flash</button>
+    <button class="glass-pill" type="button" data-model="glm-5.3-flashx">GLM-5.3-FlashX</button>
+    <button class="glass-pill" type="button" data-model="deepseek">DeepSeek</button>
   </div>
-  <div class="actrow">
-    <button id="btnUpload" class="act" type="button"><span class="act-ico">＋</span>增补文件</button>
-    <button id="btnWrong" class="act" type="button"><span class="act-ico">↺</span>上一条不对</button>
+  <div class="glass-row">
+    <span class="glass-select-wrap">
+      <select id="maskSel" class="glass-select" aria-label="角色">
+        <option value="default">默契老友</option>
+        <option value="analyst">理智分析师</option>
+        <option value="coach">心理教练</option>
+        <option value="intimate">私密教练</option>
+        <option value="bazi">八字命理师</option>
+        <option value="clone">我的口吻</option>
+      </select>
+    </span>
+    <button id="btnUpload" class="glass-act" type="button">＋ 增补文件</button>
+    <button id="btnWrong" class="glass-act" type="button">↺ 上一条不对</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
@@ -504,6 +537,20 @@ body{background:var(--bg)}
     <div class="modal-foot">
       <button id="factCancel" class="btn ghost" type="button">取消</button>
       <button id="factSave" class="btn" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="cardModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span id="cardModalTitle">补充上下文</span><button id="cardClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <p class="subtle" id="cardModalHint"></p>
+      <textarea id="cardModalText" rows="4" placeholder="补充一句背景，例如：这是 2011 年在花园村中学发生的事。"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button id="cardCancel" class="btn ghost" type="button">取消</button>
+      <button id="cardSave" class="btn" type="button">保存并确认</button>
     </div>
   </div>
 </div>
@@ -761,15 +808,24 @@ body{background:var(--bg)}
   $('taskClose').addEventListener('click', closeDrawers);
   $('setClose').addEventListener('click', closeDrawers);
 
-  // ---------- 模型：原生下拉（顺序：免费接口 / GLM-5.3-Flash / FlashX / DeepSeek） ----------
+  // ---------- 模型：液态玻璃胶囊（顺序：免费接口 / GLM-5.3-Flash / FlashX / DeepSeek） ----------
   var MODEL_VALUES = ['auto', 'glm-5.3-flash', 'glm-5.3-flashx', 'deepseek'];
-  var modelSel = $('modelSel');
-  modelSel.value = MODEL_VALUES.indexOf(modelPref) >= 0 ? modelPref : 'auto';
-  modelPref = modelSel.value;
-  modelSel.addEventListener('change', function () {
-    modelPref = this.value || 'auto';
-    try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
-  });
+  if (MODEL_VALUES.indexOf(modelPref) < 0) modelPref = 'auto';
+  function paintModelPills() {
+    var list = document.querySelectorAll('#modelPills .glass-pill');
+    for (var i = 0; i < list.length; i++) {
+      list[i].classList.toggle('on', list[i].getAttribute('data-model') === modelPref);
+    }
+  }
+  var modelPills = document.querySelectorAll('#modelPills .glass-pill');
+  for (var i = 0; i < modelPills.length; i++) {
+    modelPills[i].addEventListener('click', function () {
+      modelPref = this.getAttribute('data-model') || 'auto';
+      try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
+      paintModelPills();
+    });
+  }
+  paintModelPills();
 
   // ---------- 消息渲染 ----------
   function hideEmpty() {
@@ -994,12 +1050,66 @@ body{background:var(--bg)}
     return row;
   }
 
-  function decideCard(id, action, edit) {
-    post('cards', { id: id, action: action, edit: edit || '' }).then(function () {
+  function decideCard(id, action, edit, supplement) {
+    post('cards', {
+      id: id, action: action,
+      edit: edit || '', supplement: supplement || ''
+    }).then(function () {
       allCards = allCards.filter(function (c) { return c.id !== id; });
       renderTasks();
     }).catch(function (e) { window.alert('操作失败：' + (e && e.message)); });
   }
+
+  function cardKindLabel(kind) {
+    if (kind === 'fact_slice') return '我的原话切片';
+    if (kind === 'date_ambiguity') return '日期有歧义';
+    if (kind === 'user_report') return '你标记了不对';
+    if (kind === 'ui_change') return '界面改动';
+    return '待确认';
+  }
+
+  // 原文里高亮 AI 挑出的那句，解决「哪句是哪句」。
+  function renderQuote(box, text, claim) {
+    box.textContent = '';
+    var s = String(text || '');
+    var c = String(claim || '').trim();
+    var idx = c && c.length >= 2 ? s.indexOf(c) : -1;
+    if (idx < 0) { box.textContent = s || '（无）'; return; }
+    if (idx > 0) box.appendChild(document.createTextNode(s.slice(0, idx)));
+    box.appendChild(el('mark', 'cc-hit', c));
+    if (idx + c.length < s.length) box.appendChild(document.createTextNode(s.slice(idx + c.length)));
+  }
+
+  var cardModalCard = null, cardModalMode = 'supplement';
+  function closeCardModal() {
+    $('cardModal').classList.remove('on');
+    $('cardModal').setAttribute('aria-hidden', 'true');
+  }
+  function openCardModal(c, mode) {
+    cardModalCard = c; cardModalMode = mode;
+    $('cardModalTitle').textContent = mode === 'supplement' ? '补充上下文' : '修改这句';
+    $('cardModalHint').textContent = mode === 'supplement'
+      ? '补充一句背景，会和原文一起写入结构化索引；保存即确认。'
+      : '把 AI 想记成的那句改成你的说法；保存即确认。';
+    $('cardModalText').value = mode === 'edit' ? (c.ai_claim || '') : '';
+    $('cardModal').classList.add('on');
+    $('cardModal').setAttribute('aria-hidden', 'false');
+    setTimeout(function () { $('cardModalText').focus(); }, 50);
+  }
+  $('cardClose').addEventListener('click', closeCardModal);
+  $('cardCancel').addEventListener('click', closeCardModal);
+  $('cardModal').addEventListener('click', function (e) { if (e.target === this) closeCardModal(); });
+  $('cardSave').addEventListener('click', function () {
+    var v = $('cardModalText').value.trim();
+    if (!v) {
+      window.alert(cardModalMode === 'supplement' ? '请补充一句上下文。' : '请填写修改后的内容。');
+      return;
+    }
+    var c = cardModalCard, mode = cardModalMode;
+    closeCardModal();
+    if (mode === 'supplement') decideCard(c.id, 'supplement', '', v);
+    else decideCard(c.id, 'edit', v, '');
+  });
 
   function renderCards() {
     if (!allCards.length) {
@@ -1008,28 +1118,36 @@ body{background:var(--bg)}
     }
     allCards.forEach(function (c) {
       var box = el('div', 'cc');
-      box.appendChild(el('div', 'cc-h', (c.kind === 'date_ambiguity' ? '日期可能有歧义' :
-        c.kind === 'user_report' ? '你标记了不对' :
-        c.kind === 'fact_slice' ? '我的原话切片 · 点「对」只进结构化索引'
-          : c.kind === 'date_ambiguity' ? '日期歧义 · 补录日不是事发日'
-          : c.kind === 'user_report' ? '你标记过的回答'
-          : c.kind === 'ui_change' ? '界面改动'
-          : '待确认') + ' · #' + c.id));
-      box.appendChild(el('div', 'cc-h', '你当时说的原话'));
-      var q = el('div', 'cc-quote', c.original_text || '（无）');
-      box.appendChild(q);
-      box.appendChild(el('div', 'cc-h', c.kind === 'fact_slice' ? '从片段里挑出的一句' : '系统想记成'));
-      box.appendChild(el('div', 'cc-claim', c.ai_claim || '这条还准吗？'));
-      var btns = el('div', 'cc-btns');
-      var b1 = el('button', '', '不对');
-      b1.onclick = function () { decideCard(c.id, 'reject'); };
-      var b2 = el('button', '', '改成…');
-      b2.onclick = function () {
-        var v = window.prompt('改成什么？以你写的为准：', c.ai_claim || '');
-        if (v && v.trim()) decideCard(c.id, 'edit', v.trim());
+      var head = el('div', 'cc-head');
+      head.appendChild(el('div', 'cc-h', cardKindLabel(c.kind) + ' · #' + c.id));
+      var skip = el('button', 'cc-skip', '忽略'); skip.type = 'button';
+      skip.onclick = function () {
+        if (!window.confirm('忽略这张卡？不会写入索引。')) return;
+        decideCard(c.id, 'reject');
       };
-      var b3 = el('button', 'go', '对，记住');
-      b3.onclick = function () { decideCard(c.id, 'accept'); };
+      head.appendChild(skip);
+      box.appendChild(head);
+
+      var src = String(c.doc_path || '').split(/[\\/]/).pop();
+      if (src) box.appendChild(el('div', 'cc-src', '来源：' + src));
+
+      box.appendChild(el('div', 'cc-h',
+        '原文上下文' + (c.kind === 'fact_slice' ? '（高亮的是 AI 挑出的那句）' : '')));
+      var q = el('div', 'cc-quote');
+      renderQuote(q, c.original_text, c.ai_claim);
+      box.appendChild(q);
+
+      box.appendChild(el('div', 'cc-h', c.kind === 'fact_slice' ? 'AI 挑出的这句' : '系统想记成'));
+      box.appendChild(el('div', 'cc-claim', c.ai_claim || c.original_text || '这条还准吗？'));
+      box.appendChild(el('div', 'cc-hint', '确认后只写入结构化索引，不写一页小抄。'));
+
+      var btns = el('div', 'cc-btns');
+      var b1 = el('button', 'go', '确认');
+      b1.onclick = function () { decideCard(c.id, 'accept'); };
+      var b2 = el('button', '', '补充');
+      b2.onclick = function () { openCardModal(c, 'supplement'); };
+      var b3 = el('button', '', '修改');
+      b3.onclick = function () { openCardModal(c, 'edit'); };
       btns.appendChild(b1); btns.appendChild(b2); btns.appendChild(b3);
       box.appendChild(btns);
       taskList.appendChild(box);

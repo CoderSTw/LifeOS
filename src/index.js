@@ -40,6 +40,15 @@ import {
   ASSISTANT_ROUTE_SYSTEM, ASSISTANT_GENERAL_SYSTEM
 } from "./assistant-tools.js";
 import { credibility, documentCredibility } from "./credibility.js";
+// v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
+import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS } from "./intent.js";
+import {
+  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionLoad, sessionList,
+  costPanel, hybridBoost, normalizeText
+} from "./v3-pipeline.js";
+import {
+  indexBuildStep, indexStatus, indexDropDoc, chunkBodies, bigramTokens, buildMatchExpr
+} from "./chunk-index.js";
 // V5.2 §8：模型配置向导（官方入口 + 与代码一致的 Secret 名称）
 import { MODEL_GUIDE, guideSummary } from "./model-guide.js";
 
@@ -4433,6 +4442,51 @@ async function tasksPlan(request, env) {
   }
 }
 
+// ---------------------------------------------------------------- v3 入口小接口
+// POST /m/api/intent —— 只分类不执行。给「我理解成…」这条预视图和验收脚本用。
+async function intentPreview(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const content = String(parsed.value.content || "");
+  const rule = ruleClassify(normalizeUtterance(content));
+  const cls = await classifyIntent(env, content, { callModel, force: !!parsed.value.force });
+  return json({
+    ok: true,
+    normalized: normalizeUtterance(content).slice(0, 200),
+    rule, model: { intent: cls.intent, keywords: cls.keywords, source: cls.source, ms: cls.ms },
+    final: cls.intent, label: INTENT_LABELS[cls.intent] || cls.intent,
+    understanding: understandingLine(cls, content)
+  });
+}
+
+// POST /m/api/record —— 写入流水线（幂等）。重复提交同一个 operation_id 只落一条。
+async function recordEndpoint(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const r = await recordUtterance(env, {
+    content: parsed.value.content,
+    source: String(parsed.value.source || "api").slice(0, 64),
+    operationId: parsed.value.operation_id,
+    occurredAt: parsed.value.occurred_at,
+    sessionId: parsed.value.session_id
+  });
+  if (!r.ok) return err(r.code || "record_failed", 400, { detail: r.detail || "" });
+  return json({ ok: true, ...r }, r.duplicate ? 200 : 201);
+}
+
+// POST /m/api/session/save —— 跨设备会话：把本机聊天推上云（msg_key 幂等）
+async function sessionEndpoint(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const rl = await mobileRateLimit(env, request, "session_save", 30);
+  if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+  const r = await sessionSave(env, {
+    session_id: parsed.value.session_id, messages: parsed.value.messages
+  });
+  if (!r.ok) return err(r.code || "session_save_failed", 500, { detail: r.detail || "" });
+  return json({ ok: true, ...r });
+}
+
 // POST /api/tasks/delete —— 删除任务（前端任务抽屉用）
 async function tasksDelete(request, env) {
   const parsed = await readJsonBody(request);
@@ -4667,7 +4721,7 @@ async function queryDocs(env, terms) {
   // manual（使用指南）与 correction（纠正记录）保留在上下文里——按「更正追加不覆盖」，
   // 被误读的原文仍留在库中，剔除纠正文档等于留下错误、扔掉解药。
   const sql =
-    "SELECT title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
+    "SELECT doc_id, title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
     "WHERE COALESCE(deleted_at, '') = '' " +
     "AND category != 'system_status' AND (" + where + ") " +
     "ORDER BY score DESC, updated DESC LIMIT 24";
@@ -4880,13 +4934,71 @@ async function retrieveForChat(env, question, extraTerms) {
   }
 
   const ranked = rankDocs(list, terms);
+
+  // ---- Phase 2：分段索引这一路（BM25）----
+  // 索引还没建完时 boost.chunks=0，整段自动跳过，原关键词链路照常出结果。
+  let boost = { byDoc: {}, chunks: 0 };
+  try { boost = await hybridBoost(env, terms, 24); } catch { /* 无 FTS 表 = 没有这一路 */ }
+
+  const byDocId = new Map();
+  for (const r of ranked) if (r.doc_id) byDocId.set(r.doc_id, r);
+
+  // 一次性把要用的段落正文取回来：substr 在库里做，不把整篇文档搬进 Worker。
+  const allChunkIds = [];
+  for (const docId of Object.keys(boost.byDoc || {})) {
+    for (const c of (boost.byDoc[docId].chunks || []).slice(0, 3)) allChunkIds.push(c.chunk_id);
+  }
+  const bodies = allChunkIds.length ? await chunkBodies(env, allChunkIds) : {};
+  const joinedOf = (docId) => (boost.byDoc[docId].chunks || [])
+    .map((c) => bodies[c.chunk_id])
+    .filter(Boolean)
+    .map((row) => String(row.body || ""))
+    .join("\n…\n");
+
+  // 命中位置：段落索引能把「来源」精确到第几段、多少字，而不是只说一个文件名。
+  const whereOf = (docId) => {
+    const b = boost.byDoc && boost.byDoc[docId];
+    if (!b || !b.chunks || !b.chunks.length) return "";
+    const c = b.chunks[0];
+    return "第 " + (Number(c.char_start) + 1) + "—" + c.char_end + " 字";
+  };
+
   const hits = ranked.map((r) => ({
     title: r.title || String(r.path || "").split(/[\\/]/).pop() || "",
     path: r.path,
+    doc_id: r.doc_id,
+    where: r.doc_id ? whereOf(r.doc_id) : "",
     snippet: buildSnippet(r.content, terms)
   }));
-  const contexts = ranked.map((r) => buildContext(r.content, terms));
-  return { terms, hits, contexts, found: true, stage };
+  // 分段命中比全文窗口准：窗口就是命中那一段，不再靠关键词位置猜。
+  const contexts = ranked.map((r) => (r.doc_id && boost.byDoc[r.doc_id] ? joinedOf(r.doc_id) : "")
+    || buildContext(r.content, terms));
+
+  // 只有分段索引捞到、关键词 LIKE 漏掉的文档：最多补 3 篇，作为补充上下文。
+  const extraIds = [];
+  for (const docId of Object.keys(boost.byDoc || {})) {
+    if (byDocId.has(docId)) continue;
+    if (extraIds.length >= 3) break;
+    extraIds.push(docId);
+  }
+  for (const docId of extraIds) {
+    const text = joinedOf(docId);
+    if (!text) continue;
+    const c0 = (boost.byDoc[docId].chunks || [])[0] || {};
+    hits.push({
+      title: c0.title || docId, path: "", doc_id: docId,
+      where: "第 " + (Number(c0.char_start) + 1) + "—" + c0.char_end + " 字",
+      snippet: text.slice(0, 200)
+    });
+    contexts.push(text);
+  }
+
+  return {
+    terms, hits, contexts, found: true, stage: boost.chunks ? "phrase+fts" : stage,
+    chunkRefs: hits.filter((h) => h.where)
+      .map((h) => ({ title: h.title, where: h.where, doc_id: h.doc_id })),
+    fts: { chunks: boost.chunks, extra: extraIds.length }
+  };
 }
 
 // 流式对话：不引入 Durable Objects。Worker 等待上游网络 I/O 时不消耗 CPU，
@@ -4926,75 +5038,98 @@ async function aiChatStream(request, env) {
   if (ih) return quick(ih);
 
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
-  const intentRes = await callModel(env, {
-    messages: [
-      { role: "system", content: corePrefix + "\n\n" + INTENT_SYSTEM },
-      { role: "user", content }
-    ],
-    maxTokens: 8, temperature: 0, timeoutMs: 12000, freeOnly: true
-  });
-  let intent = "RECORD";
-  if (intentRes.ok) {
-    const t = intentRes.text.toUpperCase();
-    if (t.includes("QUERY")) intent = "QUERY";
-    else if (t.includes("RECORD")) intent = "RECORD";
-  }
-  // 门禁说这是问句、模型却说是日记时改判 QUERY。依据与实测数据见 aiChatRouter 里的同一处注释：
+  // v3：一次分类同时拿到意图 + 检索词，替代原来「先判 RECORD/QUERY，再单独扩写检索词」两次调用。
+  // 高置信走规则（0 token、0 网络），拿不准才问免费模型；这与 RouteLLM 的便宜优先同源。
+  const cls = await classifyIntent(env, content, { callModel });
+  // 门禁说这是问句、分类却说是日记时改判 query。依据与 aiChatRouter 里的同一处注释：
   // glm-4-flash 把「我老婆叫什么名字」判成 RECORD，导致问题被静默吞掉，3/3 稳定复现；
   // 而生产 chat_logs 里 41 条真实用户消息中，含疑问词的 6 条全是真问题，
   // 不含疑问词的 35 条全是陈述句日记，误改判风险实测 0/35。
-  if (intent === "RECORD" && gateSaysQuestion) intent = "QUERY";
-  if (intent === "RECORD") {
-    // P1：这里原本只写 4 列（role/content/model_used/is_archived），provider 和
-    // elapsed_ms 留 NULL，而 aiChatRouter 写的是 6 列。手机端固定走 /m/api/ai-chat/stream
-    // （见 mobile-page.js:831），所以生产库里凡是从手机记进来的起居注，
-    // 这两列全是 NULL——实测 chat_logs id 104/106/109/111 均如此。
-    // 后果是「哪个模型判的意图、判了多久」这批数据在统计里直接消失。
-    const usedModel = intentRes.ok ? intentRes.model : "none";
-    try {
-      await env.DB
-        .prepare(
-          "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
-          "VALUES ('user', ?, ?, ?, ?, 0)"
-        )
-        .bind(content, usedModel, intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
-        .run();
-    } catch (e) {
-      // 原来是 catch {} 静默吞掉，然后照样回「已静默存入云端起居注」。
-      // 那是最坏的一种失败：话没存进去，用户却被告知存好了，之后再也想不起来重发。
-      // 宁可如实说没存进去。前端 record 分支只读 msg（mobile-page.js:838），
-      // 所以这里换文案即可正常显示，不需要改前端、不需要 bump 构建号。
-      return quick({
-        ok: false, type: "record", error: "record_failed",
-        msg: "这条没能存进去，请重发一次。", detail: String(e).slice(0, 200)
-      });
+  if (cls.intent === "record" && gateSaysQuestion) { cls.intent = "query"; cls.source = "gate_override"; }
+  // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
+  const forced = String(parsed.value.force_intent || "").trim();
+  if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
+  const understanding = understandingLine(cls, content);
+
+  if (cls.intent === "record") {
+    // Phase 1 写入流水线：原话 + 幂等键一次性落 inbox（L0），
+    // L1 抽取交给每 10 分钟一次的云端整理器，绝不在用户这一句里同步等模型。
+    const rec = await recordUtterance(env, {
+      content, source: "mobile_chat", operationId: parsed.value.operation_id,
+      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id
+    });
+    if (!rec.ok) {
+      return quick({ ok: false, type: "record", intent: "record", error: rec.code || "record_failed",
+        msg: "这条没能存进去，请重发一次。", detail: String(rec.detail || "").slice(0, 200) });
     }
-    return quick({ ok: true, type: "record", msg: "已静默存入云端起居注，今晚将自动整理。" });
+    return quick({
+      ok: true, type: "record", intent: "record", understanding,
+      duplicate: !!rec.duplicate, inbox_id: rec.inbox_id,
+      msg: rec.duplicate
+        ? "这句刚才已经存过了，没有重复记录。"
+        : "已存入云端起居注（原话永久保留，稍后自动整理）。"
+    });
   }
 
-  // QUERY 也要把用户原话落库，和 aiChatRouter 对齐。
-  // 原来只有 RECORD 分支写 chat_logs，流式接口的问答不留痕；上面刚加了
-  // 「门禁说是问句就改判 QUERY」，如果这里不写，改判就等于把用户的话弄丢——
-  // 那正好违反「宁可多存一条，也不要丢用户的话」。
+  if (cls.intent === "task") {
+    // 大任务不在手机里硬答：出方案 → 进悬赏池 → 电脑端领取执行。
+    const t = await taskIntake(env, {
+      content, source: "mobile_chat_task", prefer: "deepseek"
+    }, { callModel });
+    if (!t.ok) {
+      return quick({ ok: false, type: "task", intent: "task", error: t.code,
+        msg: "任务没提交成功，可以再发一次。" });
+    }
+    return quick({
+      ok: true, type: "task", intent: "task", understanding,
+      task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
+      answer: t.duplicate
+        ? "这个任务已经在「待完成」里了（#" + (t.task && t.task.id) + "），没有重复提交。"
+        : "已当成任务收进「待完成」#" + (t.task && t.task.id) + "，电脑端会领取执行。",
+      sources: [], keywords: cls.keywords,
+      model_used: t.model, model_label: t.model
+    });
+  }
+
+  // ask / query 都要把用户原话落库（原来只有 record 分支写，问答不留痕）。
   // 放在检索和模型调用之前写是刻意的：模型中途挂了也已经保住原话。
   // 失败不阻断回答（记不上日志不该让用户拿不到答案），但要如实打到日志里。
   try {
     await env.DB
       .prepare(
-        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
-        "VALUES ('user', ?, ?, ?, ?, 0)"
+        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id) " +
+        "VALUES ('user', ?, ?, ?, ?, 0, ?)"
       )
-      .bind(content, intentRes.ok ? intentRes.model : "none",
-            intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
+      .bind(content, "none", cls.provider || null, cls.ms || 0,
+        String(parsed.value.session_id || "default").slice(0, 64))
       .run();
   } catch (e) {
     console.log("stream_query_log_failed", String(e).slice(0, 200));
   }
 
-  const rewritten = await rewriteQuery(env, content);
-  const { terms, hits, contexts } = await retrieveForChat(env, content, rewritten);
+  // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
+  if (cls.intent === "ask") {
+    const askSystem = [
+      corePrefix, "", "【当前角色】" + maskNote, "",
+      "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "用中文，像熟人一样直接说，控制在 300 字内。"
+    ].join("\n");
+    const up0 = await callModelStream(env, {
+      messages: [{ role: "system", content: askSystem }, { role: "user", content }],
+      maxTokens: 600, temperature: 0.4, prefer: pref
+    });
+    if (!up0.ok) {
+      return quick({ ok: true, type: "ask", intent: "ask", understanding,
+        answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
+    }
+    return pipeStream(up0, { type: "ask", intent: "ask", understanding, keywords: cls.keywords });
+  }
+
+  const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
+  const { terms, hits, contexts, chunkRefs } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
   const context = hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
@@ -5013,7 +5148,8 @@ async function aiChatStream(request, env) {
     "6. 文件名、会话名、联系人名（例如「庄_清洗版_part02.md」里的「庄」）是聊天对象，",
     "   不是用户本人；绝不能把联系人名、文件名或发送者标签当作用户的姓名。",
     "   用户问「我是谁 / 我叫什么」时，只有【核心背景】或片段明确写出用户本人姓名才能回答，",
-    "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。"
+    "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。",
+    "7. 依据只报「片段几」，不要自己编文件名或页码。"
   ].join("\n");
 
   const up = await callModelStream(env, {
@@ -5024,49 +5160,57 @@ async function aiChatStream(request, env) {
     maxTokens: 700, temperature: 0, prefer: pref
   });
   if (!up.ok) {
-    return quick({ ok: true, type: "query", answer: "模型暂时不可用，稍后再试。",
-      sources: [], degraded: true });
+    return quick({ ok: true, type: "query", intent: "query", understanding,
+      answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
   }
-
-  const dec = new TextDecoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      const reader = up.body.getReader();
-      let buf = "", acc = "";
-      try {
-        for (;;) {
-          const r = await reader.read();
-          if (r.done) break;
-          buf += dec.decode(r.value, { stream: true });
-          const lines = buf.split("\n");
-          buf = lines.pop() || "";
-          for (const line of lines) {
-            const t = line.trim();
-            if (!t.startsWith("data:")) continue;
-            const raw = t.slice(5).trim();
-            if (!raw || raw === "[DONE]") continue;
-            try {
-              const j = JSON.parse(raw);
-              const d = j.choices && j.choices[0] && j.choices[0].delta;
-              const piece = (d && (d.content || d.reasoning_content)) || "";
-              if (piece) { acc += piece; controller.enqueue(sse({ t: piece })); }
-            } catch {}
-          }
-        }
-      } catch (e) {
-        controller.enqueue(sse({ error: String(e).slice(0, 120) }));
-      } finally {
-        clearTimeout(up.timer);
-        controller.enqueue(sse({
-          done: true, ok: true, type: "query", answer: acc,
-          sources: hits, keywords: terms,
-          model_used: up.model, model_label: up.label, degraded: up.tier !== "free"
-        }));
-        controller.close();
-      }
-    }
+  return pipeStream(up, {
+    type: "query", intent: "query", understanding,
+    sources: hits, keywords: terms, chunk_refs: chunkRefs
   });
-  return new Response(stream, { status: 200, headers: SSE_HEADERS });
+
+  // SSE 管道：ask 与 query 共用一份，逐字转发 + 末尾附带来源与理解条。
+  // 提到函数尾部是故意的——函数声明在作用域内提升，前面的 ask 分支可以直接用。
+  function pipeStream(up2, meta) {
+    const dec = new TextDecoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const reader = up2.body.getReader();
+        let buf = "", acc = "";
+        try {
+          for (;;) {
+            const r = await reader.read();
+            if (r.done) break;
+            buf += dec.decode(r.value, { stream: true });
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const line of lines) {
+              const t = line.trim();
+              if (!t.startsWith("data:")) continue;
+              const raw = t.slice(5).trim();
+              if (!raw || raw === "[DONE]") continue;
+              try {
+                const j = JSON.parse(raw);
+                const d = j.choices && j.choices[0] && j.choices[0].delta;
+                const piece = (d && (d.content || d.reasoning_content)) || "";
+                if (piece) { acc += piece; controller.enqueue(sse({ t: piece })); }
+              } catch {}
+            }
+          }
+        } catch (e) {
+          controller.enqueue(sse({ error: String(e).slice(0, 120) }));
+        } finally {
+          clearTimeout(up2.timer);
+          controller.enqueue(sse({
+            done: true, ok: true, answer: acc,
+            model_used: up2.model, model_label: up2.label, degraded: up2.tier !== "free",
+            elapsed_ms: up2.elapsed_ms, ...meta
+          }));
+          controller.close();
+        }
+      }
+    });
+    return new Response(stream, { status: 200, headers: SSE_HEADERS });
+  }
 }
 
 async function aiChatRouter(request, env) {
@@ -5102,72 +5246,82 @@ async function aiChatRouter(request, env) {
     ? parsed.value.model_preference.trim()
     : "auto";
 
-  // ---------- 1) 意图判断（只走免费池：判意图不值得花钱） ----------
-  const intentRes = await callModel(env, {
-    messages: [
-      { role: "system", content: corePrefix + "\n\n" + INTENT_SYSTEM },
-      { role: "user", content: content }
-    ],
-    maxTokens: 8,
-    temperature: 0,
-    timeoutMs: 12000,
-    freeOnly: true
-  });
+  // ---------- 1) 理解：一次调用同时拿意图 + 检索词（v3）----------
+  // 高置信走规则（0 token），拿不准才叫免费模型；付费模型只用在真正要写方案的地方。
+  const cls = await classifyIntent(env, content, { callModel });
+  if (cls.intent === "record" && gateSaysQuestion) { cls.intent = "query"; cls.source = "gate_override"; }
+  // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
+  const forced = String(parsed.value.force_intent || "").trim();
+  if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
+  const understanding = understandingLine(cls, content);
 
-  // 模型不可用时退化为 RECORD：宁可多存一条，也不要丢用户的话
-  let intent = "RECORD";
-  if (intentRes.ok) {
-    const t = intentRes.text.toUpperCase();
-    if (t.includes("QUERY")) intent = "QUERY";
-    else if (t.includes("RECORD")) intent = "RECORD";
+  // ---------- 2) RECORD：走写入流水线（幂等 + L0 先落地）----------
+  if (cls.intent === "record") {
+    const rec = await recordUtterance(env, {
+      content, source: "api_chat", operationId: parsed.value.operation_id,
+      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id
+    });
+    if (!rec.ok) return err(rec.code || "record_failed", 500, { detail: rec.detail || "" });
+    return json({
+      ok: true, type: "record", intent: "record", understanding,
+      msg: rec.duplicate
+        ? "这句刚才已经存过了，没有重复记录。"
+        : "已存入云端起居注（原话永久保留，稍后自动整理）。",
+      duplicate: !!rec.duplicate, inbox_id: rec.inbox_id, op: rec.op,
+      intent_source: cls.source, model_used: "none"
+    });
   }
 
-  // 意图判据不能完全交给一次 8-token 的免费模型调用。
-  // 实测（2026-11-04，生产，temperature=0，3/3 稳定复现）：
-  //   glm-4-flash-250414 把「我老婆叫什么名字」判成 RECORD，
-  //   而 INTENT_SYSTEM 里就明写着「我母亲叫什么」→ QUERY 的例子。
-  // 判错的后果不是答得差，而是问题被静默存成日记：手机上只显示
-  //   「已静默存入云端起居注」，用户拿不到任何答案，还以为系统坏了。
-  //
-  // 改判风险用生产真实数据量过，不是拍脑袋：chat_logs 里 41 条真实用户消息，
-  // 含疑问词的 6 条全是真问题（我买房差多少钱 / 我父亲是做什么的？/ 我老婆叫什么 ×4），
-  // 不含疑问词的 35 条全是陈述句日记（今天把接口重构做完了 / 今天下午在文化宫排练…）。
-  // 「含疑问词但其实是日记」这种情况在真实使用中是 0/35。
-  //
-  // 所以：门禁说这是问句、模型却说是日记时，一律改判 QUERY。
-  // 改判不会丢话——QUERY 分支本身就会把用户原话按 6 列写进 chat_logs（见下方 INSERT），
-  // 所以「宁可多存一条，也不要丢用户的话」这条原则照样成立。
-  if (intent === "RECORD" && gateSaysQuestion) intent = "QUERY";
-
-  // ---------- 2) RECORD ----------
-  if (intent === "RECORD") {
-    const usedModel = intentRes.ok ? intentRes.model : "none";
-    try {
-      await env.DB
-        .prepare(
-          "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived) " +
-          "VALUES ('user', ?, ?, ?, ?, 0)"
-        )
-        .bind(content, usedModel, intentRes.ok ? (intentRes.provider || null) : null, intentRes.ms || 0)
-        .run();
-    } catch (e) {
-      return err("record_failed", 500, { detail: String(e).slice(0, 200) });
-    }
+  // ---------- 2b) TASK：出方案 → 进悬赏池，不在对话里硬答 ----------
+  if (cls.intent === "task") {
+    const t = await taskIntake(env, { content, source: "api_chat_task" }, { callModel });
+    if (!t.ok) return err(t.code || "task_failed", 502, { detail: t.detail || "" });
     return json({
-      ok: true,
-      type: "record",
-      msg: "已静默存入云端起居注，今晚将自动整理。",
-      intent_source: intentRes.ok ? "model" : "fallback",
-      model_used: usedModel,
-      // 模型不可用时把原因带出来，方便排查；不含任何密钥材料
-      ...(intentRes.ok ? {} : { intent_error: intentRes.code, intent_detail: intentRes.detail })
+      ok: true, type: "task", intent: "task", understanding,
+      task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
+      answer: "已收进「待完成」#" + (t.task && t.task.id) + "，电脑端会领取执行。",
+      model_used: t.model, degraded: !!t.degraded
+    });
+  }
+
+  // ---------- 2c) ASK：要观点不要档案，跳过检索 ----------
+  if (cls.intent === "ask") {
+    const askSystem = [
+      corePrefix, "", "【当前角色】" + maskNote, "",
+      "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "用中文，像熟人一样直接说，控制在 300 字内。"
+    ].join("\n");
+    const r0 = await callModel(env, {
+      messages: [{ role: "system", content: askSystem }, { role: "user", content }],
+      maxTokens: 600, temperature: 0.4, prefer: pref
+    });
+    return json({
+      ok: true, type: "ask", intent: "ask", understanding,
+      answer: r0.ok ? String(r0.text || "").trim() : "模型暂时不可用，稍后再试。",
+      sources: [], keywords: cls.keywords,
+      model_used: r0.model, model_label: r0.label, degraded: !!r0.degraded
     });
   }
 
   // ---------- 3) QUERY ----------
-  // 第一步：扩写检索词（母亲 → 母亲/妈妈/妈/张莉）
-  const rewritten = await rewriteQuery(env, content);
-  const { terms, hits, contexts, found, stage } = await retrieveForChat(env, content, rewritten);
+  // 原话先落库再检索：模型中途挂了也保住这句话（与流式接口同一口径）。
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id) " +
+        "VALUES ('user', ?, 'none', ?, ?, 0, ?)"
+      )
+      .bind(content, cls.provider || null, cls.ms || 0,
+        String(parsed.value.session_id || "default").slice(0, 64))
+      .run();
+  } catch (e) {
+    console.log("router_query_log_failed", String(e).slice(0, 200));
+  }
+  // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
+  const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
+  const { terms, hits, contexts, found, stage, chunkRefs } =
+    await retrieveForChat(env, content, rewritten.concat(cls.keywords));
 
   // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
   const allowArchive = String(env.AI_CHAT_ARCHIVE_TO_MODEL || "1") !== "0";
@@ -5178,6 +5332,7 @@ async function aiChatRouter(request, env) {
     return json({
       ok: true,
       type: "query",
+      intent: "query", understanding, chunk_refs: chunkRefs,
       answer: "已关闭「让模型阅读档案」，以下为命中的原文摘录：\n\n" + digest,
       sources: hits,
       keywords: terms
@@ -5185,7 +5340,7 @@ async function aiChatRouter(request, env) {
   }
 
   const context = hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
@@ -5238,6 +5393,7 @@ async function aiChatRouter(request, env) {
     return json({
       ok: true,
       type: "query",
+      intent: "query", understanding, chunk_refs: chunkRefs,
       answer: head + "\n\n" + digest,
       sources: hits,
       keywords: terms,
@@ -5270,9 +5426,11 @@ async function aiChatRouter(request, env) {
   return json({
     ok: true,
     type: "query",
+    intent: "query", understanding, chunk_refs: chunkRefs,
     answer: answerRes.text,
     sources: saysNotFound ? [] : hits,
     keywords: terms,
+    intent_source: cls.source,
     model_used: answerRes.model,
     model_label: answerRes.label,
     model_preference: pref,
@@ -5564,6 +5722,16 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/tasks/list" && method === "GET") return tasksList(env, url);
       if (path === "/m/api/tasks/delete" && method === "POST") return tasksDelete(request, env);
       if (path === "/m/api/tasks/plan" && method === "POST") return tasksPlan(request, env);
+      // ---- v3：理解层与执行层 ----
+      if (path === "/m/api/intent" && method === "POST") return intentPreview(request, env);
+      if (path === "/m/api/record" && method === "POST") return recordEndpoint(request, env);
+      if (path === "/m/api/cost" && method === "GET") return json(await costPanel(env));
+      if (path === "/m/api/session/save" && method === "POST") return sessionEndpoint(request, env);
+      if (path === "/m/api/session/load" && method === "GET") return json(await sessionLoad(env, {
+        session_id: url.searchParams.get("session_id") || "default",
+        limit: url.searchParams.get("limit")
+      }));
+      if (path === "/m/api/session/list" && method === "GET") return json(await sessionList(env));
       if (path === "/m/api/manual" && method === "GET") {
         const ch = url.searchParams.get("chapter");
         if (ch) {
@@ -5759,6 +5927,19 @@ async function handleRequest(request, env, requestId) {
     // 入参：{ path, category, source, time_range, content, sha256 }
     // 语义：sha256 已存在则跳过，不存在才插入；靠唯一索引兜住并发。
     if (path.startsWith("/api/kit/")) return handleKit(request, env, url);
+    // v3 执行层的桌面同名接口：手机与电脑共用一套实现，只是鉴权走不同的轨道。
+    // 没有这一组，电脑端（任务执行方）就没法读成本、拉会话、补录。
+    if (path === "/api/intent" && method === "POST") return intentPreview(request, env);
+    if (path === "/api/record" && method === "POST") return recordEndpoint(request, env);
+    if (path === "/api/cost" && method === "GET") return json(await costPanel(env));
+    if (path === "/api/session/save" && method === "POST") return sessionEndpoint(request, env);
+    if (path === "/api/session/load" && method === "GET") {
+      return json(await sessionLoad(env, {
+        session_id: url.searchParams.get("session_id") || "default",
+        limit: url.searchParams.get("limit")
+      }));
+    }
+    if (path === "/api/session/list" && method === "GET") return json(await sessionList(env));
     if (path === "/api/upload") {
       if (method !== "POST") return err("method_not_allowed", 405);
       return documentsUpload(request, env);

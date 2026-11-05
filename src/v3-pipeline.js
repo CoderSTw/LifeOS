@@ -1,0 +1,280 @@
+// ============================================================
+// LifeOS v3 执行层（pipeline）
+//
+// 分类完之后的四条出路都在这里：
+//   recordUtterance — 记一笔（L0 先落地，异步整理，幂等）
+//   taskIntake      — 派任务（模型出方案 → 悬赏池，幂等）
+//   session*        — 跨设备会话（手机说一半，电脑接着看）
+//   costPanel       — 成本面板（每天付费额度看得见才敢花）
+//   hybridBoost     — 分段索引给关键词召回加一路（Phase 2）
+//
+// 成熟方案对照（2026-11-05 查证）：
+//   · 幂等：Stripe Idempotency Keys — 客户端键 + 数据库唯一约束 + 命中即返回首次结果。
+//     不靠「先查再插」的乐观判断（两台设备同时提交会双双通过）。
+//     本库 lifeos_inbox.idempotency_key 本来就是 UNIQUE，直接复用，不新建表。
+//   · L0/L1 分层：Letta/MemGPT 的 core vs archival、Zep 的「原始事件先入库」—
+//     先存原话再加工，加工失败绝不丢用户的话。
+//   · 会话持久化：ChatGPT / OpenAI ChatML 的 session + role + ts 三元组。
+//   · 成本护栏：FrugalGPT 的先便宜后贵 + LiteLLM 的 budget-per-day。
+// ============================================================
+
+import { chunkSearch } from "./chunk-index.js";
+
+const sha256HexLocal = async (text) => {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+
+// 规范化：换行统一、全角空格与零宽字符压掉、连续空白合并。
+// 幂等键必须建立在规范化文本上，否则「多打一个空格」就会存成两条。
+export function normalizeText(text) {
+  let s = String(text == null ? "" : text);
+  s = s.replace(/\r\n?/g, "\n");
+  s = s.replace(/[\u00a0\u3000\u200b]/g, " ");
+  s = s.replace(/[ \t]+/g, " ");
+  s = s.replace(/\n{3,}/g, "\n\n");
+  return s.trim();
+}
+
+// ---------------------------------------------------------------- 记一笔
+// L0：原话 + 幂等键一次性写进 lifeos_inbox（status=pending）。
+// 每 10 分钟的 inbox 整理器负责 L1 抽取（人物 / 事件 / 日期 / 是否需要确认）。
+// 不在这里同步调模型：手机上「说一句」要尽快有反馈，整理是后台的事。
+export async function recordUtterance(env, args = {}) {
+  const content = normalizeText(args.content);
+  if (!content) return { ok: false, code: "empty_content" };
+  const source = String(args.source || "mobile").slice(0, 64);
+  const clientKey = String(args.operationId || "").trim();
+  const contentHash = await sha256HexLocal(content);
+  const parts = [content, source, args.occurredAt || ""];
+  const idemKey = clientKey || await sha256HexLocal(parts.join("|"));
+  const now = new Date().toISOString();
+
+  // 幂等第一道：唯一键。命中就直接把首次结果还回去，绝不第二次落库。
+  const dup = await env.DB
+    .prepare("SELECT inbox_id, status, received_at, raw_state FROM lifeos_inbox " +
+      "WHERE idempotency_key = ?1")
+    .bind(idemKey).first();
+  if (dup) {
+    return { ok: true, duplicate: true, inbox_id: dup.inbox_id, status: dup.status,
+      received_at: dup.received_at, raw_state: "saved", op: idemKey };
+  }
+
+  const inboxId = "INB-" + now.replace(/[-:TZ.]/g, "").slice(0, 14) +
+    "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO lifeos_inbox (inbox_id, content, source_platform, client_created_at, " +
+        "received_at, status, idempotency_key, content_hash, raw_state) " +
+        "VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,'saved')"
+      ).bind(inboxId, content, source, args.occurredAt || null, now, idemKey, contentHash),
+      // 会话流水：让「说过什么」在别的设备上也看得到（Phase 3）
+      env.DB.prepare(
+        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, " +
+        "session_id, msg_key) VALUES ('user', ?, 'none', ?, 0, 0, ?, ?)"
+      ).bind(content, source, String(args.sessionId || "default").slice(0, 64),
+        idemKey.slice(0, 40))
+    ]);
+  } catch (e) {
+    // 唯一约束被并发撞了：再读一次，读到就算重复，读不到才算真失败。
+    const again = await env.DB.prepare("SELECT inbox_id FROM lifeos_inbox WHERE idempotency_key = ?1")
+      .bind(idemKey).first();
+    if (again) return { ok: true, duplicate: true, inbox_id: again.inbox_id, raw_state: "saved", op: idemKey };
+    return { ok: false, code: "record_failed", detail: String(e).slice(0, 200) };
+  }
+  return { ok: true, duplicate: false, inbox_id: inboxId, status: "pending",
+    received_at: now, raw_state: "saved", op: idemKey };
+}
+
+// ---------------------------------------------------------------- 派任务
+export const TASK_PLAN_SYSTEM = [
+  "你是 LifeOS 的任务规划助手。用户会用一句话描述要让电脑执行的任务。",
+  "先判断任务类型（检索档案 / 整理数据 / 生成文档 / 代码 / 其他），再给出可执行方案。",
+  "只输出 Markdown，最多 500 字，严格用这四段：",
+  "## 任务理解",
+  "一句话复述目标，并列出需要哪些输入、权限或缺失信息。",
+  "## 执行步骤",
+  "1. ...（可执行、可核对）",
+  "## 产出",
+  "明确交付物：文件路径/格式/结论/数据表。",
+  "## 风险",
+  "可能缺什么；不要编造。",
+  "不要寒暄，不要调用工具。"
+].join("\n");
+
+// 幂等：system_tasks 没有唯一键，用 KV 存「规范化原文 → 任务号」一天。
+// 选 KV 不选新表：这是短期防重复提交，不是业务事实，不该进权威库。
+export async function taskIntake(env, args = {}, opts = {}) {
+  const content = normalizeText(args.content);
+  if (!content) return { ok: false, code: "empty_content" };
+  const op = await sha256HexLocal(content);
+  const cacheKey = "task:op:" + op;
+  if (env.KV && !args.force) {
+    const hit = await env.KV.get(cacheKey);
+    const id = Number(hit);
+    if (id) {
+      const row = await env.DB.prepare("SELECT * FROM system_tasks WHERE id = ?1").bind(id).first();
+      if (row) return { ok: true, duplicate: true, task: row, plan: row.plan_preview || "", op };
+    }
+  }
+
+  let plan = "";
+  let modelLabel = "none";
+  let degraded = false;
+  if (!args.skipPlan && opts.callModel) {
+    const r = await opts.callModel(env, {
+      messages: [{ role: "system", content: TASK_PLAN_SYSTEM },
+        { role: "user", content: content.slice(0, 2000) }],
+      maxTokens: 900, temperature: 0.2, timeoutMs: 30000,
+      prefer: args.prefer || "deepseek"
+    });
+    if (r && r.ok) {
+      plan = String(r.text || "").trim();
+      modelLabel = r.label || r.model || "deepseek";
+      degraded = !!r.degraded;
+    }
+  }
+  // 没方案也要把任务收下：话不能丢，桌面端能看到原始诉求自己判断。
+  if (!plan) plan = "## 任务理解\n（这次没生成方案，原文如下）\n\n" + content.slice(0, 800);
+
+  const title = content.replace(/\s+/g, " ").slice(0, 60);
+  const payload = { request: content, plan, model: modelLabel,
+    source: args.source || "mobile_task_chat", op };
+  let row;
+  try {
+    row = await env.DB.prepare(
+      "INSERT INTO system_tasks (type, level, title, description, status, payload, created_at) " +
+      "VALUES (?1, 'green', ?2, ?3, 'pending', ?4, datetime('now')) RETURNING *"
+    ).bind(String(args.type || "mobile_task"), title, content.slice(0, 2000),
+      JSON.stringify(payload)).first();
+  } catch (e) {
+    return { ok: false, code: "task_create_failed", detail: String(e).slice(0, 200) };
+  }
+  if (env.KV && row && row.id) {
+    try { await env.KV.put(cacheKey, String(row.id), { expirationTtl: 86400 }); } catch {}
+  }
+  return { ok: true, duplicate: false, task: row, plan, model: modelLabel, degraded, op };
+}
+
+// ---------------------------------------------------------------- 跨设备会话
+// 手机端把本地聊天推到云端（按 msg_key 幂等，重复上传等于没上传），
+// 电脑端 / 新设备用 sessionLoad 拉回来接着看。
+export async function sessionSave(env, args = {}) {
+  const sessionId = String(args.session_id || "default").slice(0, 64);
+  const msgs = Array.isArray(args.messages) ? args.messages.slice(-200) : [];
+  if (!msgs.length) return { ok: true, saved: 0, skipped: 0 };
+  const statements = [];
+  let skipped = 0;
+  for (const m of msgs) {
+    const role = m.r === "u" ? "user" : "assistant";
+    const content = normalizeText(m.t).slice(0, 8000);
+    if (!content) { skipped++; continue; }
+    // msg_key 由「会话 + 角色 + 顺序 + 内容哈希」决定：同一句话推多少次都只有一条。
+    const key = sessionId + ":" + role + ":" + String(m.k || "") + ":" +
+      (await sha256HexLocal(content)).slice(0, 10);
+    statements.push(env.DB.prepare(
+      "INSERT OR IGNORE INTO chat_logs (role, content, model_used, is_archived, session_id, msg_key, created_at) " +
+      "VALUES (?1, ?2, 'sync', 0, ?3, ?4, COALESCE(?5, datetime('now')))"
+    ).bind(role, content, sessionId, key.slice(0, 120), m.ts || null));
+    if (statements.length >= 40) break;
+  }
+  let written = 0;
+  try {
+    const rs = await env.DB.batch(statements);
+    // 只统计真正插入的条数：INSERT OR IGNORE 撞唯一键时 changes=0，
+    // 拿 statements.length 冒充会把「重复推送」显示成「又存了一遍」。
+    written = (rs || []).reduce((a, x) => a + Number((x && x.meta && x.meta.changes) || 0), 0);
+  } catch (e) {
+    return { ok: false, code: "session_save_failed", detail: String(e).slice(0, 200) };
+  }
+  return { ok: true, saved: written, sent: statements.length, skipped };
+}
+
+export async function sessionLoad(env, args = {}) {
+  const sessionId = String(args.session_id || "default").slice(0, 64);
+  const limit = Math.max(1, Math.min(200, Number(args.limit) || 60));
+  const r = await env.DB.prepare(
+    "SELECT role, content, model_used, created_at, msg_key FROM chat_logs " +
+    "WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2"
+  ).bind(sessionId, limit).all();
+  const rows = ((r && r.results) || []).reverse().map((x) => ({
+    r: x.role === "user" ? "u" : "a",
+    t: String(x.content || ""),
+    ts: x.created_at,
+    k: x.msg_key
+  }));
+  return { ok: true, session_id: sessionId, count: rows.length, messages: rows };
+}
+
+export async function sessionList(env) {
+  const r = await env.DB.prepare(
+    "SELECT session_id, COUNT(*) AS n, MAX(created_at) AS last FROM chat_logs " +
+    "WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id " +
+    "ORDER BY last DESC LIMIT 20"
+  ).all();
+  return { ok: true, sessions: (r && r.results) || [] };
+}
+
+// ---------------------------------------------------------------- 成本面板
+// 口径写死在返回里，不靠界面猜：
+//   spent_today = daily_cost 当天累计（按次估算的付费花费，免费模型永远记 0）
+//   by_provider = 今天真实调用次数（含免费），失败也算一次
+//   trend7      = 近 7 天花费，用来看有没有失控
+export async function costPanel(env) {
+  const budget = Number(env.MODEL_DAILY_BUDGET_RMB || 0.5);
+  const today = await env.DB.prepare(
+    "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = date('now')"
+  ).first().catch(() => null);
+  const calls = await env.DB.prepare(
+    "SELECT provider, COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
+    "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now') GROUP BY provider ORDER BY n DESC"
+  ).all().catch(() => null);
+  const trend = await env.DB.prepare(
+    "SELECT date, ROUND(cost_rmb,4) AS spent FROM daily_cost " +
+    "WHERE date >= date('now','-6 day') ORDER BY date DESC"
+  ).all().catch(() => null);
+  const total = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
+    "FROM lifeos_ai_usage WHERE substr(ts,1,10) = date('now')"
+  ).first().catch(() => null);
+  const spent = Number((today && today.spent) || 0);
+  return {
+    ok: true,
+    budget_rmb: budget,
+    spent_today_rmb: Math.round(spent * 10000) / 10000,
+    remaining_rmb: Math.max(0, Math.round((budget - spent) * 10000) / 10000),
+    used_ratio: budget > 0 ? Math.min(1, spent / budget) : 0,
+    paid_allowed: spent < budget,
+    calls_today: Number((total && total.n) || 0),
+    ok_today: Number((total && total.ok_n) || 0),
+    by_provider: (calls && calls.results) || [],
+    trend7: (trend && trend.results) || [],
+    note: "免费模型一律记 0 成本；这里的数字是按次估算口径，不是账单。"
+  };
+}
+
+// ---------------------------------------------------------------- 分段召回（Phase 2）
+// 把 FTS 的 chunk 命中折成「每篇文档的最好成绩 + 可引用的段」，
+// 供上层与关键词 LIKE 分数合并。bm25() 越小（负得越多）越相关，这里翻成正数。
+export async function hybridBoost(env, terms, limit = 24) {
+  if (!terms || !terms.length) return { byDoc: {}, expr: "", chunks: 0 };
+  let res;
+  try {
+    res = await chunkSearch(env, terms, limit);
+  } catch (e) {
+    // 索引还没建 / FTS 表不存在：这一路直接放弃，不影响原来的关键词召回。
+    return { byDoc: {}, expr: "", chunks: 0, error: String(e).slice(0, 160) };
+  }
+  const byDoc = {};
+  for (const row of res.rows) {
+    const rel = Math.max(0, -Number(row.rank));
+    const d = byDoc[row.doc_id] || (byDoc[row.doc_id] = { best: 0, chunks: [] });
+    if (rel > d.best) d.best = rel;
+    if (d.chunks.length < 3) {
+      d.chunks.push({ chunk_id: row.chunk_id, seq: row.seq, rank: Number(row.rank),
+        char_start: row.char_start, char_end: row.char_end, title: row.title });
+    }
+  }
+  return { byDoc, expr: res.expr, chunks: res.rows.length };
+}

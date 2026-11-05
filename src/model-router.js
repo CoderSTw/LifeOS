@@ -20,11 +20,18 @@ const DEFAULT_TIMEOUT_MS = 25000;
 
 // ---------------- 每日付费预算护栏 ----------------
 // 目的：免费池全挂时自动降级到付费是必要的，但不能无限花钱。
-// 规则：当天累计 >= 1.00 元就**跳过所有付费模型**，只走免费池；
+// 规则：当天累计达到上限就**跳过所有付费模型**，只走免费池；
 //       免费池也全挂时，直接告诉用户"今日预算已用完"。
 // 计费：按次固定估算 0.01 元（比按 token 算保守，且不需要解析 usage）。
-const DAILY_BUDGET_RMB = 1.0;
+// 上限来源：Owner 2026-11-05 明确「每天付费模型可以花五毛，不要吝啬也不要超标」，
+// 所以默认 0.5 元，可用环境变量 MODEL_DAILY_BUDGET_RMB 覆盖（成本面板同一口径）。
+const DAILY_BUDGET_RMB_DEFAULT = 0.5;
 const PAID_COST_PER_CALL_RMB = 0.01;
+
+function dailyBudgetRmb(env) {
+  const v = Number(env && env.MODEL_DAILY_BUDGET_RMB);
+  return Number.isFinite(v) && v > 0 ? v : DAILY_BUDGET_RMB_DEFAULT;
+}
 
 // 读当天已花。读失败时按"已用完"处理（fail-closed）：
 // 宁可这一次降级到免费池，也不要在数据库异常时放开付费。
@@ -56,14 +63,36 @@ async function addTodayCost(env, cny) {
   }
 }
 
+// 用量台账：ai-gateway 早就在写 lifeos_ai_usage，但 /api/ai-chat 走的这条轻量链
+// 一次都不写——结果成本面板的「今天调用 N 次」永远是 0，等于面板在说谎。
+// 现在每次真实调用（含失败）补一行；拿不到的 token 一律留 NULL，不估算冒充。
+async function logUsage(env, row) {
+  if (!env || !env.DB) return;
+  try {
+    const id = "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    await env.DB.prepare(
+      "INSERT INTO lifeos_ai_usage (id, ts, provider, model, task, ok, http_status, error_code, " +
+      "free, cost_usd, cost_cny, cost_basis, fell_back, attempts, latency_ms) " +
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
+    ).bind(
+      id, new Date().toISOString(), String(row.provider || "unknown").slice(0, 40),
+      String(row.model || "unknown").slice(0, 60), String(row.task || "chat").slice(0, 20),
+      row.ok ? 1 : 0, row.http_status || null, row.error_code ? String(row.error_code).slice(0, 40) : null,
+      row.free ? 1 : 0, 0, Number(row.cost_cny || 0),
+      row.free ? "free" : (row.ok ? "estimated" : "not_called"),
+      row.fell_back ? 1 : 0, Number(row.attempts || 1), Number(row.latency_ms || 0)
+    ).run();
+  } catch { /* 台账失败绝不能影响回答 */ }
+}
+
 // 供 /api/ai/router 展示
-export async function budgetStatus(env) {
+export async function budgetStatus(env) {  const limit = dailyBudgetRmb(env);
   const r = await readTodayCost(env);
   return {
-    limit_rmb: DAILY_BUDGET_RMB,
+    limit_rmb: limit,
     spent_today_rmb: Math.round(r.spent * 10000) / 10000,
-    remaining_rmb: Math.max(0, Math.round((DAILY_BUDGET_RMB - r.spent) * 10000) / 10000),
-    paid_allowed: r.ok && r.spent < DAILY_BUDGET_RMB,
+    remaining_rmb: Math.max(0, Math.round((limit - r.spent) * 10000) / 10000),
+    paid_allowed: r.ok && r.spent < limit,
     cost_per_call_rmb: PAID_COST_PER_CALL_RMB,
     ...(r.ok ? {} : { error: "daily_cost 读取失败，已按预算用完处理", detail: r.error })
   };
@@ -403,7 +432,7 @@ export async function callModel(env, args) {
   if (hasPaid) {
     const r = await readTodayCost(env);
     budget = {
-      allowed: r.ok && r.spent < DAILY_BUDGET_RMB,
+      allowed: r.ok && r.spent < dailyBudgetRmb(env),
       spent: r.spent,
       readable: r.ok,
       error: r.error
@@ -441,6 +470,11 @@ export async function callModel(env, args) {
         const saved = await addTodayCost(env, PAID_COST_PER_CALL_RMB);
         charged = saved ? PAID_COST_PER_CALL_RMB : 0;
       }
+      await logUsage(env, {
+        provider: r.provider || cand.key, model: r.model || cand.label,
+        task: a.task || "chat", ok: true, free: cand.tier !== "paid", cost_cny: charged,
+        fell_back: attempts.length > 1, attempts: attempts.length, latency_ms: Date.now() - started
+      });
       return {
         ok: true,
         text: r.text,
@@ -454,13 +488,21 @@ export async function callModel(env, args) {
         degraded: attempts.length > 1,
         cost_rmb: charged,
         budget: {
-          limit_rmb: DAILY_BUDGET_RMB,
+          limit_rmb: dailyBudgetRmb(env),
           spent_before_rmb: Math.round(budget.spent * 10000) / 10000,
           paid_allowed: budget.allowed
         }
       };
     }
   }
+
+  // 全链失败也要留一行台账，否则「今天失败了 N 次」在面板上是隐形的。
+  const last = attempts[attempts.length - 1] || {};
+  await logUsage(env, {
+    provider: last.key || "none", model: last.label || "none", task: a.task || "chat",
+    ok: false, free: true, error_code: budgetBlocked ? "budget_exhausted" : (last.code || "all_failed"),
+    fell_back: true, attempts: attempts.length, latency_ms: Date.now() - started
+  });
 
   return {
     ok: false,
@@ -470,7 +512,7 @@ export async function callModel(env, args) {
     degraded: true,
     detail: attempts.map((x) => x.label + "=" + (x.code || "fail")).join("; ").slice(0, 300),
     budget: {
-      limit_rmb: DAILY_BUDGET_RMB,
+      limit_rmb: dailyBudgetRmb(env),
       spent_today_rmb: Math.round(budget.spent * 10000) / 10000,
       paid_allowed: budget.allowed
     },

@@ -6,9 +6,31 @@
 //   （实测小模型提炼是最差办法，且会丢失后续改口）。
 //   所有内部接口统一走 /api/kit/* 与 /m/api/kit/*，由 handleKit 分发。
 
+import {
+  indexBuildStep, indexStatus, indexDropDoc, chunkSearch
+} from "./chunk-index.js";
+
+// 分段索引的三个薄封装：包一层 try/catch，迁移还没到位时也不要把整个设置页打挂。
+async function kitIndexStatus(env) {
+  try { return await indexStatus(env); }
+  catch (e) { return { ok: false, error: String(e).slice(0, 160), chunks: 0, coverage: 0 }; }
+}
+async function kitIndexBuild(env, maxChunks) {
+  try { return await indexBuildStep(env, { maxChunks }); }
+  catch (e) { return { ok: false, error: String(e).slice(0, 200) }; }
+}
+async function kitIndexDrop(env, docId) {
+  if (!docId) return { ok: false, error: "doc_id_required" };
+  try { return await indexDropDoc(env, docId); }
+  catch (e) { return { ok: false, error: String(e).slice(0, 160) }; }
+}
+
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
 function ok(data, status = 200) {
+  // 子模块用 fail() 返回的已经是 Response（自带 404/409 等状态码）。
+  // 再包一层会把它们变成 200 + "{}"——实测回滚保护就是这样静悄悄失效的。
+  if (data instanceof Response) return data;
   return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
 }
 function fail(code, status = 400, extra = {}) {
@@ -279,7 +301,9 @@ export async function contentSearch(env, rawQ, opts = {}) {
   const where = patterns.map(() => "content LIKE ?").join(" OR ");
   const exclude = (Array.isArray(opts.excludeCategories) ? opts.excludeCategories : [])
     .map((c) => String(c)).filter(Boolean);
-  const columns = String(opts.columns || "title, path, content");
+  const columns0 = String(opts.columns || "title, path, content");
+  // 分段命中要按 doc_id 对齐，所以列里必须有 doc_id（调用方没写就替他补上）。
+  const columns = /(^|[,\s])doc_id([,\s]|$)/.test(columns0) ? columns0 : ("doc_id, " + columns0);
 
   // 绑定顺序严格按占位符在整条语句里出现的先后：
   //   SELECT 里的 scoreExpr（整词 ×2 → 单字 LIKE） → WHERE 的 category NOT IN → WHERE 的 LIKE
@@ -305,6 +329,22 @@ export async function contentSearch(env, rawQ, opts = {}) {
     if (opts.withSnippet) base.snippet = buildSnippet(r.content, terms);
     return base;
   });
+  // 档案库搜索结果补「命中在第几字」：分段索引命中就标注，没命中就留空。
+  // 这直接回应他的用法——看到结论想立刻翻回原文核对，而不是自己在一篇 20 万字的记录里找。
+  if (opts.withWhere !== false && out.length) {
+    try {
+      const hit = await chunkSearch(env, [q, ...chars], Math.min(40, out.length * 6));
+      const best = {};
+      for (const c of hit.rows) {
+        const rel = -Number(c.rank);
+        if (!best[c.doc_id] || rel > best[c.doc_id].rel) best[c.doc_id] = { rel, c };
+      }
+      for (const r of out) {
+        const b = r.doc_id && best[r.doc_id];
+        if (b) r.where = "第 " + (Number(b.c.char_start) + 1) + "—" + b.c.char_end + " 字";
+      }
+    } catch { /* 索引缺失不影响搜索本身 */ }
+  }
   return { q, terms, patterns, chars, rows: out };
 }
 
@@ -358,7 +398,7 @@ export async function pinnedHistory(env, key) {
   const k = s(key, 120).trim();
   if (!k) return fail("key_required");
   const rows = await all(env,
-    "SELECT fact_key, value, source, event, valid_from, valid_to, created_at " +
+    "SELECT id, fact_key, value, source, event, valid_from, valid_to, created_at " +
     "FROM pinned_fact_versions WHERE fact_key=? ORDER BY id DESC LIMIT 50", k);
   return { ok: true, history: rows };
 }
@@ -1387,8 +1427,66 @@ export async function exportZip(env, category) {
 }
 
 // ---------------------------------------------------------------- 统一分发
-export async function handleKit(request, env, url) {
-  const raw = url.pathname.replace(/^\/m/, "");
+// ---------------------------------------------------------------- 事实回滚（Phase 3）
+// 参照 Zep/Graphiti：事实带时间，改错要能退回「当时那一版」，不是删了重打。
+// pinned_fact_versions 已经记好账本，这里只是把某个版本重新立为当前值。
+export async function pinnedRollback(env, body) {
+  const key = s(body.fact_key, 120).trim();
+  const vid = Number(body.version_id);
+  if (!key || !vid) return fail("rollback_args_required");
+  const ver = await one(env,
+    "SELECT id, fact_key, value, source, event, valid_from FROM pinned_fact_versions " +
+    "WHERE id=? AND fact_key=?", vid, key);
+  if (!ver) return fail("version_not_found", 404, { version_id: vid, fact_key: key });
+  if (ver.event === "remove" || !String(ver.value || "").trim()) {
+    return fail("rollback_empty_value", 400, { hint: "那一版是停用或空值，不能直接回滚" });
+  }
+  const before = await one(env,
+    "SELECT fact_key, value, source, active FROM pinned_facts WHERE fact_key=?", key);
+  if (before && String(before.value) === String(ver.value) && before.active) {
+    return { ok: true, already: true, fact_key: key, value: ver.value };
+  }
+  await run(env,
+    "INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES (?,?,?,?,1) " +
+    "ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, source=excluded.source, " +
+    "confirmed_at=excluded.confirmed_at, active=1",
+    key, ver.value, ver.source || "rollback", nowIso());
+  await closeFactVersion(env, key);
+  await addFactVersion(env, key, ver.value, ver.source || "rollback", "rollback", false);
+  await auditPinned(env, "pin_rollback", key, before,
+    { fact_key: key, value: ver.value, from_version: vid }, "pinnedRollback");
+  return { ok: true, fact_key: key, value: ver.value, from_version: vid, from: ver.valid_from };
+}
+
+// ---------------------------------------------------------------- 事实冲突（Phase 3）
+// 同义问法（老婆|妻子|配偶）本该指向同一个答案。两个 key 共享任意一个问法词、
+// 值却不同 = 自相矛盾。这正是实测抓到「你老婆叫张莉」那类错误的根源。
+export async function factConflicts(env) {
+  const rows = await all(env,
+    "SELECT fact_key, value, source, confirmed_at FROM pinned_facts WHERE active=1");
+  const buckets = {};
+  for (const r of rows) {
+    const parts = String(r.fact_key).split("|").map((x) => x.trim()).filter(Boolean);
+    for (const t of parts) (buckets[t] = buckets[t] || []).push(r);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const t of Object.keys(buckets)) {
+    const group = buckets[t];
+    if (group.length < 2) continue;
+    const uniq = new Set(group.map((g) => String(g.value).trim()));
+    if (uniq.size < 2) continue;
+    const sig = group.map((g) => g.fact_key).sort().join("<");
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push({ token: t, items: group.map((g) => ({
+      fact_key: g.fact_key, value: g.value, source: g.source, confirmed_at: g.confirmed_at
+    })) });
+  }
+  return { ok: true, count: out.length, conflicts: out.slice(0, 20) };
+}
+
+export async function handleKit(request, env, url) {  const raw = url.pathname.replace(/^\/m/, "");
   const seg = raw.replace(/^\/api\/kit\/?/, "").split("/").filter(Boolean);
   const action = seg.join("/") || "";
   const method = request.method;
@@ -1404,6 +1502,19 @@ export async function handleKit(request, env, url) {
     if (action === "facts" && method === "GET") return ok(await pinnedList(env));
     if (action === "facts" && method === "POST") return ok(await pinnedSet(env, body));
     if (action === "facts/history" && method === "GET") return ok(await pinnedHistory(env, q("key")));
+    if (action === "facts/rollback" && method === "POST") return ok(await pinnedRollback(env, body));
+    if (action === "facts/conflicts" && method === "GET") return ok(await factConflicts(env));
+    if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));
+    if (action === "index/build" && method === "POST") {
+      return ok(await kitIndexBuild(env, Number(body.max_chunks || 400)));
+    }
+    if (action === "index/drop" && method === "POST") {
+      return ok(await kitIndexDrop(env, String(body.doc_id || "")));
+    }
+    if (action === "index/probe" && method === "GET") {
+      const r = await chunkSearch(env, [q("t") || "文化宫"], 5);
+      return ok({ ok: true, expr: r.expr, rows: r.rows.slice(0, 5) });
+    }
     if (action === "cards" && method === "GET") return ok(await confirmList(env, q("status")));
     if (action === "cards" && method === "POST") return ok(await confirmDecide(env, body));
     if (action === "cards/seed" && method === "POST") return ok(await confirmSeed(env));

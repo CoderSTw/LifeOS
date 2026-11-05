@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T07:20Z";
+export const MOBILE_BUILD = "2026-11-05T07:40Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -872,7 +872,11 @@ body{background:var(--bg)}
           openDrawer(setDrawer);
           throw new Error('unauthorized');
         }
-        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        if (!r.ok) {
+          // 后端给了中文说明就用人话，别把 backend_quota 这种错误码直接甩给他。
+          // 实测 2026-11-05：D1 额度打满时报「密钥无效」会让人白重填一遍密钥。
+          throw new Error(d.message || d.error || ('HTTP ' + r.status));
+        }
         return d;
       });
     });

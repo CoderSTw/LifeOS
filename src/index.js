@@ -5,6 +5,7 @@
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
+import { deckSearch } from "./deck-search.js";
 import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
@@ -4755,6 +4756,37 @@ function expandEntities(entities) {
 
 // 单次检索：整词 LIKE 召回，按「出现次数 / 文档长度 × 层级权重」排序。
 // 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
+// 按主键取 deck 选中的几篇正文：一次查询、行数 = 候选数（通常 5–10 行）。
+async function fetchDocsByIds(env, ids, terms, limit = 10, withContent = true) {
+  const clean = Array.from(new Set((ids || []).filter(Boolean))).slice(0, limit);
+  if (!clean.length) return [];
+  // 两段式：先只取元数据 + 命中次数（不搬正文，省 CPU），排完再只取前几篇的正文。
+  const ts = (terms || []).map((t) => String(t).trim()).filter((t) => t && t.length <= 24).slice(0, 6);
+  const cntExpr = ts.length
+    ? ", (" + ts.map(() => "(LENGTH(content) - LENGTH(REPLACE(content, ?, '')))").join(" + ") + ") AS __count"
+    : ", 0 AS __count";
+  const cols = withContent ? "content" : "substr(content, 1, 0) AS content";
+  const ph = clean.map(() => "?").join(",");
+  const sql = "SELECT doc_id, title, path, category, LENGTH(content) AS len, " + cols + cntExpr +
+    " FROM documents WHERE COALESCE(deleted_at, '') = '' AND doc_id IN (" + ph + ")";
+  const binds = [];
+  for (const t of ts) binds.push(t);
+  for (const id of clean) binds.push(id);
+  const r = await env.DB.prepare(sql).bind(...binds).all();
+  return (r && r.results) || [];
+}
+
+// 排完序再按主键只取前几篇正文（通常 3 篇）
+async function fetchDocContents(env, ids, limit = 3) {
+  const clean = Array.from(new Set((ids || []).filter(Boolean))).slice(0, limit);
+  if (!clean.length) return [];
+  const ph = clean.map(() => "?").join(",");
+  const r = await env.DB.prepare(
+    "SELECT doc_id, content FROM documents WHERE COALESCE(deleted_at, '') = '' AND doc_id IN (" + ph + ")"
+  ).bind(...clean).all();
+  return (r && r.results) || [];
+}
+
 async function queryDocsOnce(env, rawTerms, opts) {
   // 每个词先过 likeSafe：D1 官方限制 LIKE/GLOB 模式最长 50 字节（约 15 个汉字），
   // 付费模型扩出的长句一旦被当成正文关键词，整条检索会直接报错——表现成"没查到"。
@@ -4870,12 +4902,15 @@ function rankDocs(list, terms) {
     const path = String(r.path || "");
     const len = Number(r.len || content.length || 0);
     let count = 0, titleHit = 0;
+    const pre = Number(r.__count);
+    const usePre = Number.isFinite(pre) && pre >= 0;
     for (const t of terms) {
-      count += countOccurrences(content, t);
+      if (!usePre) count += countOccurrences(content, t);
       if (title.indexOf(t) >= 0) titleHit++;
     }
     // 与 SQL 同一个密度口径：每 10 万字折算一次，再乘层级权重。
     // 只比较 12 篇候选，100 倍的常数因子不影响相对排序，故这里用原始次数。
+    if (usePre) count = pre;
     const density = count / (1 + len / 100000);
     const layer = docLayerWeight(r.category, title, path);
     return { r, len, count, titleHit, density, score: titleHit * 3 + density * layer };
@@ -4957,6 +4992,23 @@ async function retrieveForChat(env, question, extraTerms) {
   let stage = "phrase";
   let list = [];
   let tier = "curated";   // 这次问答的证据来自哪一层：curated / curated+stream / stream_open
+  // 第一优先：KV 精确倒排（只读 2–3 个分片 + 5–10 行正文）。开关：DOC_PROFILE_ENABLED=1
+  if (String(env.DOC_PROFILE_ENABLED || "0") === "1") {
+    try {
+      const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: 8 });
+      if (d.hits.length >= 2) {
+        const meta = await fetchDocsByIds(env, d.hits.map((h) => h.doc_id), entities, 10, false);
+        const picked = rankDocs(meta, entities).slice(0, 3);
+        if (picked.length >= 2) {
+          const bodies = await fetchDocContents(env, picked.map((r) => r.doc_id), 3);
+          const byId = new Map(bodies.map((b) => [String(b.doc_id), b.content]));
+          list = picked.map((r) => Object.assign({}, r, { content: byId.get(String(r.doc_id)) || "" }));
+          tier = "deck"; stage = "deck";
+        }
+      }
+    } catch { /* 读不到就回落到原链路 */ }
+  }
+
 
   try {
     // 第一档：只看提纯层（报告/时间线/画像/回忆录…，占全库 9% 字节）。
@@ -4995,7 +5047,9 @@ async function retrieveForChat(env, question, extraTerms) {
     return { terms: entities, hits: [], contexts: [], found: false, stage: "empty", tier };
   }
 
-  const ranked = rankDocs(list, terms);
+  let ranked = rankDocs(list, terms);
+  // deck 选中的文档若一个实体词都没命中（实体抽取偏了），保住 deck 顺序，别把候选清空
+  if (!ranked.length) ranked = list.map((r) => Object.assign({}, r, { score: 0 }));
 
   // ---- Phase 2：分段索引这一路（BM25）----
   // 索引还没建完时 boost.chunks=0，整段自动跳过，原关键词链路照常出结果。
@@ -6083,6 +6137,28 @@ async function handleRequest(request, env, requestId) {
     if (path === "/api/intent" && method === "POST") return intentPreview(request, env);
     if (path === "/api/record" && method === "POST") return recordEndpoint(request, env);
     if (path === "/api/cost" && method === "GET") return json(await costPanel(env));
+    // 验收探针：KV 倒排取候选 → 按主键取正文 → 复用密度排序。只给验收用，不算业务接口。
+    if (path === "/api/deck-probe" && method === "GET") {
+      const q = String(url.searchParams.get("q") || "").trim();
+      if (!q) return err("q_required", 400);
+      const t0 = Date.now();
+      const d = await deckSearch(env, q, { topK: 14 });
+      let rows = [];
+      let rowsRead = 0;
+      if (d.hits.length) {
+        const ids = d.hits.map((h) => h.doc_id).slice(0, 10);
+        rows = await fetchDocsByIds(env, ids, extractEntities(q), 10, false);
+        rowsRead = rows.length * 2;   // 每条按索引+行各计 1（与实测口径一致）
+      }
+      let ranked = rows.length ? rankDocs(rows, extractEntities(q)) : [];
+      if (rows.length && !ranked.length) ranked = rows.map((r) => Object.assign({}, r, { score: 0 }));
+      return json({
+        ok: true, q, ver: d.ver, shards: d.shards, matched_terms: d.tokens,
+        kv_hits: d.hits.map((h) => ({ title: h.title, score: Math.round(h.score * 100) / 100 })),
+        rows_read: rowsRead, elapsed_ms: Date.now() - t0,
+        ranked: ranked.slice(0, 5).map((r) => ({ title: r.title, path: r.path, score: Math.round((r.score || 0) * 10) / 10 }))
+      });
+    }
     if (path === "/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
     if (path === "/api/session/save" && method === "POST") return sessionEndpoint(request, env);
     if (path === "/api/session/load" && method === "GET") {

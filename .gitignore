@@ -126,3 +126,5 @@ Phase8_PreBackup/
 # 这些是**应当入库**的（纯代码/纯 DDL，不含个人档案），不能靠 .gitignore 解决，
 # 需要显式 git add。清单见 docs/HANDOFF_2026-11-04.md 的本轮审计追加段。
 reports/
+scripts/.deck_src.json
+scripts/.deck_out/

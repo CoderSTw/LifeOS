@@ -6,6 +6,7 @@
 //   （实测小模型提炼是最差办法，且会丢失后续改口）。
 //   所有内部接口统一走 /api/kit/* 与 /m/api/kit/*，由 handleKit 分发。
 
+import { deckSearch } from "./deck-search.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
@@ -466,6 +467,19 @@ export async function contentSearchLadder(env, rawQ, opts = {}) {
 export const SEARCH_EXCLUDE_PERSONAL = ["system_status", "manual"];
 
 export async function archiveSearch(env, q, opts = {}) {
+  // 先试 KV 倒排：只读 2–3 个分片、0 行 D1，直接把标题/路径/字数给档案库列表。
+  if (String(env.DOC_PROFILE_ENABLED || "0") === "1" && !opts.includeRaw) {
+    try {
+      const d = await deckSearch(env, s(q, 80).trim(), { topK: 40 });
+      if (d.hits.length >= 3) {
+        return {
+          ok: true, searched: "deck", tier: "deck",
+          note: "来自 KV 倒排（可搜层 252 篇）：不扫正文、不读 D1。内容仍以原文为准。",
+          results: d.hits.map((h) => ({ doc_id: h.doc_id, title: h.title, path: h.path, category: h.category, chars: h.len, score: Math.round(h.score * 100) / 100, ai_generated: isAiGenerated(h.title), stream: false }))
+        };
+      }
+    } catch { /* KV 不可用就退回 LIKE */ }
+  }
   const term = s(q, 80).trim();
   if (!term) return { ok: true, results: [] };
   // 刻意不选 content：这个接口一次返回 40 条，而 documents 里最大的单篇约 80 万字，

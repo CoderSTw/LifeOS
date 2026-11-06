@@ -259,6 +259,9 @@ export const SMALL_CHAIN = [
 ];
 
 // 付费链：仅在免费池全挂、或用户显式指定时才会走到
+// 低频高质量池：每天额度极小，只允许“终稿润色/疑难裁决”这类单次任务，绝不进批量队列
+export const QUALITY_CHAIN = [];   // SambaNova 免费层实测 429（全部模型 high demand），2026-11-06 移除
+
 export const PAID_CHAIN = [
   {
     key: "glm-5.3-flash",
@@ -320,7 +323,7 @@ function resolveModel(env, cand) {
 export function resolvePreference(prefer) {
   const p = String(prefer || "auto").trim().toLowerCase();
   if (!p || p === "auto") return null;
-  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  const all = FREE_CHAIN.concat(PAID_CHAIN).concat(QUALITY_CHAIN);
   return all.find((c) => c.key.toLowerCase() === p || c.model.toLowerCase() === p) || null;
 }
 

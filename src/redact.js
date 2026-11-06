@@ -43,7 +43,10 @@ export async function loadMaskNames(env) {
   return names;
 }
 
+// 默认**不脱敏**（Owner 2026-11-06 决定：准确率优先；外发与千问办公同级，已按批豁免）。
+// 只有显式打开 ROUTER_REDACT=1 才走上面的替换；扩写类任务必须不脱敏（它要输出真实名字）。
 export async function maskForRouter(env, text) {
+  if (String((env && env.ROUTER_REDACT) || "0") !== "1") return { masked: String(text || ""), maskedCount: 0 };
   let names = [];
   try { names = await loadMaskNames(env); } catch { names = []; }
   const masked = maskText(text, names);

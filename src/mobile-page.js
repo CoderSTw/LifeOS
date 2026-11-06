@@ -103,10 +103,18 @@ body{
 }
 .meta{font-size:11px;color:var(--ink3);margin-top:8px}
 /* 等待中的三点动画 */
-.typing{display:flex;align-items:center;gap:5px;padding:4px 0 6px}
-.typing i{width:6px;height:6px;border-radius:50%;background:var(--ink3);opacity:.3;animation:tp 1.3s ease-in-out infinite}
+.detail-more{margin-top:6px;border-left:2px solid var(--line);padding-left:10px}
+.detail-more summary{cursor:pointer;color:var(--ink3);font-size:13px;list-style:none}
+.detail-more summary::-webkit-details-marker{display:none}
+.detail-more summary:before{content:"▸ ";transition:transform .18s ease}
+.detail-more[open] summary:before{content:"▾ "}
+.detail-body{margin-top:6px;color:var(--ink2);font-size:14px;line-height:1.7;white-space:pre-wrap}
+.typing{display:flex;align-items:center;gap:6px;padding:6px 0 8px;color:var(--ink3);font-size:13px}
+.typing:after{content:"在翻档案";letter-spacing:.5px;animation:breath 2.4s ease-in-out infinite}
+.typing i{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.25;animation:tp 1.2s cubic-bezier(.4,0,.2,1) infinite}
 .typing i:nth-child(2){animation-delay:.18s}
 .typing i:nth-child(3){animation-delay:.36s}
+@keyframes breath{0%,100%{opacity:.55}50%{opacity:.95}}
 @keyframes tp{
   0%,70%,100%{opacity:.25;transform:translateY(0)}
   35%{opacity:.95;transform:translateY(-2px)}
@@ -1141,7 +1149,35 @@ body{background:var(--bg)}
     }
 
     var body = el('div');
-    body.textContent = text || '';
+    var rawText = String(text || '');
+    // 先给结论，细节折起来：只在有 --- 分隔时拆，普通回答原样显示
+    var parts = rawText.split(/
+s*---s*
+/);
+    if (parts.length > 1) {
+      body.textContent = parts.shift();
+      var det = document.createElement('details');
+      det.className = 'detail-more';
+      var sum = document.createElement('summary');
+      sum.textContent = '细节与出处';
+      var inner = el('div', 'detail-body', parts.join('
+'));
+      det.appendChild(sum); det.appendChild(inner); body.appendChild(det);
+    } else if (rawText.length > 260) {
+      // 模型不一定听话地写 ---：长答案按前三句切开，先给结论，其余折起来
+      var cut = -1, seen = 0;
+      for (var ci = 0; ci < rawText.length && seen < 3; ci++) {
+        if ('。！？'.indexOf(rawText[ci]) >= 0) { seen++; cut = ci + 1; }
+      }
+      if (cut < 60 || cut > 420) cut = Math.min(200, rawText.length);
+      body.textContent = rawText.slice(0, cut);
+      var det2 = document.createElement('details');
+      det2.className = 'detail-more';
+      var sum2 = document.createElement('summary');
+      sum2.textContent = '细节与出处';
+      var inner2 = el('div', 'detail-body', rawText.slice(cut).trim());
+      det2.appendChild(sum2); det2.appendChild(inner2); body.appendChild(det2);
+    } else { body.textContent = rawText; }
     b.appendChild(body);
 
     // 出处：Phase 2 之后能精确到「第几段、多少字」，点一下直接看原文。

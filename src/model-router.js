@@ -157,6 +157,14 @@ const PROVIDERS = {
     defaultBase: "https://integrate.api.nvidia.com/v1"
   },
   // MiniMax 官方：付费兜底，缓存读最便宜（$0.015/M）
+  // 腾讯 TokenHub 的第二个 key：只授权 minimax-m3.1-flash，和全模型 key 分开
+  tencent_mm: {
+    id: "tencent_mm",
+    name: "腾讯 TokenHub（MiniMax 专用 key）",
+    keyEnv: "TENCENT_MINIMAX_API_KEY",
+    baseEnv: "TENCENT_MINIMAX_API_BASE",
+    defaultBase: "https://tokenhub.tencentmaas.com/v1"
+  },
   minimax: {
     id: "minimax",
     name: "MiniMax 官方",
@@ -225,6 +233,11 @@ export const FREE_CHAIN = [
 // 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
 // 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
 export const SMALL_CHAIN = [
+  // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；MiniMax 留作次选
+  { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
+  { key: "tencent-mm-flash", provider: "tencent_mm", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ TokenHub（专用 key）", tier: "free", small: true, timeoutMs: 8000 },
+  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, timeoutMs: 8000 },
+  { key: "modelscope-minimax-m3", provider: "modelscope", model: "MiniMax/MiniMax-M3", label: "MiniMax M3 @ 魔搭（免费额度）", tier: "free", small: true, timeoutMs: 8000 },
   {
     key: "nvidia-minimax",
     provider: "nvidia",
@@ -419,7 +432,7 @@ async function callOnce(env, cand, args) {
 // 所以 10ms CPU 预算不构成问题；少一个组件、少一份配置、少一类故障。
 export async function callModelStream(env, args) {
   const a = args || {};
-  const chain = buildChain(env, { prefer: a.prefer, freeOnly: a.freeOnly !== false });
+  const chain = buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false });
   for (const cand of chain) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
@@ -453,7 +466,7 @@ export async function callModelStream(env, args) {
 
 export async function callModel(env, args) {
   const a = args || {};
-  const chain = buildChain(env, { prefer: a.prefer, freeOnly: a.freeOnly });
+  const chain = buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly });
 
   if (!chain.length) {
     return {

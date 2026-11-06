@@ -236,7 +236,7 @@ export const SMALL_CHAIN = [
   // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；MiniMax 留作次选
   { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
   { key: "tencent-mm-flash", provider: "tencent_mm", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ TokenHub（专用 key）", tier: "free", small: true, timeoutMs: 8000 },
-  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, timeoutMs: 8000 },
+  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, thinkPad: true, timeoutMs: 12000 },
   { key: "modelscope-minimax-m3", provider: "modelscope", model: "MiniMax/MiniMax-M3", label: "MiniMax M3 @ 魔搭（免费额度）", tier: "free", small: true, timeoutMs: 8000 },
   {
     key: "nvidia-minimax",
@@ -348,7 +348,7 @@ async function callOnce(env, cand, args) {
   const model = resolveModel(env, cand);
   const started = Date.now();
   // 小任务只允许很短输出：这类调用一旦放任思考，1–2 个字的结论也会烧掉上千 token
-  const smallCap = cand.small ? (args.maxTokens || 150) : 0;
+  const smallCap = cand.small ? (cand.thinkPad ? 900 : (args.maxTokens || 150)) : 0;   // 会思考的模型：150 会被思考吃光，content 为空
   const maxTokens = smallCap || (cand.reasoning ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS) : (args.maxTokens || 700));
 
   const ctrl = new AbortController();

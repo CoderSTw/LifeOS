@@ -148,6 +148,22 @@ const PROVIDERS = {
     defaultBase: "https://tokenhub.tencentmaas.com/v1"
   },
   deepseek: {
+  // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
+  nvidia: {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    keyEnv: "NVIDIA_API_KEY",
+    baseEnv: "NVIDIA_API_BASE",
+    defaultBase: "https://integrate.api.nvidia.com/v1"
+  },
+  // MiniMax 官方：付费兜底，缓存读最便宜（$0.015/M）
+  minimax: {
+    id: "minimax",
+    name: "MiniMax 官方",
+    keyEnv: "MINIMAX_API_KEY",
+    baseEnv: "MINIMAX_API_BASE",
+    defaultBase: "https://api.minimax.chat/v1"
+  },
     id: "deepseek",
     name: "DeepSeek",
     // 复用现有付费通道的 Secret 命名（AI_API_*），不新造变量
@@ -202,6 +218,30 @@ export const FREE_CHAIN = [
     // 实测：短 prompt 4.8s 能通，但带 1 万字档案上下文时 30s 仍未返回。
     // 它在链尾，与其让用户干等 30 秒，不如 15 秒就放弃、交给下一个。
     timeoutMs: 15000
+  }
+];
+
+// 小任务链（意图判断 / 关键词扩写 / 安全灰度）：只走轻量快速模型，失败再落到免费池。
+// 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
+// 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
+export const SMALL_CHAIN = [
+  {
+    key: "nvidia-minimax",
+    provider: "nvidia",
+    model: "minimaxai/minimax-m3.1-flash",
+    label: "MiniMax M3.1 Flash @ NVIDIA NIM（免费）",
+    tier: "free",
+    small: true,
+    timeoutMs: 8000
+  },
+  {
+    key: "minimax-official",
+    provider: "minimax",
+    model: "MiniMax-M3.1-Flash",
+    label: "MiniMax M3.1 Flash（官方）",
+    tier: "paid",
+    small: true,
+    timeoutMs: 8000
   }
 ];
 
@@ -276,7 +316,9 @@ export function resolvePreference(prefer) {
 //   指定模型  → 该模型 → 免费池 → 其余付费（失败时降级到 auto 链）
 export function buildChain(env, opts) {
   const o = opts || {};
-  const pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
+  let pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
+  // 小任务：先用轻量链，再落免费池；付费链只在预算允许时由 callModel 决定是否走到
+  if (o.role === "small") pool = SMALL_CHAIN.concat(FREE_CHAIN);
   const preferred = resolvePreference(o.prefer);
   const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
   return chain.filter((c) => !!providerConfig(env, c.provider));
@@ -289,9 +331,9 @@ async function callOnce(env, cand, args) {
 
   const model = resolveModel(env, cand);
   const started = Date.now();
-  const maxTokens = cand.reasoning
-    ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS)
-    : (args.maxTokens || 700);
+  // 小任务只允许很短输出：这类调用一旦放任思考，1–2 个字的结论也会烧掉上千 token
+  const smallCap = cand.small ? (args.maxTokens || 150) : 0;
+  const maxTokens = smallCap || (cand.reasoning ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS) : (args.maxTokens || 700));
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cand.timeoutMs || args.timeoutMs || DEFAULT_TIMEOUT_MS);
@@ -393,7 +435,7 @@ export async function callModelStream(env, args) {
         body: JSON.stringify({
           model: resolveModel(env, cand),
           messages: a.messages,
-          max_tokens: cand.reasoning ? Math.max(a.maxTokens || 0, REASONING_MIN_TOKENS) : (a.maxTokens || 700),
+          max_tokens: cand.small ? (a.maxTokens || 150) : (cand.reasoning ? Math.max(a.maxTokens || 0, REASONING_MIN_TOKENS) : (a.maxTokens || 700)),
           temperature: a.temperature === undefined ? 0 : a.temperature,
           stream: true
         }),

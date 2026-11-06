@@ -17,6 +17,8 @@
 // 不采用：向量路由（要嵌入模型 + 训练集，当前样本量不足以调阈值）。
 // ============================================================
 
+import { maskForRouter } from "./redact.js";
+
 export const INTENTS = ["query", "record", "ask", "task"];
 
 export const INTENT_LABELS = {
@@ -187,7 +189,7 @@ export async function classifyIntent(env, text, opts = {}) {
 
   // v2：分类口径改过一次（硬问句不被模型降级成 record），键必须换版本，
   // 否则旧缓存会把错判一直供下去——实测「我记得我考公考过几次来着」就是这么连续判错的。
-  const cacheKey = "intent:v2:" + simpleHash(normalized);
+  const cacheKey = "intent:v3:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -202,16 +204,19 @@ export async function classifyIntent(env, text, opts = {}) {
 
   if (!opts.callModel) return base;
   const started = Date.now();
+  // 发给外部小模型前先脱敏：分类只需要句式，不需要人名/金额/证件号
+  const routed = await maskForRouter(env, normalized);
   const r = await opts.callModel(env, {
     messages: [
       { role: "system", content: CLASSIFY_SYSTEM },
-      { role: "user", content: normalized.slice(0, 600) }
+      { role: "user", content: String((routed && routed.masked) || normalized).slice(0, 600) }
     ],
     maxTokens: 120,
     temperature: 0,
     timeoutMs: 9000,
     freeOnly: true,
-    task: "classify"
+    task: "classify",
+    role: "small"
   });
   const ms = Date.now() - started;
   if (!r || !r.ok) return { ...base, ms, source: "rule_fallback_after_model_fail" };

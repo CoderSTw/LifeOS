@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-05T10:20Z";
+export const MOBILE_BUILD = "2026-11-06T09:05Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">

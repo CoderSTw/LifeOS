@@ -199,7 +199,10 @@ export async function classifyIntent(env, text, opts = {}) {
 
   // v2：分类口径改过一次（硬问句不被模型降级成 record），键必须换版本，
   // 否则旧缓存会把错判一直供下去——实测「我记得我考公考过几次来着」就是这么连续判错的。
-  const cacheKey = "intent:v5:"   // v4：新增名词化问句规则，旧缓存必须作废 + simpleHash(normalized);
+  // v6：键必须带原文哈希。2026-11-06 曾把 `+ simpleHash(normalized)` 误写进行尾注释，
+  // 使 cacheKey 退化成常量，一小时内全站共用第一次的理解结果（问 2023 年经历却答「团团是谁」）。
+  // 回归测试：tests/v3-pipeline.test.mjs「不同提问必须落在不同 KV 键」。
+  const cacheKey = "intent:v6:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");

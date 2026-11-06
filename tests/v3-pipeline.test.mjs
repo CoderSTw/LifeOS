@@ -77,6 +77,35 @@ t("模型判成 record 也不许吃掉硬问句", async () => {
   assert.equal(r.source, "rule_override_model");
 });
 
+// 2026-11-06 事故回归：cacheKey 一度是常量 "intent:v5:"（`+ simpleHash(normalized)`
+// 被写进行尾注释），一小时内所有提问共用第一次的理解结果。这句测试专门钉住它。
+t("不同提问必须落在不同 KV 键（缓存键不许退化成常量）", async () => {
+  const store = new Map();
+  const KV = {
+    get: async (k) => (store.has(k) ? store.get(k) : null),
+    put: async (k, v) => { store.set(k, v); }
+  };
+  let calls = 0;
+  const stub = {
+    force: true,
+    callModel: async () => ({
+      ok: true,
+      text: '{"intent":"query","keywords":["档案"],"rewritten":"第' + (++calls) + '次理解"}',
+      model: "glm", provider: "zhipu"
+    })
+  };
+  const a = await classifyIntent({ KV }, "甲某是谁", stub);
+  const b = await classifyIntent({ KV }, "乙年主要经历了什么", stub);
+  assert.equal(calls, 2, "第二句必须真的重新分类，不能命中第一句的缓存");
+  assert.notEqual(a.rewritten, b.rewritten, "两句的理解文案不能是同一条");
+  assert.equal(store.size, 2, "两句必须写进两个不同的 KV 键");
+
+  const c = await classifyIntent({ KV }, "甲某是谁", stub);
+  assert.equal(c.source, "cache", "同一句重问才该命中缓存");
+  assert.equal(c.rewritten, a.rewritten);
+  assert.equal(calls, 2, "命中缓存不该再调模型");
+});
+
 // ---------------- 分段索引的纯函数部分 ----------------
 
 t("bigram：连续中文切成二字组，短词整词也留一份", () => {

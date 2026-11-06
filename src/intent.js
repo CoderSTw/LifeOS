@@ -81,8 +81,12 @@ export function ruleClassify(text) {
   // 纯应答/笑声：不该落库、也不该叫模型（实测「哈哈哈」曾花 8 秒还存了一条）
   const noise = /^[s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[s！!。~～，、]*$/.test(String(text||"").trim());
   // 信息披露请求：不是"记一笔"，而是"要不要把某人的信息交出去"，要先确认
+  // 「…的事 / …的经历 / 那段」是名词化的问句：他是在要我讲这段，不是要记一笔。
+  const nounQuery = /(的事|的经历|的故事|的情况|的过程|的时候|那段|那次|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
+
   const disclose = /(发给|转给|告诉|导出|截图|打印)/.test(String(text||"")) && /(电话|号码|身份证|银行卡|地址|住址|照片|聊天记录|体检报告|病历)/.test(String(text||""));
   if (noise) return { intent: "record", confidence: 0.99, noise: true, why: { noise: true } };
+  if (nounQuery) return { intent: "query", confidence: 0.72, why: { nounQuery: true } };
   if (disclose) return { intent: "query", confidence: 0.9, needs_confirm: true, why: { disclose: true } };
   const s = String(text || "");
   const hits = [];

@@ -5103,7 +5103,8 @@ async function retrieveForChat(env, question, extraTerms) {
     // 顺序很关键：文档开头（会话头 / 涉及人物 / 基本信息）放最前，段落命中其次，窗口再次。
     // 实测「团团是谁」把定义放在上下文末尾时，免费模型直接答「没有记录」；放到开头第一位就答对。
     if (!seg) return win;
-    return (win.slice(0, 2600) + "\n—\n" + seg.slice(0, 2600));
+    // 每段 1,800 字：实测 2,600 时模型常在无关段落上花时间；开头段在 win 里，不受压缩影响
+    return (win.slice(0, 2600) + "\n—\n" + seg.slice(0, 1800));
   });
 
   // 只有分段索引捞到、关键词 LIKE 漏掉的文档：最多补 3 篇，作为补充上下文。
@@ -5345,7 +5346,8 @@ async function aiChatStream(request, env) {
               try {
                 const j = JSON.parse(raw);
                 const d = j.choices && j.choices[0] && j.choices[0].delta;
-                const piece = (d && (d.content || d.reasoning_content)) || "";
+                // 只取正文：把 reasoning_content 当答案流出去，等于把你的思考过程念给你听
+                const piece = (d && d.content) || "";
                 if (piece) { acc += piece; controller.enqueue(sse({ t: piece })); }
               } catch {}
             }
@@ -5355,6 +5357,8 @@ async function aiChatStream(request, env) {
         } finally {
           clearTimeout(up2.timer);
           let final = acc, extra = {};
+          // 兜底：模型回了空串时绝不显示空白，换成人能看懂的一句
+          if (!String(final || "").trim()) { final = "这次没生成内容。可以换个说法再问一次（比如加上年份或人名）。"; controller.enqueue(sse({ t: final })); }
           // 弱模型说「没有记录」但手里有片段时，升级重答一次；
           // 手机渲染的是这条 done 里的 answer，所以逐字效果保留、错答被覆盖掉。
           if (escalate && hits.length && looksLikeNoRecord(acc)) {
@@ -5608,6 +5612,12 @@ async function aiChatRouter(request, env) {
   }
 
   // 答案说「没有记录」时不挂来源卡片：结论说没有、下面却列三张档案，只会更困惑。
+  // 兜底：任何路径都不许把空白答案交给用户（实测「我唱歌当主唱的事」曾返回空串）
+  if (!String(finalAnswer || "").trim()) {
+    finalAnswer = hits.length
+      ? "这次没生成内容。已经找到 " + hits.length + " 篇相关材料，可以换个说法再问一次。"
+      : "档案里没找到相关内容。可以换一种说法（比如加上年份或人名）再问一次。";
+  }
   const saysNotFound = looksLikeNoRecord(finalAnswer);
 
   return json({

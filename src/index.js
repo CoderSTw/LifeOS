@@ -4995,9 +4995,9 @@ async function retrieveForChat(env, question, extraTerms) {
   // 第一优先：KV 精确倒排（只读 2–3 个分片 + 5–10 行正文）。开关：DOC_PROFILE_ENABLED=1
   if (String(env.DOC_PROFILE_ENABLED || "0") === "1") {
     try {
-      const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: 8 });
+      const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: 14 });
       if (d.hits.length >= 2) {
-        const meta = await fetchDocsByIds(env, d.hits.map((h) => h.doc_id), entities, 10, false);
+        const meta = await fetchDocsByIds(env, d.hits.map((h) => h.doc_id), Array.from(new Set([question].concat(entities))).slice(0, 6), 10, false);
         const picked = rankDocs(meta, entities).slice(0, 3);
         if (picked.length >= 2) {
           const bodies = await fetchDocContents(env, picked.map((r) => r.doc_id), 3);

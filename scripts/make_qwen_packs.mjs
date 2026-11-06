@@ -8,12 +8,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ROOT = "C:/Users/13071/Desktop/本地库/工作区/01_转换中/微信";
-const OUT = "reports/qwen_packs";
 
 const args = process.argv.slice(2);
 const who = args[0];
-if (!who) { console.error("用法：node scripts/make_qwen_packs.mjs 庄 [--parts 06-18] [--maxkb 120]"); process.exit(1); }
+if (!who) { console.error("用法：node scripts/make_qwen_packs.mjs <会话> [--parts 06-18] [--maxkb 120] | 新来源：--dir <目录> --out <输出> --pattern <正则> --flat"); process.exit(1); }
 const opt = (name, dflt) => {
   const i = args.indexOf("--" + name);
   if (i >= 0) return args[i + 1];
@@ -21,6 +19,9 @@ const opt = (name, dflt) => {
   return inline ? inline.split("=")[1] : dflt;
 };
 const partsArg = String(opt("parts", "") || "");
+const ROOT = opt("dir", "C:/Users/13071/Desktop/本地库/工作区/01_转换中/微信");
+const OUT = opt("out", "reports/qwen_packs");
+const FLAT = args.includes("--flat");   // --flat：会话文件直接放在 --dir 下（小红书导出常见）
 const MAXKB = Number(opt("maxkb", 120));
 
 function inRange(p) {
@@ -51,11 +52,12 @@ const SEX_CONTEXT = /床|睡|摸|亲|做|插/;
 const MONEY = /(\d+(?:[.,]\d+)?)\s*(元|块钱|块|万元|万|千元|千)/;
 const LONG = 40;
 
-const dir = path.join(ROOT, who);
+const dir = FLAT ? ROOT : path.join(ROOT, who);
 if (!fs.existsSync(dir)) { console.error("没有这个会话目录：" + dir); process.exit(1); }
 
 const rows = [];
-for (const f of fs.readdirSync(dir).filter((x) => /清洗版/.test(x) && x.endsWith(".md")).sort()) {
+const FILE_RE = new RegExp(opt("pattern", "清洗版"), "i");
+for (const f of fs.readdirSync(dir).filter((x) => FILE_RE.test(x) && x.endsWith(".md")).sort()) {
   const part = (f.match(/part(\d+)/i) || [])[1];
   if (!part || !inRange(part)) continue;
   let day = "";

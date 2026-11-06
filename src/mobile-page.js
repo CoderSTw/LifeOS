@@ -6,6 +6,9 @@
 // 档案浏览、模型页、手册页，只保留"说一句就存，问一句就查"这一条主链路。
 // 依赖的接口：/m/api/ping、/m/api/ai-chat、/m/api/tasks/list、/m/api/tasks/delete。
 
+// 待确认卡的分组逻辑：同一个纯函数既在下面的内联脚本里跑，也由单元测试直接测。
+import { groupConfirmCards, cardGroupLabel } from "./card-groups.js";
+
 export const MOBILE_MANIFEST = {
   name: "LifeOS 手机入口",
   short_name: "LifeOS",
@@ -28,7 +31,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-06T10:00Z";
+export const MOBILE_BUILD = "2026-11-06T11:52Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -412,6 +415,22 @@ body{
 .cc-btns{display:flex;gap:8px;margin-top:10px}
 .cc-btns button{flex:1;font-family:inherit;font-size:13px;padding:8px 4px;border-radius:8px;border:0.5px solid var(--line);background:transparent;color:var(--ink2);cursor:pointer}
 .cc-btns .go{border-color:var(--blue);background:var(--blue);color:#fff}
+/* 待确认分组（2026-11-06 重设计：同批同来源收成一组） */
+.cc-group{border:0.5px solid var(--line);border-radius:12px;margin-bottom:12px;overflow:hidden}
+.cc-group-h{background:var(--soft);padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cc-group-t{font-size:13px;font-weight:var(--fw-strong)}
+.cc-group-n{font-size:12px;color:var(--ink3);flex:0 0 auto}
+.cc-group-src{font-size:11.5px;color:var(--ink3);padding:0 12px 8px;background:var(--soft);word-break:break-all}
+.cc-group-body{padding:10px 12px 2px}
+.cc-group-body .cc{border:0;border-radius:0;padding:0;margin:0 0 12px}
+.cc-label{font-size:11.5px;color:var(--ink3);margin:8px 0 4px}
+.cc-ask{font-size:14px;line-height:1.6}
+.cc-wrong{font-size:12px;color:var(--ink2);background:var(--soft);border-radius:8px;padding:8px 10px;line-height:1.5;cursor:pointer}
+.cc-wrong.open{white-space:pre-wrap;word-break:break-word;max-height:200px;overflow:auto}
+.cc-wrong .cc-more-inline{color:var(--blue)}
+.cc-input{width:100%;box-sizing:border-box;border:0.5px solid var(--line);border-radius:8px;padding:9px 11px;font-family:inherit;font-size:14px;background:var(--bg);color:var(--ink);outline:none}
+.cc-more{border:0;border-top:0.5px solid var(--line);background:transparent;width:100%;font-family:inherit;font-size:12px;color:var(--ink2);padding:10px;cursor:pointer}
+.cc-note{font-size:11.5px;color:var(--ink3);line-height:1.6;margin:10px 0 0}
 /* 文档阅读 / 洞察卡 */
 .docbody{white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.75}
 .docmeta{font-size:11.5px;color:var(--ink3);line-height:1.7;margin-bottom:8px}
@@ -826,6 +845,9 @@ body{background:var(--bg)}
 
 <script>
 (function () {
+  // 与 src/card-groups.js 同一份源码（toString 注入），测试里 import 的是同一个函数。
+  var groupConfirmCards = ${groupConfirmCards.toString()};
+  var cardGroupLabel = ${cardGroupLabel.toString()};
   // 版本自愈：iOS「添加到主屏幕」会忽略 no-store 长期缓存旧快照。
   // 比对构建号，不一致就带参数强制换一次；sessionStorage 防止无限重载。
   var BUILD = '__LIFEOS_BUILD__';
@@ -1531,47 +1553,144 @@ body{background:var(--bg)}
     else decideCard(c.id, 'edit', v, '');
   });
 
+  // ---------- 待确认：按「同一次、同一份材料」收成组（2026-11-06 重设计） ----------
+  // 两类卡性质不同：user_report 是纠错（填正确说法），fact_slice 是挑一句自己的原话。
+  // 旧版把两类混成一种卡片、还让「确认」给那条答错的回答盖章，方向是反的。
+  var expandedGroups = {}, deferredIds = {}, draftAnswers = {}, wrongOpen = {};
+
+  function stripUiNoise(t) {
+    // 上报时取整条气泡的 textContent，末尾会带上「复制」按钮文字。
+    // 只在显示层裁掉，不改上报内容——否则历史卡与新卡的去重键会对不上。
+    var v = String(t || '').trim();
+    while (v.slice(-2) === '复制') v = v.slice(0, -2).trim();
+    return v;
+  }
+
+  function fileName(p) {
+    var v = String(p || '').split('/').pop();
+    if (v.slice(-3).toLowerCase() === '.md') v = v.slice(0, -3);
+    return v;
+  }
+
+  function buildReportCard(c) {
+    var box = el('div', 'cc');
+    var head = el('div', 'cc-head');
+    head.appendChild(el('div', 'cc-h', '#' + c.id));
+    var skip = el('button', 'cc-skip', '忽略'); skip.type = 'button';
+    skip.onclick = function () {
+      if (!window.confirm('忽略这张卡？')) return;
+      decideCard(c.id, 'reject');
+    };
+    head.appendChild(skip);
+    box.appendChild(head);
+
+    box.appendChild(el('div', 'cc-label', '你问的'));
+    box.appendChild(el('div', 'cc-ask', String(c.original_text || '')));
+
+    box.appendChild(el('div', 'cc-label', '当时答成'));
+    var full = stripUiNoise(c.ai_claim);
+    var isOpen = !!wrongOpen[c.id];
+    var wrong = el('div', 'cc-wrong' + (isOpen ? ' open' : ''));
+    if (isOpen) wrong.textContent = full;
+    else {
+      wrong.appendChild(document.createTextNode(full.slice(0, 42) + (full.length > 42 ? '…' : '')));
+      wrong.appendChild(el('span', 'cc-more-inline', '　点开看'));
+    }
+    wrong.onclick = function () {
+      if (wrongOpen[c.id]) delete wrongOpen[c.id]; else wrongOpen[c.id] = 1;
+      renderTasks();
+    };
+    box.appendChild(wrong);
+
+    box.appendChild(el('div', 'cc-label', '那正确的是？'));
+    var input = el('input', 'cc-input');
+    input.type = 'text';
+    input.placeholder = '写一句就行，不写也能过';
+    input.value = draftAnswers[c.id] || '';
+    input.oninput = function () { draftAnswers[c.id] = input.value; };
+    box.appendChild(input);
+
+    var btns = el('div', 'cc-btns');
+    var go = el('button', 'go', '记下正确答案'); go.type = 'button';
+    go.onclick = function () {
+      var v = String(draftAnswers[c.id] || '').trim();
+      // 填了走 edit：正确说法写进 fact_index，那条错答案只留在卡片里，绝不入库。
+      // 没填走 accept：只把卡收掉，不产生任何事实条目。
+      decideCard(c.id, v ? 'edit' : 'accept', v, '');
+    };
+    var later = el('button', '', '先放着'); later.type = 'button';
+    later.onclick = function () { deferredIds[c.id] = 1; renderTasks(); };
+    btns.appendChild(go); btns.appendChild(later);
+    box.appendChild(btns);
+    return box;
+  }
+
+  function buildQuoteCard(c) {
+    var box = el('div', 'cc');
+    var head = el('div', 'cc-head');
+    head.appendChild(el('div', 'cc-h', '#' + c.id));
+    var skip = el('button', 'cc-skip', '跳过'); skip.type = 'button';
+    skip.onclick = function () { decideCard(c.id, 'reject'); };
+    head.appendChild(skip);
+    box.appendChild(head);
+
+    var q = el('div', 'cc-quote');
+    renderQuote(q, c.original_text, c.ai_claim);
+    box.appendChild(q);
+
+    var src = fileName(c.doc_path);
+    box.appendChild(el('div', 'cc-src', src ? '原文 · ' + src + ' · 上下滑动看前后几行' : '原文'));
+
+    var btns = el('div', 'cc-btns');
+    var go = el('button', 'go', '记下这句'); go.type = 'button';
+    go.onclick = function () { decideCard(c.id, 'accept'); };
+    btns.appendChild(go);
+    box.appendChild(btns);
+    return box;
+  }
+
   function renderCards() {
-    if (!allCards.length) {
+    var visible = allCards.filter(function (c) { return !deferredIds[c.id]; });
+    if (!visible.length) {
       taskList.appendChild(el('p', 'quiet', '没有要确认的，翻翻别处吧。'));
       return;
     }
-    allCards.forEach(function (c) {
-      var box = el('div', 'cc');
-      var head = el('div', 'cc-head');
-      head.appendChild(el('div', 'cc-h', cardKindLabel(c.kind) + ' · #' + c.id));
-      var skip = el('button', 'cc-skip', '忽略'); skip.type = 'button';
-      skip.onclick = function () {
-        if (!window.confirm('忽略这张卡？不会写入索引。')) return;
-        decideCard(c.id, 'reject');
-      };
-      head.appendChild(skip);
-      box.appendChild(head);
+    var groups = groupConfirmCards(visible);
+    taskList.appendChild(el('p', 'cc-note', groups.length + ' 组 · ' + visible.length + ' 条待你看'));
+    groups.forEach(function (g) {
+      var wrap = el('div', 'cc-group');
+      var head = el('div', 'cc-group-h');
+      head.appendChild(el('div', 'cc-group-t', g.label));
+      head.appendChild(el('div', 'cc-group-n',
+        g.cards.length + ' 条 · ' + (g.day ? g.day.slice(5).replace('-', '/') : '')));
+      wrap.appendChild(head);
+      if (g.src) wrap.appendChild(el('div', 'cc-group-src', '来自 ' + g.src));
 
-      var src = String(c.doc_path || '').split(/[\\/]/).pop();
-      if (src) box.appendChild(el('div', 'cc-src', '来源：' + src));
+      var body = el('div', 'cc-group-body');
+      var open = !!expandedGroups[g.key];
+      var shown = open ? g.cards : g.cards.slice(0, 1);
+      shown.forEach(function (c) {
+        body.appendChild(c.kind === 'user_report' ? buildReportCard(c) : buildQuoteCard(c));
+      });
+      wrap.appendChild(body);
 
-      box.appendChild(el('div', 'cc-h',
-        '原文上下文' + (c.kind === 'fact_slice' ? '（高亮的是 AI 挑出的那句）' : '')));
-      var q = el('div', 'cc-quote');
-      renderQuote(q, c.original_text, c.ai_claim);
-      box.appendChild(q);
-
-      box.appendChild(el('div', 'cc-h', c.kind === 'fact_slice' ? 'AI 挑出的这句' : '系统想记成'));
-      box.appendChild(el('div', 'cc-claim', c.ai_claim || c.original_text || '这条还准吗？'));
-      box.appendChild(el('div', 'cc-hint', '确认后只写入结构化索引，不写一页小抄。'));
-
-      var btns = el('div', 'cc-btns');
-      var b1 = el('button', 'go', '确认');
-      b1.onclick = function () { decideCard(c.id, 'accept'); };
-      var b2 = el('button', '', '补充');
-      b2.onclick = function () { openCardModal(c, 'supplement'); };
-      var b3 = el('button', '', '修改');
-      b3.onclick = function () { openCardModal(c, 'edit'); };
-      btns.appendChild(b1); btns.appendChild(b2); btns.appendChild(b3);
-      box.appendChild(btns);
-      taskList.appendChild(box);
+      if (g.cards.length > 1) {
+        var more = el('button', 'cc-more', open ? '收起' : '展开其余 ' + (g.cards.length - 1) + ' 条');
+        more.type = 'button';
+        more.onclick = function () {
+          if (expandedGroups[g.key]) delete expandedGroups[g.key];
+          else expandedGroups[g.key] = 1;
+          renderTasks();
+        };
+        wrap.appendChild(more);
+      }
+      taskList.appendChild(wrap);
     });
+    taskList.appendChild(el('p', 'cc-note', '确认过的进档案，你的原话一个字都不改。'));
+    var deferredN = Object.keys(deferredIds).length;
+    if (deferredN) {
+      taskList.appendChild(el('p', 'cc-note', '有 ' + deferredN + ' 条先放着，下次打开还在。'));
+    }
   }
 
   function renderTasks() {

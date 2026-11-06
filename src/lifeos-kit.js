@@ -1050,7 +1050,7 @@ export async function confirmDecide(env, body) {
       await run(env,
         "INSERT INTO fact_index (subject, predicate, value, occurred_at, recorded_at, doc_id, evidence, source) " +
         "VALUES (?,?,?,NULL,?,?,?,?)",
-        seg.length > 1 ? seg[seg.length - 2] : "未分类", predicate, value,
+        seg.length > 1 ? seg[seg.length - 2] : (c.kind === "user_report" ? "我" : "未分类"), predicate, value,
         nowIso(), c.doc_id || null, String(c.original_text || "").slice(0, 500), "human_confirmed");
     } catch {}
   }

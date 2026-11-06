@@ -44,7 +44,8 @@ function loadSource(who) {
   return { map, dir };
 }
 
-const ROW_RE = /^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d+)\s*\|\s*(本人|对方)\s*\|\s*(.+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|/;
+// 编号列允许「42」「01·42」「01#42」「01:42」三种写法：候选行包里是分卷·编号
+const ROW_RE = /^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d{1,6})(?:\s*[·#:：]\s*(\d{1,6}))?\s*\|\s*(本人|对方)\s*\|\s*(.+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|/;
 
 function parseEntries(file) {
   const rows = [];
@@ -52,7 +53,10 @@ function parseEntries(file) {
   for (const l of lines) {
     const m = l.match(ROW_RE);
     if (!m) continue;
-    rows.push({ date: m[1], no: m[2], speaker: m[3], quote: m[4].replace(/^["“」』]|["”「『]$/g, "").trim(), dim: m[5].trim(), tag: m[6].trim(), note: m[7].trim() });
+    const a = m[2], b = m[3];
+    const partHint = b ? String(a).padStart(2, "0") : null;
+    const no = b ? b : a;
+    rows.push({ date: m[1], partHint, no, speaker: m[4], quote: m[5].replace(/^["“」』]|["”「『]$/g, "").trim(), dim: m[6].trim(), tag: m[7].trim(), note: m[8].trim() });
   }
   return rows;
 }
@@ -72,10 +76,12 @@ for (const who of contacts) {
   const passed = [];
   for (const f of files) {
     const pm = f.match(/part(\d+)/i);
-    const hintPart = pm ? pm[1] : null;
+    const filePart = pm ? String(pm[1]).padStart(2, "0") : null;
     for (const r of parseEntries(path.join(OUT, who, f))) {
-      const key = `${hintPart || ""}:${r.no}`;
-      const hit = src.map.get(hintPart ? key : Array.from(src.map.keys()).find((k) => k.endsWith(":" + r.no)) || key);
+      // 优先级：条目自带的「分卷·编号」 > 文件名里的 part > 全库找唯一编号
+      const wantPart = r.partHint || filePart;
+      const key = `${wantPart || ""}:${r.no}`;
+      const hit = src.map.get(wantPart ? key : (Array.from(src.map.keys()).find((k) => k.endsWith(":" + r.no)) || key));
       if (!hit) { bad++; problems.push([f, r.no, "编号不存在", r.quote.slice(0, 30)]); continue; }
       if (!DIMS.includes(r.dim)) { bad++; problems.push([f, r.no, "维度不在 9 个之内", r.dim]); continue; }
       const a = norm(hit.text), b = norm(r.quote).replace(/…$/g, "");

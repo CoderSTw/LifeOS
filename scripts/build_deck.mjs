@@ -72,7 +72,19 @@ if (MODE === "--fetch") {
 
 if (MODE === "--build") {
   if (!fs.existsSync(SRC)) { console.error("先跑 --fetch"); process.exit(1); }
-  const rows = JSON.parse(fs.readFileSync(SRC, "utf8"));
+  let rows = JSON.parse(fs.readFileSync(SRC, "utf8"));
+  // 2026-11-06：庄 / 团团的「多维报告」是逐条聊天派生出来的条目大表（24 篇 / 约 83 万字）。
+  // 全文入倒排会把「母亲 / 团团 / 考公」这类词的 df 抬高一倍，idf 掉到 deckRank 的
+  // keep 阈值（maxIdf*0.45）以下，8 问验收从 8/8 掉下来，「团团是谁」甚至只剩 1 篇命中。
+  // 与逐条聊天流水层同等待遇：文档留在 D1（档案库能打开、能当出处、并存不覆盖），
+  // 但不进问答倒排。两份「重大事件时间线」是结论层、第一批实测有益，保留在索引里。
+  // 要放开这一层，改这一行即可（建议另建分层召回，而不是直接塞回主索引）。
+  const before = rows.length;
+  rows = rows.filter((r) => {
+    const t = String(r.title || r.path || "");
+    return !(t.includes("_多维报告_") && !t.includes("重大事件时间线"));
+  });
+  if (before !== rows.length) console.log(`分层过滤：${before} 篇 → ${rows.length} 篇（${before - rows.length} 篇条目大表不进问答索引，仍在 D1）`);
   fs.mkdirSync(OUT, { recursive: true });
 
   // 1) 卡片 + 词频

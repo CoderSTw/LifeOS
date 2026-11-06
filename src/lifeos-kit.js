@@ -959,12 +959,32 @@ export async function confirmDecide(env, body) {
   // 用户在对话里点「上一条不对」：把原话和当时的回答一起放进待确认
   if (action === "report") {
     const content = s(body.content, 2000).trim();
-    const claim = s(body.claim, 2000).trim();
+    const claim = s(body.claim, 2000).trim() || "这条回答不对，请核对";
     if (!content) return fail("content_required");
+
+    // 同一句问话 + 同一条回答，池子里还挂着就不再插一张。
+    // 2026-11-06 实测：连点三次「上一条不对」会生成 #92/#93/#94 三张一字不差的卡。
+    // 只拦 pending：已被拒/已确认过的旧卡不该挡住「答案改了、我又报一次」。
+    const dup = await one(env,
+      "SELECT id FROM confirm_cards WHERE kind='user_report' AND status='pending' " +
+      "AND original_text=? AND ai_claim=? LIMIT 1", content, claim);
+    if (dup) return { ok: true, reported: false, reason: "duplicate_pending", id: dup.id };
+
+    // 「上一条不对」也必须守池子上限（原来它绕过了 CARD_DAILY_LIMIT 直接 INSERT）。
+    // 满了就把最旧的一张待确认卡收起来：不删数据、不静默丢掉新反馈。
+    const pend = await one(env, "SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending'");
+    if (Number((pend && pend.n) || 0) >= CARD_DAILY_LIMIT) {
+      const oldest = await one(env,
+        "SELECT id FROM confirm_cards WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT 1");
+      if (oldest) {
+        await run(env, "UPDATE confirm_cards SET status='shelved', decided_at=? WHERE id=?", nowIso(), oldest.id);
+      }
+    }
+
     await run(env,
       "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, status) " +
       "VALUES ('user_report', ?, ?, ?, 'pending')",
-      content, claim || "这条回答不对，请核对", "用户在对话里标记");
+      content, claim, "用户在对话里标记");
     return { ok: true, reported: true };
   }
   if (!id) return fail("id_required");

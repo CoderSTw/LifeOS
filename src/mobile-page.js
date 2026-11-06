@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-06T09:05Z";
+export const MOBILE_BUILD = "2026-11-06T10:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -2580,6 +2580,16 @@ body{background:var(--bg)}
     ['uiFold', '界面编排'], ['keyFold', '访问密钥']
   ];
   var panelCfg = null;
+  // 四个分组的标题节点：在脚本首次执行、DOM 还没被任何重排动过时缓存下来。
+  // 2026-11-06 修复：旧 applyPanels 只 appendChild 各个 fold，标题不参与重排，
+  // 结果三个分组标题被挤到前面连成一串、条目全平铺在后面（Owner 截图圈出的那块）。
+  var GROUP_NODES = Array.prototype.slice.call($('setDrawer').querySelectorAll('.set-group'));
+  var PANEL_GROUPS = [
+    ['常用', ['guideFold', 'logFold', 'quotaFold', 'costFold']],
+    ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
+    ['事实与洞察', ['factFold', 'insightFold', 'timelineFold', 'exportFold']],
+    ['界面与接入', ['moduleFold', 'uiFold', 'keyFold']]
+  ];
   function previewNote() {
     $('uiStatus').textContent = '预览中，点「保存到云端」才会生效。';
   }
@@ -2593,13 +2603,31 @@ body{background:var(--bg)}
   }
   function applyPanels() {
     var body = $('setDrawer').querySelector('.drawer-body');
-    panelCfg.forEach(function (p) {
-      var n = $(p.id); if (!n) return;
-      n.style.display = p.visible === false ? 'none' : '';
-      n.classList.toggle('open', p.open === true);
+    var cfgById = {}, orderById = {};
+    panelCfg.forEach(function (p, i) { cfgById[p.id] = p; orderById[p.id] = i; });
+
+    // 1) 先设好每个 fold 的显示 / 展开状态。用 querySelectorAll 全量扫，
+    //    costFold（今日成本）不在 PANEL_DEFS 里，旧版因此完全没被处理到。
+    Array.prototype.forEach.call(body.querySelectorAll('.fold'), function (n) {
+      var p = cfgById[n.id];
+      n.style.display = (p && p.visible === false) ? 'none' : '';
+      n.classList.toggle('open', !!(p && p.open === true));
       var h = n.querySelector('.fold-h');
-      if (h) h.setAttribute('aria-expanded', p.open === true ? 'true' : 'false');
-      body.appendChild(n);
+      if (h) h.setAttribute('aria-expanded', (p && p.open === true) ? 'true' : 'false');
+    });
+
+    // 2) 连分组标题一起按「组标题 → 组内 fold」重排；组内沿用云端编排的先后顺序。
+    //    没进编排列表的 fold 排在该组末尾，不会被甩到抽屉最前面。
+    PANEL_GROUPS.forEach(function (g, gi) {
+      var title = GROUP_NODES[gi];
+      if (title) body.appendChild(title);
+      var nodes = g[1].map(function (id) { return $(id); }).filter(Boolean);
+      nodes.sort(function (a, b) {
+        var ia = orderById[a.id] === undefined ? 9999 : orderById[a.id];
+        var ib = orderById[b.id] === undefined ? 9999 : orderById[b.id];
+        return ia - ib;
+      });
+      nodes.forEach(function (n) { body.appendChild(n); });
     });
     body.appendChild($('conn')); body.appendChild($('verLine'));
   }

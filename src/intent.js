@@ -86,7 +86,7 @@ export function ruleClassify(text) {
 
   const disclose = /(发给|转给|告诉|导出|截图|打印)/.test(String(text||"")) && /(电话|号码|身份证|银行卡|地址|住址|照片|聊天记录|体检报告|病历)/.test(String(text||""));
   if (noise) return { intent: "record", confidence: 0.99, noise: true, why: { noise: true } };
-  if (nounQuery) return { intent: "query", confidence: 0.72, why: { nounQuery: true } };
+  if (nounQuery) return { intent: "query", confidence: 0.86, why: { nounQuery: true } };
   if (disclose) return { intent: "query", confidence: 0.9, needs_confirm: true, why: { disclose: true } };
   const s = String(text || "");
   const hits = [];
@@ -199,7 +199,7 @@ export async function classifyIntent(env, text, opts = {}) {
 
   // v2：分类口径改过一次（硬问句不被模型降级成 record），键必须换版本，
   // 否则旧缓存会把错判一直供下去——实测「我记得我考公考过几次来着」就是这么连续判错的。
-  const cacheKey = "intent:v3:" + simpleHash(normalized);
+  const cacheKey = "intent:v5:"   // v4：新增名词化问句规则，旧缓存必须作废 + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");

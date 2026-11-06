@@ -23,6 +23,14 @@ const ROOT = opt("dir", "C:/Users/13071/Desktop/本地库/工作区/01_转换中
 const OUT = opt("out", "reports/qwen_packs");
 const FLAT = args.includes("--flat");   // --flat：会话文件直接放在 --dir 下（小红书导出常见）
 const MAXKB = Number(opt("maxkb", 120));
+// 补跑用：--exclude <jsonl>[,<jsonl>…] 传入已产出条目的 `_通过条目.jsonl`，
+// 按「分卷:编号」把处理过的行剔掉，只生成当年被字节预算挤掉的差集包。
+// 2026-11-06 那轮按 300 KB/年封顶，约 21,268 行候选完全没有对应条目。
+const EXCLUDE = String(opt("exclude", "") || "").split(",").filter(Boolean);
+// --exclude-packs <目录>：把上一轮实际进包的候选行按 [分卷·编号] 剔掉。
+// 差集必须用「进过包的行」而不是「产出过的条目」——包里还有寒暄/误命中/未收的行，
+// 那些已经被人（或模型）读过一遍，不该再算成被挤掉的量。
+const EXCLUDE_PACKS = String(opt("exclude-packs", "") || "");
 
 function inRange(p) {
   if (!partsArg) return true;
@@ -55,7 +63,7 @@ const LONG = 40;
 const dir = FLAT ? ROOT : path.join(ROOT, who);
 if (!fs.existsSync(dir)) { console.error("没有这个会话目录：" + dir); process.exit(1); }
 
-const rows = [];
+let rows = [];
 const FILE_RE = new RegExp(opt("pattern", "清洗版"), "i");
 for (const f of fs.readdirSync(dir).filter((x) => FILE_RE.test(x) && x.endsWith(".md")).sort()) {
   const part = (f.match(/part(\d+)/i) || [])[1];
@@ -68,6 +76,30 @@ for (const f of fs.readdirSync(dir).filter((x) => FILE_RE.test(x) && x.endsWith(
     if (!m) continue;
     rows.push({ part, no: m[1], time: m[2], sp: m[3], text: m[4].trim(), day, year: day.slice(0, 4) });
   }
+}
+if (EXCLUDE.length || EXCLUDE_PACKS) {
+  const done = new Set();
+  for (const f of EXCLUDE) {
+    if (!fs.existsSync(f)) { console.error("找不到已处理清单：" + f); continue; }
+    for (const line of fs.readFileSync(f, "utf8").split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        if (r.no) done.add(String(r.part || r.partHint || "").padStart(2, "0") + ":" + String(r.no));
+      } catch { /* 跳过坏行，不影响整批 */ }
+    }
+  }
+  if (EXCLUDE_PACKS && fs.existsSync(EXCLUDE_PACKS)) {
+    for (const f of fs.readdirSync(EXCLUDE_PACKS).filter((x) => x.endsWith(".md"))) {
+      const txt = fs.readFileSync(path.join(EXCLUDE_PACKS, f), "utf8");
+      for (const m of txt.matchAll(/\[(\d+)·(\d+)\]/g)) {
+        done.add(String(m[1]).padStart(2, "0") + ":" + String(m[2]));
+      }
+    }
+  }
+  const before = rows.length;
+  rows = rows.filter((r) => !done.has(String(r.part).padStart(2, "0") + ":" + String(r.no)));
+  console.log(`差集：${before} 行 → ${rows.length} 行（排除已读过的 ${done.size} 个编号，实际命中 ${before - rows.length} 行）`);
 }
 if (!rows.length) { console.error("这些分卷里没有消息，检查 --parts 写法"); process.exit(1); }
 

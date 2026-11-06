@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const OUT = "reports/qwen";
-const DIMS = ["重要事件", "关系称谓", "承诺约定", "他与他人", "情绪冲突", "工作日程", "健康身体", "新经历", "未决问题"];
+const DIMS = ["重要事件", "关系称谓", "承诺约定", "他与他人", "情绪冲突", "工作日程", "健康身体", "新经历", "未决问题", "性"];
 const now = () => new Date().toISOString().slice(0, 16).replace("T", " ");
 
 if (!fs.existsSync(OUT)) { console.log("还没有千问办公的产出：" + OUT); process.exit(0); }

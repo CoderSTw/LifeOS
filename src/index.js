@@ -5784,6 +5784,19 @@ export default {
 
   // Cron Trigger：认证日志清理（Phase 3 审计 B13）
   async scheduled(event, env, ctx) {
+    // 21:00（北京）维护：索引健康检查 + 待重建标记；不调模型、不写业务表（约 1–2 行读、1 次 KV 写）
+    if (String(event.cron) === "0 13 * * *") {
+      try {
+        const mm = await env.KV.get("pidx:manifest", "json");
+        if (mm && mm.built_at) {
+          const rr = await env.DB.prepare("SELECT COUNT(*) AS n FROM documents WHERE COALESCE(deleted_at, '') = '' AND updated > ?").bind(String(mm.built_at)).first();
+          const nd = Number((rr && rr.n) || 0);
+          const pr = await deckSearch(env, "母亲 父亲 考公", { topK: 3 });
+          await env.KV.put("maint:last", JSON.stringify({ ts: new Date().toISOString(), new_docs: nd, deck_ok: pr.hits.length > 0, sample: pr.hits.map((h) => h.title) }), { expirationTtl: 1209600 });
+          if (nd > 0) await env.KV.put("pidx:needs_rebuild", "1", { expirationTtl: 604800 });
+        }
+      } catch { /* 维护失败不影响其他 cron */ }
+    }
     // 0018：每一次 cron 触发都留一行心跳，成功失败都写，避免"配置了但没人知道有没有跑"。
     const startedAt = new Date().toISOString();
     const run = {

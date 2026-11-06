@@ -1151,17 +1151,19 @@ body{background:var(--bg)}
     var body = el('div');
     var rawText = String(text || '');
     // 先给结论，细节折起来：只在有 --- 分隔时拆，普通回答原样显示
-    var parts = rawText.split(/
-s*---s*
-/);
-    if (parts.length > 1) {
-      body.textContent = parts.shift();
+    // 用逐行找 --- 代替正则：正则字面量跨行会把整段脚本写坏（今天真发生了）
+    // 换行一律用 NL 变量：正则/转义字面量在这个文件里已经坑过两次
+    var NL = String.fromCharCode(10);
+    var ls = rawText.split(NL);
+    var sepAt = -1;
+    for (var li = 0; li < ls.length; li++) { if (ls[li].trim() === '---') { sepAt = li; break; } }
+    if (sepAt > 0 && ls.slice(sepAt + 1).join('').trim()) {
+      body.textContent = ls.slice(0, sepAt).join(NL);
       var det = document.createElement('details');
       det.className = 'detail-more';
       var sum = document.createElement('summary');
       sum.textContent = '细节与出处';
-      var inner = el('div', 'detail-body', parts.join('
-'));
+      var inner = el('div', 'detail-body', ls.slice(sepAt + 1).join(NL).trim());
       det.appendChild(sum); det.appendChild(inner); body.appendChild(det);
     } else if (rawText.length > 260) {
       // 模型不一定听话地写 ---：长答案按前三句切开，先给结论，其余折起来

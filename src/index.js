@@ -5104,7 +5104,8 @@ async function retrieveForChat(env, question, extraTerms) {
     // 实测「团团是谁」把定义放在上下文末尾时，免费模型直接答「没有记录」；放到开头第一位就答对。
     if (!seg) return win;
     // 每段 1,800 字：实测 2,600 时模型常在无关段落上花时间；开头段在 win 里，不受压缩影响
-    return (win.slice(0, 2600) + "\n—\n" + seg.slice(0, 1800));
+    // 每段 1,800 字：实测 2,600 时模型常在无关段落上花时间；开头段在 win 里，不受压缩影响
+    return (win.slice(0, 1800) + "\n—\n" + seg.slice(0, 1800));
   });
 
   // 只有分段索引捞到、关键词 LIKE 漏掉的文档：最多补 3 篇，作为补充上下文。

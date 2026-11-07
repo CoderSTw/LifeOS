@@ -6,9 +6,6 @@
 // 档案浏览、模型页、手册页，只保留"说一句就存，问一句就查"这一条主链路。
 // 依赖的接口：/m/api/ping、/m/api/ai-chat、/m/api/tasks/list、/m/api/tasks/delete。
 
-// 待确认卡的分组逻辑：同一个纯函数既在下面的内联脚本里跑，也由单元测试直接测。
-import { groupConfirmCards, cardGroupLabel } from "./card-groups.js";
-
 export const MOBILE_MANIFEST = {
   name: "LifeOS 手机入口",
   short_name: "LifeOS",
@@ -31,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-06T11:52Z";
+export const MOBILE_BUILD = "2026-11-06T12:18Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -845,9 +842,6 @@ body{background:var(--bg)}
 
 <script>
 (function () {
-  // 与 src/card-groups.js 同一份源码（toString 注入），测试里 import 的是同一个函数。
-  var groupConfirmCards = ${groupConfirmCards.toString()};
-  var cardGroupLabel = ${cardGroupLabel.toString()};
   // 版本自愈：iOS「添加到主屏幕」会忽略 no-store 长期缓存旧快照。
   // 比对构建号，不一致就带参数强制换一次；sessionStorage 防止无限重载。
   var BUILD = '__LIFEOS_BUILD__';
@@ -1556,6 +1550,35 @@ body{background:var(--bg)}
   // ---------- 待确认：按「同一次、同一份材料」收成组（2026-11-06 重设计） ----------
   // 两类卡性质不同：user_report 是纠错（填正确说法），fact_slice 是挑一句自己的原话。
   // 旧版把两类混成一种卡片、还让「确认」给那条答错的回答盖章，方向是反的。
+  /* CARD_GROUP_SRC_BEGIN */
+  // 必须放在这个（主）IIFE 里。<script> 开头还有一段版本自愈 IIFE，
+  // 放到那边会在 48 行就闭合，renderCards 看不见这两个函数，整屏卡片渲染中断。
+  // 这两个标记之间的源码由单元测试原样取出执行。
+  function cardGroupLabel(kind) {
+    if (kind === 'user_report') return '我标记了不对';
+    if (kind === 'fact_slice') return '我的原话';
+    if (kind === 'date_ambiguity') return '日期有歧义';
+    if (kind === 'ui_change') return '界面改动';
+    return '待确认';
+  }
+  function groupConfirmCards(cards) {
+    var groups = [];
+    var byKey = Object.create(null);
+    for (var i = 0; i < cards.length; i++) {
+      var c = cards[i] || {};
+      var kind = String(c.kind || 'other');
+      var src = String(c.doc_path || '').split(/[\\/]/).pop().replace(/\.md$/, '');
+      var day = String(c.created_at || '').slice(0, 10);
+      var key = kind + '|' + src + '|' + day;
+      if (!byKey[key]) {
+        byKey[key] = { key: key, label: cardGroupLabel(kind), kind: kind, src: src, day: day, cards: [] };
+        groups.push(byKey[key]);
+      }
+      byKey[key].cards.push(c);
+    }
+    return groups;
+  }
+  /* CARD_GROUP_SRC_END */
   var expandedGroups = {}, deferredIds = {}, draftAnswers = {}, wrongOpen = {};
 
   function stripUiNoise(t) {

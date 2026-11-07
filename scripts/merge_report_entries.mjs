@@ -5,7 +5,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const OUT = "reports/qwen";
+// QWEN_OUT：读哪个批次的 _通过条目.jsonl；QWEN_REPORT_DIR：合出的报告放哪。
+// 默认值保持 20261106 批次不变，补跑批次用环境变量独立产出、不覆盖旧报告。
+const OUT = process.env.QWEN_OUT || "reports/qwen";
+const REPORT_DIR = process.env.QWEN_REPORT_DIR || "reports";
 const DIMS = ["重要事件", "关系称谓", "承诺约定", "他与他人", "情绪冲突", "工作日程", "健康身体", "新经历", "未决问题", "性"];
 const now = () => new Date().toISOString().slice(0, 16).replace("T", " ");
 
@@ -18,7 +21,7 @@ for (const who of contacts) {
   const rows = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
   if (!rows.length) { console.log(`【${who}】通过条目为 0，先看校验报告里的存疑清单`); continue; }
 
-  const dir = path.join("reports", who);
+  const dir = path.join(REPORT_DIR, who);
   fs.mkdirSync(dir, { recursive: true });
   const dates = rows.map((r) => r.day || r.date).filter(Boolean).sort();
   const made = [];
@@ -38,7 +41,7 @@ for (const who of contacts) {
     }
     t += `\n## 这份还没回答的问题\n\n- 同一件事若在多个 part 里出现，此处按原样并列，未做合并判断；\n` +
       `- 「要点」是抽取时的备注，不等于结论；要不要定性、怎么定性，由你决定；\n` +
-      `- 未通过校验的条目在 \`reports/qwen/${who}/\` 校验报告里，可以逐条回原文人工复核。\n`;
+      `- 未通过校验的条目在 \`${OUT}/${who}/\` 校验报告里，可以逐条回原文人工复核。\n`;
     const f = path.join(dir, `${who}_${dim}_v1.md`);
     fs.writeFileSync(f, t);
     made.push(`${path.basename(f)}（${list.length} 条）`);

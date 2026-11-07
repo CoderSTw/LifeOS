@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 const SRC_ROOT = "C:/Users/13071/Desktop/本地库/工作区/01_转换中/微信";
-const OUT = "reports/qwen";
+// 默认校验 20261106 批次；补跑批次用 QWEN_OUT=reports/qwen_补跑 单独验，命中率不与旧包混算。
+const OUT = process.env.QWEN_OUT || "reports/qwen";
 const DIMS = ["重要事件", "关系称谓", "承诺约定", "他与他人", "情绪冲突", "工作日程", "健康身体", "新经历", "未决问题", "性"];
 
 // 归一化：去空白与标点、全角转半角，只留汉字/数字/字母 —— 引号、空格、标点差异不该算错
@@ -68,13 +69,16 @@ const contacts = fs.existsSync(OUT)
 if (!contacts.length) { console.log(`没找到待校验文件。放好后重试：${OUT}/<会话>/<会话>_partNN_条目.md`); process.exit(0); }
 
 const summary = [];
+const byFile = [];
 for (const who of contacts) {
   const src = loadSource(who);
   const files = fs.readdirSync(path.join(OUT, who)).filter((f) => /条目\.md$/.test(f)).sort();
   let ok = 0, bad = 0;
   const problems = [];
   const passed = [];
+  const perFile = [];
   for (const f of files) {
+    const beforeOk = ok, beforeBad = bad;
     const pm = f.match(/part(\d+)/i);
     const filePart = pm ? String(pm[1]).padStart(2, "0") : null;
     for (const r of parseEntries(path.join(OUT, who, f))) {
@@ -83,13 +87,18 @@ for (const who of contacts) {
       const key = `${wantPart || ""}:${r.no}`;
       const hit = src.map.get(wantPart ? key : (Array.from(src.map.keys()).find((k) => k.endsWith(":" + r.no)) || key));
       if (!hit) { bad++; problems.push([f, r.no, "编号不存在", r.quote.slice(0, 30)]); continue; }
-      if (!DIMS.includes(r.dim)) { bad++; problems.push([f, r.no, "维度不在 9 个之内", r.dim]); continue; }
+      if (!DIMS.includes(r.dim)) { bad++; problems.push([f, r.no, "维度不在名单内", r.dim]); continue; }
       const a = norm(hit.text), b = norm(r.quote).replace(/…$/g, "");
       if (!a || !b || a.indexOf(b) < 0) { bad++; problems.push([f, r.no, "原话对不上原文", r.quote.slice(0, 30)]); continue; }
       if (r.date && hit.day && r.date !== hit.day) { bad++; problems.push([f, r.no, `日期串了（原文 ${hit.day}）`, r.quote.slice(0, 30)]); continue; }
       ok++;
       passed.push(Object.assign({}, r, { part: hit.part, day: hit.day, time: hit.time, file: f }));
     }
+    const fOk = ok - beforeOk, fBad = bad - beforeBad;
+    perFile.push({
+      who, file: f, total: fOk + fBad, ok: fOk, bad: fBad,
+      rate: (fOk + fBad) ? Number((100 * fOk / (fOk + fBad)).toFixed(1)) : 0
+    });
   }
   const total = ok + bad;
   fs.writeFileSync(path.join(OUT, who, `_通过条目.jsonl`), passed.map((p) => JSON.stringify(p)).join("\n") + "\n");
@@ -100,6 +109,14 @@ for (const who of contacts) {
     console.log("  前 12 条不通过的，就是你抽查该看的地方：");
     for (const [f, no, why, q] of problems.slice(0, 12)) console.log(`   ${f} [${no}] ${why}：${q}`);
   }
-  console.log(Number(rate) >= 95 ? "  ✅ 过验收线（≥95%），可以进合并阶段" : "  ⚠️ 未过线：改提示词重跑该 part，别硬用");
+  console.log("  逐包命中率（验收按单包，不按会话累计）：");
+  for (const p of perFile) {
+    if (!p.total) continue;
+    console.log(`   ${p.rate >= 95 ? "✅" : "❌"} ${p.file} ${p.rate}%（${p.ok}/${p.total}）`);
+  }
+  console.log(Number(rate) >= 95 ? "  ✅ 会话过验收线（≥95%）" : "  ⚠️ 未过线：别硬用");
+  byFile.push(...perFile);
 }
 console.log("\n命中率汇总：" + summary.map((s) => `${s.who} ${s.rate}%（${s.ok}/${s.total}）`).join("　"));
+fs.writeFileSync(path.join(OUT, "_逐包命中率.json"), JSON.stringify(byFile, null, 2) + "\n");
+console.log("逐包明细 → " + path.join(OUT, "_逐包命中率.json"));

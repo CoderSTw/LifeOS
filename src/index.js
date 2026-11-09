@@ -4835,6 +4835,36 @@ async function queryDocsOnce(env, rawTerms, opts) {
   return picked.map((r) => Object.assign({}, r, { stream: isRawStream(r) }));
 }
 
+// 事件表检索：只查本人点过「对」的事件（status='confirmed'）。
+// 草稿不进检索——AI 猜的事件不能当事实回答。
+// 只在提纯层召回不足 2 篇时调用，常态 0 额外读（约 200 行）。
+// 这是「记一笔 → 点对 → 立刻能问」的那条桥：inbox/event 与 documents 原本不互通。
+async function queryEvents(env, rawTerms) {
+  const terms = Array.from(new Set((rawTerms || []).map(likeSafe).filter(Boolean))).slice(0, 6);
+  if (!terms.length) return [];
+  const where = terms.map(() => "(title LIKE ? OR COALESCE(notes,'') LIKE ?)").join(" OR ");
+  const binds = terms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
+  try {
+    const r = await env.DB.prepare(
+      "SELECT event_id, title, date, notes, category, life_stage FROM lifeos_event " +
+      "WHERE status='confirmed' AND COALESCE(title,'')<>'' AND (" + where + ") " +
+      "ORDER BY date DESC LIMIT 12"
+    ).bind(...binds).all();
+    return (r.results || []).map((e) => {
+      const text = [e.title, e.date, e.notes].filter(Boolean).join(" · ");
+      return {
+        doc_id: "EVT:" + e.event_id,
+        title: e.title || "",
+        path: "event:" + (e.event_id || ""),
+        category: "event",
+        len: text.length,
+        content: text,
+        __event: true
+      };
+    });
+  } catch { return []; }
+}
+
 // 给模型看的上下文：比 UI 上的 snippet 宽得多，而且**取多个分散窗口**。
 // 原因：档案里同一关键词会出现很多次，关键信息往往不在第一次出现的位置
 // （实测"父亲"首现 3506 字，而"开搅拌罐车"在 18393 字，单窗口必漏）。
@@ -5001,6 +5031,9 @@ async function retrieveForChat(env, question, extraTerms) {
   let list = [];
   let tier = "curated";   // 这次问答的证据来自哪一层：curated / curated+stream / stream_open
   // 第一优先：KV 精确倒排（只读 2–3 个分片 + 5–10 行正文）。开关：DOC_PROFILE_ENABLED=1
+  // 2026-11-09：deck 的结果以前会被下面的 queryDocsOnce 整段覆盖——白读一次 KV，
+  // 排序没生效，tier 还标成 deck（实际用的是 SQL 结果）。现在先存 deckList，再与 SQL 合并。
+  let deckList = [];
   if (String(env.DOC_PROFILE_ENABLED || "0") === "1") {
     try {
       const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: 14 });
@@ -5010,7 +5043,7 @@ async function retrieveForChat(env, question, extraTerms) {
         if (picked.length >= 2) {
           const bodies = await fetchDocContents(env, picked.map((r) => r.doc_id), 3);
           const byId = new Map(bodies.map((b) => [String(b.doc_id), b.content]));
-          list = picked.map((r) => Object.assign({}, r, { content: byId.get(String(r.doc_id)) || "" }));
+          deckList = picked.map((r) => Object.assign({}, r, { content: byId.get(String(r.doc_id)) || "" }));
           tier = "deck"; stage = "deck";
         }
       }
@@ -5020,7 +5053,17 @@ async function retrieveForChat(env, question, extraTerms) {
 
   try {
     // 第一档：只看提纯层（报告/时间线/画像/回忆录…，占全库 9% 字节）。
-    list = await queryDocsOnce(env, entities, {});
+    const sqlList = await queryDocsOnce(env, entities, {});
+    if (deckList.length) {
+      const seen = new Set(sqlList.map((r) => String(r.doc_id)));
+      const extra = deckList.filter((r) => !seen.has(String(r.doc_id))).slice(0, 3);
+      list = sqlList.concat(extra);
+      if (extra.length) { tier = "curated+deck"; stage = "deck+sql"; }
+      else { tier = "curated"; stage = "phrase"; }
+    } else {
+      list = sqlList;
+      stage = "phrase";
+    }
 
     // 召回不足（0~1 条）时用同义词扩充："买房" → 购房/房产/不动产
     if (list.length < 2) {
@@ -5046,6 +5089,17 @@ async function retrieveForChat(env, question, extraTerms) {
     if (list.length < 2 && rawStreamExcluded(env, {})) {
       const wide = await queryDocsOnce(env, terms, { includeRaw: true });
       if (wide.length > list.length) { list = wide; tier = "curated+stream"; }
+    }
+
+    // 原始流水也不够，才查本人确认过的事件。这是「记一笔 → 点对 → 立刻能问」的桥：
+    // inbox/event 与 documents 原本不互通，导致记了却问不到。常态不执行。
+    if (list.length < 2) {
+      const evs = await queryEvents(env, terms);
+      if (evs.length) {
+        const seen = new Set(list.map((r) => String(r.doc_id)));
+        const extra = evs.filter((r) => !seen.has(String(r.doc_id)));
+        if (extra.length) { list = list.concat(extra); tier = "curated+events"; stage = "events"; }
+      }
     }
 
     // 提纯层仍答不出来，才把聊天衍生报告放进候选（最多 3 篇）。
@@ -5268,6 +5322,7 @@ async function aiChatStream(request, env) {
   // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
   if (cls.intent === "ask") {
     const askSystem = [
+      "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
@@ -5292,6 +5347,7 @@ async function aiChatStream(request, env) {
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
   const systemMsg = [
+    "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
     corePrefix, "", "【当前角色】" + maskNote, "",
     "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
     "下面是从他个人档案里检索到的原文片段，请只依据这些片段回答。",
@@ -5483,6 +5539,7 @@ async function aiChatRouter(request, env) {
   // ---------- 2c) ASK：要观点不要档案，跳过检索 ----------
   if (cls.intent === "ask") {
     const askSystem = [
+      "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
@@ -5542,6 +5599,7 @@ async function aiChatRouter(request, env) {
 
   // 系统提示词抽成变量：首答与「升级重答」必须同一口径，不然升级那次就在换题目。
   const querySystem = [
+          "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
           corePrefix,
           "【当前角色】" + maskNote,
           "",

@@ -203,25 +203,53 @@ export const SEARCH_MAX_TERMS = 8;   // 拆字上限，防止超长 query 拼出
 export const SEARCH_WHOLE_WEIGHT = 100;  // 整词「每次出现」的权重；单字命中最多贡献 8 分，故整词严格主导排序
 export const SEARCH_DENSITY_UNIT = 100000;  // 长度归一化的单位：每 10 万字
 
-// 文档层级权重：同样出现一次，提炼层要比原始流水更值钱。
-// 规则必须和 docLayerWeight() 保持一致；SQL 与 JS 各一份，但只有这两处。
+// 文档层级权重：唯一事实来源。
+// SQL 的 CASE 和 JS 的 docLayerWeight 都从 LAYER_RULES 生成，禁止再各写一份——
+// 旧版两处硬编码、注释写着「必须保持一致」，那本身就是漂移的入口。
+// 顺序 = 匹配优先级：先具体（回忆录的派生提炼），再宽泛（其他 AI 派生报告）。
+//
+// 2026-11-09 调整：AI 派生报告 1.8 → 1.2。旧表和回忆录同权，而线上有 120 份
+// 微信分析报告对 1 份回忆录，「回忆录最高」只是口号。派生材料帮定位，不当证据。
+export const LAYER_RULES = [
+  { w: 1.45, cat: ["回忆录"], titleAny: ["分析报告", "提炼", "归纳"], note: "回忆录的派生提炼" },
+  { w: 1.80, cat: ["回忆录"], note: "口述原话，一手叙事" },
+  { w: 1.60, cat: ["时间线", "画像", "correction"], note: "提炼层与纠错记录" },
+  { w: 1.20, titleAny: ["分析报告", "多维报告", "归纳", "总索引", "提炼", "总时间线"], note: "AI 派生报告，只作线索" },
+  { w: 1.25, titleAny: ["清洗版"], pathAny: ["清洗版"], note: "微信一手记录" },
+  { w: 0.90, cat: ["账单"], pathAny: ["逐笔"], note: "账单逐笔，量大噪声多" },
+  { w: 1.10, cat: ["账单", "健康", "合同", "证件", "足迹", "体检"], note: "客观凭证" },
+  { w: 0.90, cat: ["命理"], pathAny: ["命理"], note: "命理资料，默认不进检索" },
+  { w: 0.60, cat: ["system_status", "manual", "校验报告"], note: "系统文档，不该抢答案" }
+];
+export const LAYER_DEFAULT = 1.0;
+
+const sqlLit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
+const likeLit = (v) => sqlLit("%" + String(v) + "%");
+
+export function layerCondSql(rule) {
+  const parts = [];
+  if (rule.cat) parts.push("category IN (" + rule.cat.map(sqlLit).join(",") + ")");
+  if (rule.titleAny) parts.push("(" + rule.titleAny.map((k) => "title LIKE " + likeLit(k)).join(" OR ") + ")");
+  if (rule.pathAny) parts.push("(" + rule.pathAny.map((k) => "path LIKE " + likeLit(k)).join(" OR ") + ")");
+  return parts.join(" AND ");
+}
+
 export const SEARCH_LAYER_SQL =
   "(CASE " +
-  "WHEN category IN ('画像','时间线','回忆录','correction') THEN 1.8 " +
-  "WHEN title LIKE '%分析报告%' OR title LIKE '%总时间线%' OR title LIKE '%提炼%' OR title LIKE '%总索引%' THEN 1.8 " +
-  "WHEN title LIKE '%清洗版%' OR path LIKE '%清洗版%' THEN 1.3 " +
-  "WHEN category = '账单' OR path LIKE '%逐笔%' THEN 0.85 " +
-  "ELSE 1.0 END)";
+  LAYER_RULES.map((r) => "WHEN " + layerCondSql(r) + " THEN " + r.w.toFixed(2) + " ").join("") +
+  "ELSE " + LAYER_DEFAULT.toFixed(2) + " END)";
 
 export function docLayerWeight(category, title, path) {
   const cat = String(category || "");
   const t = String(title || "");
   const p = String(path || "");
-  if (["画像", "时间线", "回忆录", "correction"].includes(cat)) return 1.8;
-  if (/分析报告|总时间线|提炼|总索引/.test(t)) return 1.8;
-  if (/清洗版/.test(t) || /清洗版/.test(p)) return 1.3;
-  if (cat === "账单" || /逐笔/.test(p)) return 0.85;
-  return 1.0;
+  for (const rule of LAYER_RULES) {
+    if (rule.cat && !rule.cat.includes(cat)) continue;
+    if (rule.titleAny && !rule.titleAny.some((k) => t.includes(k))) continue;
+    if (rule.pathAny && !rule.pathAny.some((k) => p.includes(k))) continue;
+    return rule.w;
+  }
+  return LAYER_DEFAULT;
 }
 
 // 相关性打分 SQL。occTerms 按「出现次数 × 100」计分，hitTerms 只按 0/1 计分，

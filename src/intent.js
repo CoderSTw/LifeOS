@@ -79,7 +79,7 @@ const RECORD_MARK_RE = [
 
 export function ruleClassify(text) {
   // 纯应答/笑声：不该落库、也不该叫模型（实测「哈哈哈」曾花 8 秒还存了一条）
-  const noise = /^[s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[s！!。~～，、]*$/.test(String(text||"").trim());
+  const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(String(text||"").trim());
   // 信息披露请求：不是"记一笔"，而是"要不要把某人的信息交出去"，要先确认
   // 「…的事 / …的经历 / 那段」是名词化的问句：他是在要我讲这段，不是要记一笔。
   const nounQuery = /(的事|的经历|的故事|的情况|的过程|的时候|那段|那次|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
@@ -89,9 +89,18 @@ export function ruleClassify(text) {
   if (nounQuery) return { intent: "query", confidence: 0.86, why: { nounQuery: true } };
   if (disclose) return { intent: "query", confidence: 0.9, needs_confirm: true, why: { disclose: true } };
   const s = String(text || "");
+  // 「我想知道 / 想了解 / 帮我看看」是祈使式查询，不是日记。但它必须带个人指向，
+  // 否则「我想知道怎么做饭」会被误判成查档案（那是 ask，不是 query）。
+  // 2026-11-09 实测：「我想知道我今年的运势」旧规则给 0.85 直接判 record，
+  // 连小模型都不问，问题被当成日记存进起居注，用户什么答案也没拿到。
+  const personalQuery = /(我想知道|想了解|帮我看看|帮我查|查查我的|看一下我的|看看我的)/.test(s) &&
+    /(我的|我今年|我去|我过去|我那次|我曾经|我这|我这些年|我这段|我家|我在)/.test(s);
+  // 通用知识类「怎么做饭 / 如何做表格」不是查档案。只有带个人指向时才可能是查询。
+  const howTo = /(怎么做|如何做|怎么才能|怎样才|怎么弄)/.test(s) &&
+    !/(我的|我今年|我去|我过去|我那次|我曾经|我这|我家)/.test(s);
   const hits = [];
   if (TASK_RE.some((re) => re.test(s))) hits.push("task");
-  const isQuestion = QUERY_RE.some((re) => re.test(s));
+  const isQuestion = QUERY_RE.some((re) => re.test(s)) || personalQuery;
   const isAsk = ASK_RE.some((re) => re.test(s));
   const possess = POSSESSIVE_RE.test(s);
   const recordMark = RECORD_MARK_RE.filter((re) => re.test(s)).length;
@@ -101,6 +110,7 @@ export function ruleClassify(text) {
   // 任务词最硬（"帮我整理成表"），问句式其次，情绪词再次，剩下的默认记录。
   let intent = "record";
   if (hits[0] === "task") intent = "task";
+  else if (howTo) intent = "ask";
   else if (isQuestion && (possess || long || /档案|哪年|多少|名字|谁/.test(s))) intent = "query";
   else if (isQuestion && isAsk) intent = "ask";
   else if (isAsk && !recordMark) intent = "ask";
@@ -110,6 +120,8 @@ export function ruleClassify(text) {
   let confidence = 0.55;
   if (intent === "task") confidence = 0.9;
   else if (intent === "query" && isQuestion && possess) confidence = 0.88;
+  else if (intent === "query" && personalQuery) confidence = 0.82;
+  else if (intent === "ask" && howTo) confidence = 0.8;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
   else if (intent === "query" || intent === "ask") confidence = 0.72;
@@ -156,7 +168,7 @@ export function fallbackKeywords(text) {
   const split = KW_SPLIT.slice().sort((a, b) => b.length - a.length);
   for (const w of split) s = s.split(w).join(" ");
   s = s.replace(/[^一-龥A-Za-z0-9]+/g, " ").trim();
-  const parts = s.split(/s+/).filter((x) => x.length >= 2);
+  const parts = s.split(/\s+/).filter((x) => x.length >= 2);
   const out = [];
   for (const p of parts) {
     out.push(p);

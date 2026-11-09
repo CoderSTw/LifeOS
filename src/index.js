@@ -7,6 +7,7 @@
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
 import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
@@ -4704,7 +4705,10 @@ const ENTITY_SPLIT = [
   "什么时候", "什么时间", "哪一年", "哪年", "几几年", "什么", "怎么样", "怎么",
   "为什么", "哪些", "哪个", "哪里", "多少", "是否", "有没有", "是不是", "能不能",
   "请问", "帮我", "我想知道", "我想", "告诉我", "查一下", "查查", "找一下", "看看",
-  "关于", "一下", "以及", "还有", "名字", "姓名", "情况", "信息"
+  "关于", "一下", "以及", "还有", "名字", "姓名", "情况", "信息",
+  // 2026-11-09：缺「谁」导致「我父亲是谁」被切成「父亲谁」，整串 LIKE 必空，
+  // 线上实测这条直接返回 0 条。长的先删，所以「是谁」要排在「谁」前面。
+  "是谁", "谁", "啥", "多久", "几次", "几岁", "几点"
 ];
 
 function extractEntities(text) {
@@ -4718,8 +4722,20 @@ function extractEntities(text) {
   // 只留中文/字母/数字，其余当分隔符
   s = s.replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ").trim();
 
-  const chunks = s.split(/\s+/).filter((x) => x.length >= 2); // 单字直接丢弃
-  return Array.from(new Set(chunks)).slice(0, 4);
+  // 单字也保留：「庄是谁」删完只剩「庄」，丢掉就查不到。
+  // 单字召回噪声大，但 rankDocs 的标题命中与出现次数会把它压下去。
+  const chunks = s.split(/\s+/).filter((x) => x.length >= 1);
+  // 中文没有分词，长块整串去 LIKE 永远查不到：
+  // 「我和赵鑫在一起几年了」删虚词后是「赵鑫一起几年」，直接搜这 6 个字必然空。
+  // 补 2 字片段，「赵鑫」「几年」才有机会命中；噪声片段出现次数少，排序时自然沉底。
+  const out = [];
+  for (const c of chunks) {
+    out.push(c);
+    if (c.length > 4) {
+      for (let i = 0; i + 2 <= c.length && out.length < 8; i++) out.push(c.slice(i, i + 2));
+    }
+  }
+  return Array.from(new Set(out)).slice(0, 8);
 }
 
 // 整词匹配不到时的降级：把每个实体切成 2 字词组（绝不出现单字）
@@ -4739,17 +4755,22 @@ const ENTITY_SYNONYMS = {
   "买房": ["购房", "房产", "不动产", "首付"],
   "房子": ["房产", "购房", "不动产"],
   "结婚": ["婚礼", "婚姻", "领证"],
-  "工作": ["入职", "就职", "单位"],
+  "工作": ["入职", "就职", "单位", "离职", "跳槽"],
   "上学": ["大学", "入学", "学校"],
   "生病": ["住院", "医院", "手术"],
-  "生孩子": ["出生", "生育", "怀孕"]
+  "生孩子": ["出生", "生育", "怀孕"],
+  "吃饭": ["餐饮", "食品", "外卖", "伙食"],
+  "花钱": ["消费", "支出", "账单", "开销"]
 };
 
 function expandEntities(entities) {
   const out = entities.slice();
   for (const e of entities) {
-    const syn2 = ENTITY_SYNONYMS[e];
-    if (syn2) for (const w of syn2) out.push(w);
+    // 包含匹配：「2023年换过工作」里含「工作」，也要能扩成入职/就职/单位。
+    // 精确匹配时这种长块永远扩不出来。
+    for (const [k, v] of Object.entries(ENTITY_SYNONYMS)) {
+      if (e === k || e.includes(k)) for (const w of v) out.push(w);
+    }
   }
   return Array.from(new Set(out)).slice(0, 8);
 }
@@ -4799,7 +4820,7 @@ async function queryDocsOnce(env, rawTerms, opts) {
   // manual（使用指南）与 correction（纠正记录）保留在上下文里——按「更正追加不覆盖」，
   // 被误读的原文仍留在库中，剔除纠正文档等于留下错误、扔掉解药。
   const sql =
-    "SELECT doc_id, title, path, category, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
+    "SELECT doc_id, title, path, category, time_range, updated, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
     "WHERE COALESCE(deleted_at, '') = '' " +
     "AND category != 'system_status' " +
     (rawStreamExcluded(env, opts) ? "AND NOT " + RAW_STREAM_SQL + " " : "") +
@@ -4931,27 +4952,58 @@ function countOccurrences(text, term) {
   return n;
 }
 
-// 精排：标题命中 > 出现次数 > 其他
+// 精排：融合模式下用 RRF 排名 × 时间匹配 × 意图调节；
+// 旧路径（deck 候选阶段）保留「密度 × 层级」，行为不变。
 // 只出现一次的文档多半是"顺带提了一嘴"，正是之前那些垃圾来源的来源。
-function rankDocs(list, terms) {
-  const scored = list.map((r) => {
+function rankDocs(list, terms, opts = {}) {
+  const fused = opts.fused || null;
+  const question = String(opts.question || "");
+  const kind = opts.intentKind || "default";
+  const limit = Math.max(1, Number(opts.limit) || 3);
+  const nowYear = new Date().getFullYear();
+  // 系统文档（手册/校验报告/system_status）不该当答案来源。
+  // 实测「我哪一年考公的」曾把《总校验报告》送进前 5，只因为 MMR 觉得它"不相似"。
+  // 只有用户明确在问系统本身时才放行。
+  const allowSystem = /系统|手册|怎么用|帮助|说明|校验/.test(question);
+  const pool = allowSystem ? list : list.filter((r) => docKind(r) !== "system");
+  const scored = pool.map((r) => {
     const content = String(r.content || "");
     const title = String(r.title || "");
     const path = String(r.path || "");
     const len = Number(r.len || content.length || 0);
-    let count = 0, titleHit = 0;
+    let count = 0, titleHit = 0, distinct = 0;
     const pre = Number(r.__count);
     const usePre = Number.isFinite(pre) && pre >= 0;
     for (const t of terms) {
       if (!usePre) count += countOccurrences(content, t);
       if (title.indexOf(t) >= 0) titleHit++;
+      if (content.indexOf(t) >= 0) distinct++;
     }
-    // 与 SQL 同一个密度口径：每 10 万字折算一次，再乘层级权重。
-    // 只比较 12 篇候选，100 倍的常数因子不影响相对排序，故这里用原始次数。
+    // 与 SQL 同一个密度口径：每 10 万字折算一次。
     if (usePre) count = pre;
     const density = count / (1 + len / 100000);
     const layer = docLayerWeight(r.category, title, path);
-    return { r, len, count, titleHit, density, score: titleHit * 3 + density * layer };
+    const tf = temporalFit(question, r, nowYear);
+    const ib = intentBoost(kind, r);
+    // 协调因子：命中越多不同检索词的文档越可信。
+    // 没有它，「2023 换工作」会被"含 2023 日期"的健身记录压过。
+    const coord = 1 + Math.min(distinct, 4) * 0.15;
+    let score;
+    if (fused) {
+      const rrf = normRrf(fused.map.get(String(r.doc_id)), fused);
+      if (rrf > 0) {
+        score = rrf * tf * ib * coord;
+      } else {
+        // 升档补进来的文档不在任何一路里。旧版一律给 0.01 底分，
+        // 结果它们的排序完全由层级决定、相关性归零（「赵鑫」那次前 5 全是噪声）。
+        // 改成按相关性缩放：最高 0.05，低于融合文档，但彼此仍有区分。
+        const rel = Math.min(1, (titleHit * 3 + density * layer) / 20);
+        score = rel * 0.05 * tf * ib * coord;
+      }
+    } else {
+      score = (titleHit * 3 + density * layer) * tf * ib * coord;
+    }
+    return { r, len, count, titleHit, density, layer, tf, ib, score };
   });
 
   // 至少出现 2 次、或标题里就有；都不满足时才退化成"出现 1 次"
@@ -4962,10 +5014,8 @@ function rankDocs(list, terms) {
   const dense = keep.filter((x) => !(x.len > 60000 && x.count < 3));
   if (dense.length) keep = dense;
 
-  // 按密度 × 层级排序，不再用绝对次数——否则 79 万字原始记录会重新压回提炼层。
   keep.sort((a, b) => b.score - a.score);
-  // 来源多样性（MMR 的简化版）：同一会话/同一系列最多取 2 篇，
-  // 避免一个「团团_清洗版」用 12 个 part 把上下文占满。
+  // 同系列最多 2 篇的粗筛；融合模式后面还有 MMR，这里只防 12 个 part 霸屏。
   const seriesOf = (x) => String((x.r && x.r.title) || (x.r && x.r.path) || "")
     .replace(/_(?:清洗版|分析报告|分析素材|part\d+).*$/i, "")
     .replace(/\.md$/i, "");
@@ -4973,19 +5023,21 @@ function rankDocs(list, terms) {
   const seen = new Set();
   const counts = {};
   for (const x of keep) {
-    if (picked.length >= 3) break;
+    if (picked.length >= limit) break;
     const ser = seriesOf(x);
     if ((counts[ser] || 0) >= 2) continue;
     picked.push(x); seen.add(x); counts[ser] = (counts[ser] || 0) + 1;
   }
-  // 池子不够 3 篇同系列时，用被跳过的补齐，绝不为了多样性少给上下文
-  if (picked.length < 3) {
+  // 池子不够时用被跳过的补齐，绝不为了多样性少给上下文
+  if (picked.length < Math.min(limit, keep.length)) {
     for (const x of keep) {
-      if (picked.length >= 3) break;
+      if (picked.length >= limit) break;
       if (!seen.has(x)) picked.push(x);
     }
   }
-  return picked.map((x) => x.r);
+  return picked.map((x) => Object.assign({}, x.r, {
+    __score: x.score, __layer: x.layer, __tf: x.tf, __ib: x.ib
+  }));
 }
 
 // 第一步：让极速模型把问题改写成 3-5 个「档案里可能出现的同义词/实体」。
@@ -5030,6 +5082,7 @@ async function retrieveForChat(env, question, extraTerms) {
   let stage = "phrase";
   let list = [];
   let tier = "curated";   // 这次问答的证据来自哪一层：curated / curated+stream / stream_open
+  let fused = null;       // RRF 融合结果：deck 与 SQL 两路排名合并，不再互相覆盖
   // 第一优先：KV 精确倒排（只读 2–3 个分片 + 5–10 行正文）。开关：DOC_PROFILE_ENABLED=1
   // 2026-11-09：deck 的结果以前会被下面的 queryDocsOnce 整段覆盖——白读一次 KV，
   // 排序没生效，tier 还标成 deck（实际用的是 SQL 结果）。现在先存 deckList，再与 SQL 合并。
@@ -5054,23 +5107,40 @@ async function retrieveForChat(env, question, extraTerms) {
   try {
     // 第一档：只看提纯层（报告/时间线/画像/回忆录…，占全库 9% 字节）。
     const sqlList = await queryDocsOnce(env, entities, {});
-    if (deckList.length) {
-      const seen = new Set(sqlList.map((r) => String(r.doc_id)));
-      const extra = deckList.filter((r) => !seen.has(String(r.doc_id))).slice(0, 3);
-      list = sqlList.concat(extra);
-      if (extra.length) { tier = "curated+deck"; stage = "deck+sql"; }
-      else { tier = "curated"; stage = "phrase"; }
-    } else {
-      list = sqlList;
-      stage = "phrase";
-    }
+    // 多路召回不再互相覆盖：每一路各自排好，最后统一用 RRF 融合。
+    // 同义词、2 字兜底也必须进融合——旧版只 concat，它们拿不到 RRF 分，
+    // 永远排在"原词召回"后面（「买房」因此永远走不到「购房」那批文档）。
+    const lists = [];
+    if (deckList.length) lists.push({ name: "deck", weight: 1.0, items: deckList });
+    if (sqlList.length) lists.push({ name: "sql", weight: 1.0, items: sqlList });
+
+    const rebuild = (st) => {
+      const f = fuseRrf(lists);
+      fused = f.map.size ? f : null;
+      list = f.map.size
+        ? Array.from(f.map.values()).sort((a, b) => b.rrf - a.rrf).map((e) => e.doc)
+        : [];
+      tier = deckList.length ? "curated+deck" : "curated";
+      stage = st || (deckList.length ? "deck+sql" : "phrase");
+    };
+    rebuild();
 
     // 召回不足（0~1 条）时用同义词扩充："买房" → 购房/房产/不动产
-    if (list.length < 2) {
+    // 不只是"召回不足"才扩同义词：召回的文档标题里压根没有原实体时，
+    // 说明只是顺带提了一嘴，也要扩。否则「买房」会被几篇提到"房"的回忆录挡住，
+    // 永远走不到「购房/房产」这一步。
+    const titleHasEntity = list.some((r) => entities.some((t) => String(r.title || "").includes(t)));
+    if (list.length < 2 || !titleHasEntity) {
       const expanded = expandEntities(entities);
       if (expanded.length > entities.length) {
         const more = await queryDocsOnce(env, expanded, {});
-        if (more.length > list.length) { list = more; terms = expanded; stage = "synonym"; }
+        const seen = new Set(list.map((r) => String(r.doc_id)));
+        const add = more.filter((r) => !seen.has(String(r.doc_id)));
+        if (add.length) {
+          lists.push({ name: "synonym", weight: 0.8, items: add });
+          terms = expanded;
+          rebuild("synonym");
+        }
       }
     }
 
@@ -5079,8 +5149,15 @@ async function retrieveForChat(env, question, extraTerms) {
       const bi = bigramsOf(entities);
       const changed = bi.join("|") !== entities.join("|");
       if (bi.length && changed) {
-        list = await queryDocsOnce(env, bi, {});
-        if (list.length) { terms = bi; stage = "bigram"; }
+        const more = await queryDocsOnce(env, bi, {});
+        // 只保留真正含原实体词的文档。否则「赵鑫」会被"鑫一/一起/起几"这类
+        // 拆字噪声凑够 5 篇，把后面的 raw stream 升档挡住——微信里明明有记录。
+        const solid = more.filter((r) => entities.some((t) => String(r.content || "").includes(t)));
+        if (solid.length) {
+          lists.push({ name: "bigram", weight: 0.6, items: solid });
+          terms = bi;
+          rebuild("bigram");
+        }
       }
     }
 
@@ -5088,7 +5165,9 @@ async function retrieveForChat(env, question, extraTerms) {
     // 只有真不够才升档，所以常态问答仍是 1 次全表 LIKE；升档那次多约 445 行读，tier 会显示在回答下方。
     if (list.length < 2 && rawStreamExcluded(env, {})) {
       const wide = await queryDocsOnce(env, terms, { includeRaw: true });
-      if (wide.length > list.length) { list = wide; tier = "curated+stream"; }
+      const seen = new Set(list.map((r) => String(r.doc_id)));
+      const add = wide.filter((r) => !seen.has(String(r.doc_id)));
+      if (add.length) { list = list.concat(add); tier = "curated+stream"; }
     }
 
     // 原始流水也不够，才查本人确认过的事件。这是「记一笔 → 点对 → 立刻能问」的桥：
@@ -5122,7 +5201,9 @@ async function retrieveForChat(env, question, extraTerms) {
     return { terms: entities, hits: [], contexts: [], found: false, stage: "empty", tier };
   }
 
-  let ranked = rankDocs(list, terms);
+  let ranked = rankDocs(list, terms, {
+    fused, question, intentKind: intentKind(question), limit: 12
+  });
   // deck 选中的文档若一个实体词都没命中（实体抽取偏了），保住 deck 顺序，别把候选清空
   if (!ranked.length) ranked = list.map((r) => Object.assign({}, r, { score: 0 }));
 
@@ -5160,12 +5241,28 @@ async function retrieveForChat(env, question, extraTerms) {
     return loc ? loc.label : "";
   };
 
+  // MMR 去重：12 选 5。同系列/同主题只留最有代表性的几段，
+  // 避免一篇回忆录用五段相似内容把上下文占满（λ=0.7，相关性为主）。
+  if (ranked.length > 5) {
+    const maxScore = Math.max(...ranked.map((r) => Number(r.__score) || 0), 1e-9);
+    const pool = ranked.map((r, i) => ({
+      i,
+      norm: (Number(r.__score) || 0) / maxScore,
+      text: String(r.title || "") + " " + String(r.content || "").slice(0, 300)
+    }));
+    const keepIdx = mmrSelect(pool, 5, 0.7).map((x) => x.i).sort((a, b) => a - b);
+    ranked = keepIdx.map((i) => ranked[i]);
+  }
+
   const hits = ranked.map((r) => ({
     title: r.title || String(r.path || "").split(/[\\/]/).pop() || "",
     path: r.path,
     doc_id: r.doc_id,
     where: whereOf(r),
-    snippet: buildSnippet(r.content, terms)
+    snippet: buildSnippet(r.content, terms),
+    tier: evidenceTier(r),
+    score: Number(r.__score) || 0,
+    score_parts: { layer: r.__layer, temporal: r.__tf, intent: r.__ib }
   }));
   // 分段命中给的是"命中那一段"，全文窗口给的是"关键词周围 900 字"。
   // 实测只留分段会掉答案：「团团是谁」分段命中的是聊天片段，
@@ -5342,7 +5439,7 @@ async function aiChatStream(request, env) {
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
   const { terms, hits, contexts, chunkRefs, tier } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
   const context = hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
@@ -5368,7 +5465,9 @@ async function aiChatStream(request, env) {
     "8. 标注【开头】的那段是这篇资料对自己的定义（会话对象、涉及人物、基本信息）。",
     "   问「X是谁 / X是什么关系 / X在哪」时先看它：只要片段里写了 X 的身份（哪怕写成",
     "   「团团（对方，导出联系人，职场称谓小刘经理）」这种列表），就照原文把它说出来，",
-    "   不要因为不是用户本人的名字就回答「没有记录」。"
+    "   不要因为不是用户本人的名字就回答「没有记录」。",
+    "9. 片段带 L1–L4 来源等级：L1 本人确认、L2 一手原话或凭证、L3 AI 派生、L4 参考资料。",
+    "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。"
   ].join("\n");
 
   const up = await callModelStream(env, {
@@ -5593,7 +5692,7 @@ async function aiChatRouter(request, env) {
   }
 
   const context = hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
+    ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
@@ -5625,7 +5724,9 @@ async function aiChatRouter(request, env) {
           "   否则直说「档案里没有记录」，不要用会话对象的名字顶替。",
           "8. 标注【开头】的那段是这篇资料对自己的定义（会话对象、涉及人物、基本信息）。",
           "   问「X是谁 / X是什么关系」时先看它：片段里写了 X 的身份就直接照原文说出来，",
-          "   不要因为「X 不是用户本人」就回「没有记录」。"
+          "   不要因为「X 不是用户本人」就回「没有记录」。",
+          "9. 片段带 L1–L4 来源等级：L1 本人确认、L2 一手原话或凭证、L3 AI 派生、L4 参考资料。",
+          "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。"
   ].join("\n");
 
   const answerRes = await callModel(env, {
@@ -6241,6 +6342,24 @@ async function handleRequest(request, env, requestId) {
     if (path === "/api/intent" && method === "POST") return intentPreview(request, env);
     if (path === "/api/record" && method === "POST") return recordEndpoint(request, env);
     if (path === "/api/cost" && method === "GET") return json(await costPanel(env));
+    // 排序探针：跑完整 retrieveForChat（deck + SQL + RRF + MMR），但不调模型。
+    // 返回每篇的 tier 与分数分解，用来调权重和做评测，0 模型成本。
+    if (path === "/api/rank-probe" && method === "GET") {
+      const q = String(url.searchParams.get("q") || "").trim();
+      if (!q) return err("q_required", 400);
+      const t0 = Date.now();
+      const r = await retrieveForChat(env, q, []);
+      return json({
+        ok: true, q, tier: r.tier, stage: r.stage, found: r.found,
+        terms: r.terms, ms: Date.now() - t0,
+        hits: (r.hits || []).map((h, i) => ({
+          rank: i + 1, title: h.title, doc_id: h.doc_id, tier: h.tier,
+          score: h.score, parts: h.score_parts,
+          where: h.where, snippet: String(h.snippet || "").slice(0, 70)
+        }))
+      });
+    }
+
     // 验收探针：KV 倒排取候选 → 按主键取正文 → 复用密度排序。只给验收用，不算业务接口。
     if (path === "/api/deck-probe" && method === "GET") {
       const q = String(url.searchParams.get("q") || "").trim();

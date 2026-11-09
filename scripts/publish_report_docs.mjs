@@ -25,10 +25,18 @@ import { readToken, authHeaders } from "./_token.mjs";
 const ROOT = "C:/Users/13071/Documents/LifeOS-Cloud";
 const PUB = path.join(ROOT, "reports", "发布");
 const BASE = "https://lifeos-mvp.wanglei-lifeos.workers.dev";
-const STAMP = "20261106";
 const SKIP_DIMS = new Set(["统计概览", "时间线骨架_代码版", "金钱与物件", "我的表达"]);
 
 const argv = process.argv.slice(2);
+const opt = (name, dflt) => {
+  const i = argv.indexOf("--" + name);
+  if (i >= 0) return String(argv[i + 1] || dflt);
+  const inline = argv.find((a) => a.startsWith("--" + name + "="));
+  return inline ? inline.split("=")[1] : dflt;
+};
+// 默认 20261106 批次；补跑批次用 --src reports/补跑 --stamp 20261109，并存不覆盖。
+const STAMP = opt("stamp", "20261106");
+const SRC_REL = opt("src", "reports");
 const EXEC = argv.includes("--execute");
 const bi = argv.indexOf("--batch");
 const BATCH = bi >= 0 ? String(argv[bi + 1] || "all") : "all";
@@ -36,7 +44,7 @@ if (!["1", "2", "all"].includes(BATCH)) { console.error("--batch 只能是 1 / 2
 
 const items = [];
 for (const who of ["庄", "团团"]) {
-  const dimDir = path.join(ROOT, "reports", who);
+  const dimDir = path.join(ROOT, SRC_REL, who);
   for (const f of fs.readdirSync(dimDir).filter((x) => x.endsWith(".md")).sort()) {
     const m = f.match(/^(庄|团团)_(.+?)(_part\d+)?_v1\.md$/);
     if (!m || m[3]) continue;                       // 分片不入
@@ -48,14 +56,16 @@ for (const who of ["庄", "团团"]) {
     });
   }
   const sexDir = path.join(ROOT, "reports", "qwen", who, "性专用");
-  for (const f of fs.readdirSync(sexDir).filter((x) => x.endsWith(".md")).sort()) {
-    const m = f.match(/^(庄|团团)_性_(分析|条目)\.md$/);
-    if (!m) continue;
-    items.push({
-      who, src: path.join(sexDir, f), dim: `性·${m[2]}`,
-      batch: 2,
-      name: `${who}_多维报告_性_${m[2] === "分析" ? "成文" : "条目"}_${STAMP}.md`
-    });
+  if (SRC_REL === "reports" && fs.existsSync(sexDir)) {
+    for (const f of fs.readdirSync(sexDir).filter((x) => x.endsWith(".md")).sort()) {
+      const m = f.match(/^(庄|团团)_性_(分析|条目)\.md$/);
+      if (!m) continue;
+      items.push({
+        who, src: path.join(sexDir, f), dim: `性·${m[2]}`,
+        batch: 2,
+        name: `${who}_多维报告_性_${m[2] === "分析" ? "成文" : "条目"}_${STAMP}.md`
+      });
+    }
   }
 }
 

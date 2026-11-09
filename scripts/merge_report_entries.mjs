@@ -9,6 +9,12 @@ import path from "node:path";
 // 默认值保持 20261106 批次不变，补跑批次用环境变量独立产出、不覆盖旧报告。
 const OUT = process.env.QWEN_OUT || "reports/qwen";
 const REPORT_DIR = process.env.QWEN_REPORT_DIR || "reports";
+// 补跑批次是机械抽取，「要点」列 99.8% 是「原话直述X / 记X：原话片段」这类模板，
+// 零信息增量。QWEN_DROP_NOTE=1 时把它从报告里去掉，不把废话伪装成分析结论。
+const DROP_NOTE = process.env.QWEN_DROP_NOTE === "1";
+const COLS = DROP_NOTE
+  ? "| 日期 | 时间 | 谁 | 原话照抄 | 标签 | 出处 |\n|---|---|---|---|---|---|\n"
+  : "| 日期 | 时间 | 谁 | 原话照抄 | 标签 | 要点 | 出处 |\n|---|---|---|---|---|---|---|\n";
 const DIMS = ["重要事件", "关系称谓", "承诺约定", "他与他人", "情绪冲突", "工作日程", "健康身体", "新经历", "未决问题", "性"];
 const now = () => new Date().toISOString().slice(0, 16).replace("T", " ");
 
@@ -33,11 +39,14 @@ for (const who of contacts) {
     let t = `# ${who} · ${dim}\n\n` +
       `> 版本：v1（千问办公抽取 + 代码合并）｜生成时间：${now()} UTC（北京 +8）\n` +
       `> 口径：每条都是原文照录，已通过逐条回原文校验；未通过的条目不在本报告内。\n` +
+      (DROP_NOTE ? `> 本批为机械抽取：维度是关键词初分、未经语义复核（人工抽查约 10–15% 误判）；抽取器生成的「要点」列 99.8% 是原话模板，已移除。每条带锚点，可回原文核对。\n` : "") +
       `> 覆盖：${list.length} 条，时间跨度 ${dates[0] || ""} ~ ${dates[dates.length - 1] || ""}\n` +
       `> 标签分布：${Object.entries(tags).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + "×" + v).join("、")}\n\n` +
-      `## 条目\n\n| 日期 | 时间 | 谁 | 原话照抄 | 标签 | 要点 | 出处 |\n|---|---|---|---|---|---|---|\n`;
+      `## 条目\n\n${COLS}`;
     for (const r of list) {
-      t += `| ${r.day || r.date || ""} | ${r.time || ""} | ${r.speaker} | ${r.quote.replace(/\|/g, " ")} | ${r.tag || ""} | ${(r.note || "").replace(/\|/g, " ")} | part${r.part}#${r.no} |\n`;
+      t += `| ${r.day || r.date || ""} | ${r.time || ""} | ${r.speaker} | ${r.quote.replace(/\|/g, " ")} | ${r.tag || ""} |` +
+        (DROP_NOTE ? "" : ` ${(r.note || "").replace(/\|/g, " ")} |`) +
+        ` part${r.part}#${r.no} |\n`;
     }
     t += `\n## 这份还没回答的问题\n\n- 同一件事若在多个 part 里出现，此处按原样并列，未做合并判断；\n` +
       `- 「要点」是抽取时的备注，不等于结论；要不要定性、怎么定性，由你决定；\n` +

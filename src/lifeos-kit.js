@@ -352,6 +352,13 @@ export function buildRawStreamSql(col) {
 
 export const RAW_STREAM_SQL = buildRawStreamSql("path");
 
+// 聊天衍生的「多维报告」条目大表：46 份里 44 份是逐条聊天派生的条目表。
+// 2026-11-09 实测：常态全表 LIKE 搜「团团」，24 个候选里 23 个是它们，
+// 把提纯层的分析报告 / 总时间线全挤了出去。所以常态不进 RAG 候选池，
+// 只有召回不足时由 retrieveForChat 升档放进，并标 tier=curated+chat_reports。
+// 两份「重大事件时间线」是结论层，始终保留。与 build_deck.mjs 的分层过滤同口径。
+export const CHAT_REPORT_SQL = "(title LIKE '%多维报告%' AND title NOT LIKE '%重大事件时间线%')";
+
 // 默认排除；`RAW_STREAM_SEARCHABLE=1` 环境变量整体退回旧行为，opts.includeRaw 显式覆盖。
 export function rawStreamExcluded(env, opts = {}) {
   if (typeof opts.includeRaw === "boolean") return !opts.includeRaw;

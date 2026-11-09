@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
@@ -4803,6 +4803,9 @@ async function queryDocsOnce(env, rawTerms, opts) {
     "WHERE COALESCE(deleted_at, '') = '' " +
     "AND category != 'system_status' " +
     (rawStreamExcluded(env, opts) ? "AND NOT " + RAW_STREAM_SQL + " " : "") +
+    // 聊天衍生的 44 份条目大表常态不进候选池（实测会占满 24 个候选里的 23 个）。
+    // 只有升档显式放开，且下面限最多 3 篇，省模型上下文 token。
+    (opts.includeChatReports ? "" : "AND NOT " + CHAT_REPORT_SQL + " ") +
     "AND (" + where + ") " +
     "ORDER BY score DESC, updated DESC LIMIT 24";
   const patterns = terms.map((t) => "%" + t + "%");
@@ -4817,10 +4820,15 @@ async function queryDocsOnce(env, rawTerms, opts) {
     .replace(/\.md$/i, "");
   const picked = [];
   const counts = {};
+  let chatReportCount = 0;
   for (const r of list) {
     if (picked.length >= 12) break;
     const ser = seriesOf(r);
     if ((counts[ser] || 0) >= 2) continue;
+    const isChatReport = String(r.title || "").includes("_多维报告_") &&
+      !String(r.title || "").includes("重大事件时间线");
+    if (isChatReport && opts.chatReportCap && chatReportCount >= opts.chatReportCap) continue;
+    if (isChatReport) chatReportCount++;
     picked.push(r);
     counts[ser] = (counts[ser] || 0) + 1;
   }
@@ -5039,6 +5047,19 @@ async function retrieveForChat(env, question, extraTerms) {
       const wide = await queryDocsOnce(env, terms, { includeRaw: true });
       if (wide.length > list.length) { list = wide; tier = "curated+stream"; }
     }
+
+    // 提纯层仍答不出来，才把聊天衍生报告放进候选（最多 3 篇）。
+    // 常态完全不查这 44 份：读行数不变；升档那一次多约 550 行读，tier 会显示在回答里。
+    // 逐条聊天流水仍由 rawStreamExcluded 挡着，这里只放开报告层。
+    if (list.length < 2) {
+      const chat = await queryDocsOnce(env, terms, { includeChatReports: true, chatReportCap: 3 });
+      const seen = new Set(list.map((r) => String(r.doc_id)));
+      const extra = chat.filter((r) => String(r.title || "").includes("_多维报告_") && !seen.has(String(r.doc_id))).slice(0, 3);
+      if (extra.length) {
+        list = list.concat(extra);
+        tier = "curated+chat_reports";
+      }
+    }
   } catch {
     return { terms: entities, hits: [], contexts: [], found: false, stage: "error", tier };
   }
@@ -5128,7 +5149,7 @@ async function retrieveForChat(env, question, extraTerms) {
   }
 
   return {
-    terms, hits, contexts, found: true, tier, tier, stage: boost.chunks ? "phrase+fts" : stage,
+    terms, hits, contexts, found: true, tier, stage: boost.chunks ? "phrase+fts" : stage,
     chunkRefs: hits.filter((h) => h.where)
       .map((h) => ({ title: h.title, where: h.where, doc_id: h.doc_id })),
     fts: { chunks: boost.chunks, extra: extraIds.length }

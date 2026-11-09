@@ -66,7 +66,7 @@ const wanted = process.argv.slice(2).filter(Boolean);
 const contacts = fs.existsSync(OUT)
   ? fs.readdirSync(OUT).filter((d) => fs.statSync(path.join(OUT, d)).isDirectory() && (!wanted.length || wanted.includes(d)))
   : [];
-if (!contacts.length) { console.log(`没找到待校验文件。放好后重试：${OUT}/<会话>/<会话>_partNN_条目.md`); process.exit(0); }
+if (!contacts.length) { console.log(`没找到待校验文件。放好后重试：${OUT}/<会话>/*条目.md`); process.exit(0); }
 
 const summary = [];
 const byFile = [];

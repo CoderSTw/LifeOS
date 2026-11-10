@@ -8,6 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -219,6 +220,40 @@ t("Workers AI neurons 按官方费率估算", () => {
   const llama = plan.models.find((m) => m.key === "workersai-llama");
   assert.equal(llama.used, 13778);
   assert.equal(llama.state, "exhausted");
+});
+
+t("健康入库会丢掉越界值并保留合法值", () => {
+  const { metrics, dropped } = clampHealthMetrics({
+    steps: -5,
+    sleep_total_min: 400,
+    resting_hr: 500,
+    weight_kg: 70,
+    spo2: 97
+  });
+  assert.equal(metrics.steps, undefined);
+  assert.ok(dropped.includes("steps"));
+  assert.equal(metrics.sleep_total_min, 400);
+  assert.equal(metrics.resting_hr, undefined);
+  assert.ok(dropped.includes("resting_hr"));
+  assert.equal(metrics.weight_kg, 70);
+  assert.equal(metrics.spo2, 97);
+});
+
+t("北京时间日期在 UTC 16:00 切日", () => {
+  assert.equal(beijingDate(Date.parse("2026-11-10T15:30:00Z")), "2026-11-10");
+  assert.equal(beijingDate(Date.parse("2026-11-10T16:30:00Z")), "2026-11-11");
+});
+
+t("模型不可用时的健康日报仍有数字和提醒", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 300, resting_hr: 72, steps: 3000 },
+    { sleep_total_min: 420, resting_hr: 58, steps: 8000 },
+    { precipitation_mm: 5 }
+  );
+  assert.ok(f.bullets.length >= 3);
+  assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0));
+  assert.ok(f.flag.indexOf("睡眠不足") >= 0);
+  assert.ok(f.evidence.some((x) => x.metric === "sleep_total_min"));
 });
 
 console.log("ai-resources: " + n + " tests passed");

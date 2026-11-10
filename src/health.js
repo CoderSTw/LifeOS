@@ -1,0 +1,401 @@
+// LifeOS · 健康日聚合、天气与日报
+//
+// 只存日聚合和运动事件；原始 Health 导出留在手机/本地，不进 D1。
+// 分析只做趋势、相关性和提醒，不做诊断。所有免费模型按 2026-11-10 授权可读健康聚合。
+
+import { callModel } from "./model-router.js";
+
+const BJ_MS = 8 * 3600 * 1000;
+const QINGDAO = { lat: 36.0671, lon: 120.3826 };
+
+const RANGES = {
+  steps: [0, 200000],
+  distance_km: [0, 500],
+  active_energy_kcal: [0, 10000],
+  exercise_minutes: [0, 1440],
+  stand_hours: [0, 24],
+  sleep_total_min: [0, 1440],
+  sleep_deep_min: [0, 1440],
+  sleep_rem_min: [0, 1440],
+  sleep_core_min: [0, 1440],
+  resting_hr: [20, 250],
+  hrv_ms: [0, 500],
+  respiratory_rate: [0, 60],
+  spo2: [50, 100],
+  weight_kg: [20, 300]
+};
+
+export function beijingDate(ms) {
+  const d = new Date((Number(ms) || Date.now()) + BJ_MS);
+  const p = (n) => (n < 10 ? "0" : "") + n;
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate());
+}
+
+function isDate(s) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && Number.isFinite(Date.parse(String(s) + "T00:00:00Z"));
+}
+
+export function clampHealthMetrics(input) {
+  const src = input && typeof input === "object" ? input : {};
+  const metrics = {};
+  const dropped = [];
+  for (const key of Object.keys(RANGES)) {
+    if (src[key] === undefined || src[key] === null || src[key] === "") continue;
+    const n = Number(src[key]);
+    const [lo, hi] = RANGES[key];
+    if (!Number.isFinite(n) || n < lo || n > hi) { dropped.push(key); continue; }
+    metrics[key] = Math.round(n * 100) / 100;
+  }
+  return { metrics, dropped };
+}
+
+function cleanWorkouts(input) {
+  const arr = Array.isArray(input) ? input.slice(0, 50) : [];
+  const out = [];
+  for (const w of arr) {
+    if (!w || typeof w !== "object") continue;
+    const duration = Number(w.duration_min);
+    const avg = Number(w.avg_hr);
+    const max = Number(w.max_hr);
+    const energy = Number(w.energy_kcal);
+    out.push({
+      type: String(w.type || "workout").slice(0, 40),
+      start_at: w.start_at ? String(w.start_at).slice(0, 40) : null,
+      duration_min: Number.isFinite(duration) && duration >= 0 && duration <= 1440 ? Math.round(duration) : null,
+      avg_hr: Number.isFinite(avg) && avg >= 20 && avg <= 250 ? Math.round(avg * 10) / 10 : null,
+      max_hr: Number.isFinite(max) && max >= 20 && max <= 250 ? Math.round(max * 10) / 10 : null,
+      energy_kcal: Number.isFinite(energy) && energy >= 0 && energy <= 10000 ? Math.round(energy) : null
+    });
+  }
+  return out;
+}
+
+export async function healthIngest(env, input) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const body = input && typeof input === "object" ? input : {};
+  const date = String(body.date || "").trim();
+  if (!isDate(date)) return { ok: false, code: "invalid_date" };
+  const today = beijingDate(Date.now());
+  const floor = beijingDate(Date.now() - 14 * 86400000);
+  if (date > today) return { ok: false, code: "future_date" };
+  if (date < floor) return { ok: false, code: "too_old", detail: "只接受最近 14 天" };
+
+  const { metrics, dropped } = clampHealthMetrics(body.metrics || body);
+  const workouts = cleanWorkouts(body.workouts);
+  if (!Object.keys(metrics).length && !workouts.length) {
+    return { ok: false, code: "empty_payload", dropped };
+  }
+  if (body.dry_run === true) {
+    return { ok: true, dry_run: true, date, metrics, dropped, workouts, analysis_pending: false };
+  }
+
+  const now = new Date().toISOString();
+  const source = String(body.source || "shortcuts").slice(0, 20);
+  await env.DB.prepare(
+    "INSERT INTO health_daily (date, source, steps, distance_km, active_energy_kcal, exercise_minutes, stand_hours, " +
+    "sleep_total_min, sleep_deep_min, sleep_rem_min, sleep_core_min, resting_hr, hrv_ms, respiratory_rate, spo2, weight_kg, " +
+    "workouts_count, raw_json, created_at, updated_at) VALUES " +
+    "(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) " +
+    "ON CONFLICT(date) DO UPDATE SET source=excluded.source, steps=excluded.steps, distance_km=excluded.distance_km, " +
+    "active_energy_kcal=excluded.active_energy_kcal, exercise_minutes=excluded.exercise_minutes, stand_hours=excluded.stand_hours, " +
+    "sleep_total_min=excluded.sleep_total_min, sleep_deep_min=excluded.sleep_deep_min, sleep_rem_min=excluded.sleep_rem_min, " +
+    "sleep_core_min=excluded.sleep_core_min, resting_hr=excluded.resting_hr, hrv_ms=excluded.hrv_ms, " +
+    "respiratory_rate=excluded.respiratory_rate, spo2=excluded.spo2, weight_kg=excluded.weight_kg, " +
+    "workouts_count=excluded.workouts_count, raw_json=excluded.raw_json, updated_at=excluded.updated_at"
+  ).bind(
+    date, source, metrics.steps ?? null, metrics.distance_km ?? null, metrics.active_energy_kcal ?? null,
+    metrics.exercise_minutes ?? null, metrics.stand_hours ?? null, metrics.sleep_total_min ?? null,
+    metrics.sleep_deep_min ?? null, metrics.sleep_rem_min ?? null, metrics.sleep_core_min ?? null,
+    metrics.resting_hr ?? null, metrics.hrv_ms ?? null, metrics.respiratory_rate ?? null,
+    metrics.spo2 ?? null, metrics.weight_kg ?? null, workouts.length,
+    JSON.stringify({ metrics, workouts }).slice(0, 20000), now, now
+  ).run();
+
+  await env.DB.prepare("DELETE FROM health_workouts WHERE date=?1").bind(date).run();
+  for (let i = 0; i < workouts.length; i++) {
+    const w = workouts[i];
+    await env.DB.prepare(
+      "INSERT INTO health_workouts (id, date, type, start_at, duration_min, avg_hr, max_hr, energy_kcal, raw_json, created_at) " +
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
+    ).bind("HW-" + date + "-" + i, date, w.type, w.start_at, w.duration_min, w.avg_hr, w.max_hr, w.energy_kcal,
+      JSON.stringify(w).slice(0, 2000), now).run();
+  }
+
+  return { ok: true, date, metrics_saved: Object.keys(metrics).length, workouts_saved: workouts.length, dropped, analysis_pending: true };
+}
+
+export async function healthStatus(env, url) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const target = (url && url.searchParams && url.searchParams.get("date")) || beijingDate(Date.now() - 86400000);
+  if (!isDate(target)) return { ok: false, code: "invalid_date" };
+  const day = await env.DB.prepare("SELECT date, updated_at FROM health_daily WHERE date=?1").bind(target).first();
+  const last = await env.DB.prepare("SELECT date, updated_at FROM health_daily ORDER BY date DESC LIMIT 1").first();
+  const ins = await env.DB.prepare(
+    "SELECT id, date, summary, bullets_json, flag, model, provider, created_at FROM health_insights " +
+    "WHERE date=?1 AND kind='daily' ORDER BY created_at DESC LIMIT 1"
+  ).bind(target).first();
+  return {
+    ok: true,
+    today: beijingDate(Date.now()),
+    target_date: target,
+    needs_upload: !day,
+    analysis_pending: !!day && !ins,
+    last_sync_date: last ? last.date : null,
+    last_sync_at: last ? last.updated_at : null,
+    insight: ins ? normalizeStoredInsight(ins) : null
+  };
+}
+
+export async function healthLatest(env, url) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const target = (url && url.searchParams && url.searchParams.get("date")) || beijingDate(Date.now() - 86400000);
+  if (!isDate(target)) return { ok: false, code: "invalid_date" };
+  const day = await env.DB.prepare("SELECT * FROM health_daily WHERE date=?1").bind(target).first();
+  const ins = await env.DB.prepare(
+    "SELECT id, date, summary, bullets_json, flag, evidence_json, model, provider, created_at FROM health_insights " +
+    "WHERE date=?1 AND kind='daily' ORDER BY created_at DESC LIMIT 1"
+  ).bind(target).first();
+  const week = await env.DB.prepare(
+    "SELECT date, steps, sleep_total_min, resting_hr, hrv_ms, exercise_minutes, weight_kg FROM health_daily " +
+    "WHERE date <= ?1 AND date >= date(?1, '-6 days') ORDER BY date"
+  ).bind(target).all();
+  const weather = await env.DB.prepare("SELECT * FROM weather_daily WHERE date=?1").bind(target).first();
+  return {
+    ok: true,
+    date: target,
+    day: day || null,
+    insight: ins ? normalizeStoredInsight(ins) : null,
+    week: (week && week.results) || [],
+    weather: weather || null
+  };
+}
+
+function normalizeStoredInsight(row) {
+  let bullets = [];
+  try { bullets = JSON.parse(row.bullets_json || "[]"); } catch { bullets = []; }
+  let evidence = [];
+  try { evidence = JSON.parse(row.evidence_json || "[]"); } catch { evidence = []; }
+  return {
+    id: row.id, date: row.date, summary: row.summary || "", bullets: Array.isArray(bullets) ? bullets : [],
+    flag: row.flag || "", evidence: Array.isArray(evidence) ? evidence : [],
+    model: row.model || null, provider: row.provider || null, created_at: row.created_at || null
+  };
+}
+
+export async function healthAnalyze(env, input) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const body = input && typeof input === "object" ? input : {};
+  const date = String(body.date || beijingDate(Date.now() - 86400000));
+  if (!isDate(date)) return { ok: false, code: "invalid_date" };
+  const day = await env.DB.prepare("SELECT * FROM health_daily WHERE date=?1").bind(date).first();
+  if (!day) return { ok: false, code: "no_data", date };
+
+  const baseline = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, AVG(steps) AS steps, AVG(sleep_total_min) AS sleep_total_min, AVG(resting_hr) AS resting_hr, " +
+    "AVG(hrv_ms) AS hrv_ms, AVG(exercise_minutes) AS exercise_minutes, AVG(weight_kg) AS weight_kg " +
+    "FROM health_daily WHERE date < ?1 AND date >= date(?1, '-28 days')"
+  ).bind(date).first();
+  const week = await env.DB.prepare(
+    "SELECT date, steps, sleep_total_min, resting_hr, hrv_ms, exercise_minutes FROM health_daily " +
+    "WHERE date <= ?1 AND date >= date(?1, '-6 days') ORDER BY date"
+  ).bind(date).all();
+  const weather = await ensureWeather(env, date);
+
+  const prompt = buildAnalysisPrompt(day, baseline || {}, (week && week.results) || [], weather);
+  const r = await callModel(env, {
+    messages: [
+      { role: "system", content: "你是 LifeOS 的个人健康数据分析助手。只做趋势、相关性和提醒，不做诊断。" },
+      { role: "user", content: prompt }
+    ],
+    maxTokens: 700,
+    temperature: 0.2,
+    timeoutMs: 30000,
+    prefer: "radeon-qwen"
+  });
+
+  let parsed = r.ok ? parseJson(r.text) : null;
+  let degraded = !parsed;
+  if (!parsed) parsed = fallbackInsight(day, baseline || {}, weather);
+
+  const insight = normalizeInsight(parsed, day, weather);
+  const id = "HI-" + date + "-" + Date.now().toString(36);
+  await env.DB.prepare(
+    "INSERT INTO health_insights (id, date, kind, summary, bullets_json, flag, evidence_json, model, provider, created_at) " +
+    "VALUES (?1,?2,'daily',?3,?4,?5,?6,?7,?8,?9)"
+  ).bind(
+    id, date, insight.summary, JSON.stringify(insight.bullets), insight.flag,
+    JSON.stringify(insight.evidence), r.ok ? (r.model || null) : null, r.ok ? (r.provider || null) : null,
+    new Date().toISOString()
+  ).run();
+
+  return { ok: true, date, insight: Object.assign({ id, date }, insight), model: r.ok ? r.model : null, provider: r.ok ? r.provider : null, degraded };
+}
+
+function buildAnalysisPrompt(day, baseline, week, weather) {
+  const pick = (o, keys) => keys.reduce((a, k) => { if (o && o[k] !== null && o[k] !== undefined) a[k] = o[k]; return a; }, {});
+  const payload = {
+    date: day.date,
+    metrics: pick(day, ["steps", "distance_km", "active_energy_kcal", "exercise_minutes", "stand_hours", "sleep_total_min",
+      "sleep_deep_min", "sleep_rem_min", "sleep_core_min", "resting_hr", "hrv_ms", "respiratory_rate", "spo2", "weight_kg"]),
+    baseline_28d: pick(baseline, ["n", "steps", "sleep_total_min", "resting_hr", "hrv_ms", "exercise_minutes", "weight_kg"]),
+    last_7_days: week || [],
+    weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null
+  };
+  return [
+    "下面是个人健康日聚合数据（不含姓名、电话、身份证）。",
+    JSON.stringify(payload),
+    "",
+    "请输出严格 JSON，不要代码围栏：",
+    '{"summary":"一句话结论","bullets":["3条，每条不超过40字，必须带数字"],"flag":"需要关注的提醒；没有就空字符串","evidence":[{"metric":"sleep_total_min","value":372,"baseline":420}]}',
+    "规则：",
+    "1. 只做趋势、相关性和提醒，不做诊断；不说‘你有某病’。",
+    "2. 异常只建议休息、调整作息或就医评估；不要给药物建议。",
+    "3. 缺失数据不要编；可以说‘这项没有数据’。",
+    "4. 天气只写相关，不写因果。"
+  ].join("\n");
+}
+
+function parseJson(text) {
+  const raw = String(text || "").trim();
+  try { return JSON.parse(raw); } catch { /* 继续 */ }
+  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) { try { return JSON.parse(fence[1].trim()); } catch { /* 继续 */ } }
+  const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
+  if (a >= 0 && b > a) { try { return JSON.parse(raw.slice(a, b + 1)); } catch { /* 放弃 */ } }
+  return null;
+}
+
+function num(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
+function fmt(n, unit) {
+  const v = num(n);
+  if (v === null) return null;
+  return (Math.round(v * 10) / 10) + (unit || "");
+}
+
+export function fallbackInsight(day, baseline, weather) {
+  const bullets = [];
+  const evidence = [];
+  const sleep = num(day.sleep_total_min), bSleep = num(baseline.sleep_total_min);
+  if (sleep !== null) {
+    if (bSleep) {
+      const diff = Math.round(sleep - bSleep);
+      bullets.push("睡眠 " + fmt(sleep / 60, "h") + "，比 28 日均值" + (diff >= 0 ? "多 " : "少 ") + Math.abs(diff) + " 分钟。");
+      evidence.push({ metric: "sleep_total_min", value: sleep, baseline: Math.round(bSleep) });
+    } else {
+      bullets.push("睡眠 " + fmt(sleep / 60, "h") + "；还没有足够基线做对比。");
+    }
+  }
+  const hr = num(day.resting_hr), bHr = num(baseline.resting_hr);
+  if (hr !== null) {
+    if (bHr) {
+      const diff = Math.round((hr - bHr) * 10) / 10;
+      bullets.push("静息心率 " + fmt(hr) + "，比基线" + (diff >= 0 ? "高 " : "低 ") + Math.abs(diff) + "。");
+      evidence.push({ metric: "resting_hr", value: hr, baseline: Math.round(bHr * 10) / 10 });
+    } else {
+      bullets.push("静息心率 " + fmt(hr) + "。");
+    }
+  }
+  const steps = num(day.steps), bSteps = num(baseline.steps);
+  if (steps !== null) {
+    if (bSteps) {
+      const pct = Math.round((steps / bSteps - 1) * 100);
+      bullets.push("步数 " + Math.round(steps) + "，比 28 日均值" + (pct >= 0 ? "高 " : "低 ") + Math.abs(pct) + "%。");
+      evidence.push({ metric: "steps", value: steps, baseline: Math.round(bSteps) });
+    } else {
+      bullets.push("步数 " + Math.round(steps) + "。");
+    }
+  }
+  if (weather && weather.precipitation_mm !== null && weather.precipitation_mm !== undefined) {
+    bullets.push("天气：降水 " + fmt(weather.precipitation_mm, "mm") + "，只作相关性参考。");
+  }
+  const flags = [];
+  if (sleep !== null && sleep < 360) flags.push("睡眠不足 6 小时");
+  if (hr !== null && bHr && hr - bHr >= 10) flags.push("静息心率比基线高 10 以上");
+  if (steps !== null && bSteps && steps < bSteps * 0.6) flags.push("步数明显低于基线");
+  return {
+    summary: "这是按规则生成的健康日报；模型不可用时仍保留关键数字。",
+    bullets: bullets.slice(0, 3),
+    flag: flags.length ? flags.join("；") + "。如果持续不适，建议就医评估。" : "",
+    evidence
+  };
+}
+
+function normalizeInsight(parsed, day, weather) {
+  const p = parsed && typeof parsed === "object" ? parsed : {};
+  const bullets = Array.isArray(p.bullets) ? p.bullets.filter((x) => typeof x === "string" && x.trim()).slice(0, 3) : [];
+  const evidence = Array.isArray(p.evidence) ? p.evidence.slice(0, 6) : [];
+  return {
+    summary: String(p.summary || (bullets[0] || "健康日报已生成。")).slice(0, 160),
+    bullets: bullets.length ? bullets : (fallbackInsight(day, {}, weather).bullets || []).slice(0, 3),
+    flag: String(p.flag || "").slice(0, 240),
+    evidence
+  };
+}
+
+export async function ensureWeather(env, date) {
+  if (!env || !env.DB) return null;
+  const existing = await env.DB.prepare("SELECT * FROM weather_daily WHERE date=?1").bind(date).first();
+  if (existing) return existing;
+  const w = await fetchWeather(date);
+  if (!w) return null;
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO weather_daily (date, temp_max_c, temp_min_c, precipitation_mm, humidity_avg, pm25, pollen, raw_json, fetched_at) " +
+    "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+  ).bind(w.date, w.temp_max_c, w.temp_min_c, w.precipitation_mm, w.humidity_avg, w.pm25, w.pollen,
+    JSON.stringify(w.raw || {}).slice(0, 12000), new Date().toISOString()).run();
+  return w;
+}
+
+export async function fetchWeather(date) {
+  try {
+    const base = "latitude=" + QINGDAO.lat + "&longitude=" + QINGDAO.lon + "&timezone=Asia%2FShanghai&past_days=2&forecast_days=1";
+    const [wr, ar] = await Promise.all([
+      fetch("https://api.open-meteo.com/v1/forecast?" + base + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&hourly=relative_humidity_2m"),
+      fetch("https://air-quality-api.open-meteo.com/v1/air-quality?" + base + "&hourly=pm2_5,birch_pollen,grass_pollen")
+    ]);
+    const w = wr.ok ? await wr.json() : null;
+    const a = ar.ok ? await ar.json() : null;
+    const daily = (w && w.daily) || {};
+    const times = daily.time || [];
+    const i = times.indexOf(date);
+    if (i < 0) return null;
+    let humidity = null, pm25 = null, pollen = null;
+    const wh = (w && w.hourly) || {};
+    const wht = wh.time || [];
+    const whv = wh.relative_humidity_2m || [];
+    const humVals = [];
+    for (let k = 0; k < wht.length; k++) {
+      if (String(wht[k]).slice(0, 10) !== date) continue;
+      if (Number.isFinite(Number(whv[k]))) humVals.push(Number(whv[k]));
+    }
+    if (humVals.length) humidity = Math.round((humVals.reduce((x, y) => x + y, 0) / humVals.length) * 10) / 10;
+    const h = (a && a.hourly) || {};
+    const ht = h.time || [];
+    const pm = h.pm2_5 || [];
+    const bp = h.birch_pollen || [];
+    const gp = h.grass_pollen || [];
+    const pmVals = [], pollenVals = [];
+    for (let k = 0; k < ht.length; k++) {
+      if (String(ht[k]).slice(0, 10) !== date) continue;
+      if (pm[k] !== null && pm[k] !== undefined && Number.isFinite(Number(pm[k]))) pmVals.push(Number(pm[k]));
+      if (bp[k] !== null || gp[k] !== null) {
+        const pv = (Number(bp[k]) || 0) + (Number(gp[k]) || 0);
+        if (Number.isFinite(pv)) pollenVals.push(pv);
+      }
+    }
+    if (pmVals.length) pm25 = Math.round((pmVals.reduce((x, y) => x + y, 0) / pmVals.length) * 10) / 10;
+    if (pollenVals.length) pollen = Math.round((pollenVals.reduce((x, y) => x + y, 0) / pollenVals.length) * 10) / 10;
+    return {
+      date,
+      temp_max_c: num(daily.temperature_2m_max && daily.temperature_2m_max[i]),
+      temp_min_c: num(daily.temperature_2m_min && daily.temperature_2m_min[i]),
+      precipitation_mm: num(daily.precipitation_sum && daily.precipitation_sum[i]),
+      humidity_avg: humidity,
+      pm25,
+      pollen,
+      raw: { daily: { time: [date], temperature_2m_max: daily.temperature_2m_max && [daily.temperature_2m_max[i]], temperature_2m_min: daily.temperature_2m_min && [daily.temperature_2m_min[i]], precipitation_sum: daily.precipitation_sum && [daily.precipitation_sum[i]] } }
+    };
+  } catch {
+    return null;
+  }
+}

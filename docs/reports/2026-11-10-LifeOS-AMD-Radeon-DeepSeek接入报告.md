@@ -165,3 +165,85 @@
 
 `wrangler deploy` 打包当前工作区，除本次额度功能外，还包含工作区里未提交的 `src/index.js`、`src/lifeos-kit.js`、`src/mobile-page.js`、`src/v3-pipeline.js`、`src/time.js` 等并发改动。生产迁移 `0029_document_identity.sql` 已确认应用。本次提交只提交额度相关文件；`mobile-page.js` 的额度表与并发三天版一起提交；`index.js`、`lifeos-kit.js`、`v3-pipeline.js`、`time.js` 仍留在工作区，由对应分支处理。
 
+---
+
+## 9. 健康 MVP（2026-11-10）
+
+### 9.1 数据表
+
+- `health_daily`：日聚合（步数、睡眠、静息心率、HRV、体重等）。
+- `health_workouts`：运动事件。
+- `weather_daily`：青岛天气与 PM2.5/花粉。
+- `health_insights`：日报/周报/月报结论与证据。
+
+迁移 `0030_health_daily.sql` 已应用到生产；四张表已确认存在。
+
+### 9.2 接口
+
+- `POST /m/api/health/ingest`：Shortcut 上传；支持 `dry_run`、14 天窗口、数值越界丢弃、按日期幂等 upsert。
+- `GET /m/api/health/status`：返回昨天是否缺数据、是否待分析、上次同步时间。
+- `POST /m/api/health/analyze`：生成日报；模型失败时规则兜底。
+- `GET /m/api/health/latest`：日报、近 7 天、天气。
+- `/api/health/*`：同一套实现的电脑端调试入口。
+
+### 9.3 手机端
+
+- 首页缺数据时顶部出现「健康数据还没同步（上次 X）」+「一键上传」+「稍后」。
+- 「一键上传」唤起 `shortcuts://run-shortcut?name=LifeOS健康上传`。
+- 设置 → 常用 → 健康日报：显示结论、3 条 bullets、提醒、天气、近 7 天。
+- Shortcut 上传成功后打开 `/m?health=synced`，页面自动检查并生成日报。
+
+### 9.4 数据口径
+
+- 早上的 Shortcut 上传**昨天完整一天** + **昨晚睡眠**；日报主题是昨天。
+- 只存日聚合，不存原始 Health 导出；D1 体积可控。
+- 天气用 Open-Meteo（免费、无 Key）；只写相关性，不写因果。
+- 只做趋势、相关性和提醒，不做诊断；异常只建议休息/就医评估。
+
+### 9.5 验证
+
+- `npm test`：退出码 0，`FAIL` 0 条；新增健康越界/北京时间/规则兜底测试。
+- 生产 `/api/health/status`：`needs_upload=true`，无数据时正常返回。
+- 生产 `/api/health/ingest` dry-run：合法字段保留、越界字段丢弃、不写库。
+- 本地 `fetchWeather("2026-11-09")`：返回气温 4–10.2°C、降水 3.9mm、PM2.5 11.3。
+- 手机端构建 `2026-11-10T12:52Z`，HTML 含 `healthNudge`、`healthFold`、一键上传。
+- 尚未做：真实健康数据上传和第一份日报；等 Shortcut 建好后验证。
+
+### 9.6 Shortcut 模板
+
+- 名称：`LifeOS健康上传`（必须一致）。
+- URL：`https://lifeos-mvp.wanglei-lifeos.workers.dev/m/api/health/ingest`
+- Header：`Authorization: Bearer <手机访问密钥>`、`Content-Type: application/json`
+- Body：
+```json
+{
+  "date": "2026-11-09",
+  "source": "shortcuts",
+  "metrics": {
+    "steps": 8234,
+    "distance_km": 6.1,
+    "active_energy_kcal": 420,
+    "exercise_minutes": 31,
+    "stand_hours": 9,
+    "sleep_total_min": 372,
+    "sleep_deep_min": 65,
+    "sleep_rem_min": 88,
+    "sleep_core_min": 219,
+    "resting_hr": 58,
+    "hrv_ms": 42,
+    "respiratory_rate": 14.2,
+    "spo2": 97,
+    "weight_kg": 70.2
+  },
+  "workouts": []
+}
+```
+- 日期用「当前日期 - 1 天」格式化 `yyyy-MM-dd`。
+- 睡眠是最难取的一项：先用 Shortcuts 的 Sleep Analysis 样本求和；如果取不准，先用步数/静息心率/HRV/运动跑通，再补睡眠。
+
+### 9.7 下一步
+
+1. 建 Shortcut，跑一次真实上传，确认 `/api/health/latest` 有数据、日报生成。
+2. 根据真实睡眠样本调整 Shortcut 的睡眠过滤。
+3. 再做 3 个档案候选任务：标签/摘要、实体/别名、时间线缺口/冲突。
+

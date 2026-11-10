@@ -7,6 +7,8 @@
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
 import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
+import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
 import {
   AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
@@ -25,6 +27,7 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
+import { healthIngest, healthStatus, healthAnalyze, healthLatest } from "./health.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
@@ -3704,7 +3707,7 @@ async function modelGuideEndpoint(env, url) {
     safety: [
       "API Key 只通过 Cloudflare Secrets 保存：不要写进代码、Git、日志、D1、KV 或聊天框。",
       "wrangler secret put 是交互式的，命令里不会出现明文密钥。",
-      "第三方平台配置成功后也不会获得档案读取权限（archive_allowed 由资源目录决定，不因配置而变）。",
+      "2026-11-10 所有者授权：所有免费模型可直接处理原始档案；C/D 类中转和未配置通道仍隔离。",
       "LifeOS 不会自动发起付费请求；付费通道受日/月预算硬停约束。"
     ],
     note: "官方入口与条件均取自官方文档；无法确认的字段标「待核实」，不编造额度、资格与签到规则。"
@@ -4698,7 +4701,9 @@ const INTENT_SYSTEM = [
 const ENTITY_DROP = [
   "的", "了", "是", "在", "有", "吗", "呢", "吧", "啊", "呀", "哦", "嗯",
   "我", "你", "他", "她", "它", "咱", "们", "叫", "做", "请", "帮", "给",
-  "和", "与", "跟", "就", "都", "也", "还", "很", "太", "会", "能", "要"
+  "和", "与", "跟", "就", "都", "也", "还", "很", "太", "会", "能", "要",
+  // 2026-11-10：评测集 F05「我什么时候参加考编」整句召回 0；「参加」是动词，不该进 LIKE。
+  "参加", "上的"
 ];
 
 const ENTITY_SPLIT = [
@@ -4706,6 +4711,8 @@ const ENTITY_SPLIT = [
   "为什么", "哪些", "哪个", "哪里", "多少", "是否", "有没有", "是不是", "能不能",
   "请问", "帮我", "我想知道", "我想", "告诉我", "查一下", "查查", "找一下", "看看",
   "关于", "一下", "以及", "还有", "名字", "姓名", "情况", "信息",
+  // 2026-11-10：评测集 F04/F08 的「身份证上的出生日期」「哪所大学」需要切成实体+问题词。
+  "出生日期", "哪所", "读书",
   // 2026-11-09：缺「谁」导致「我父亲是谁」被切成「父亲谁」，整串 LIKE 必空，
   // 线上实测这条直接返回 0 条。长的先删，所以「是谁」要排在「谁」前面。
   "是谁", "谁", "啥", "多久", "几次", "几岁", "几点"
@@ -4789,7 +4796,7 @@ async function fetchDocsByIds(env, ids, terms, limit = 10, withContent = true) {
   const cols = withContent ? "content" : "substr(content, 1, 0) AS content";
   const ph = clean.map(() => "?").join(",");
   const sql = "SELECT doc_id, title, path, category, LENGTH(content) AS len, " + cols + cntExpr +
-    " FROM documents WHERE COALESCE(deleted_at, '') = '' AND doc_id IN (" + ph + ")";
+    " FROM documents WHERE COALESCE(deleted_at, '') = '' AND " + DOC_CANONICAL_SQL + " AND doc_id IN (" + ph + ")";
   const binds = [];
   for (const t of ts) binds.push(t);
   for (const id of clean) binds.push(id);
@@ -4803,7 +4810,7 @@ async function fetchDocContents(env, ids, limit = 3) {
   if (!clean.length) return [];
   const ph = clean.map(() => "?").join(",");
   const r = await env.DB.prepare(
-    "SELECT doc_id, content FROM documents WHERE COALESCE(deleted_at, '') = '' AND doc_id IN (" + ph + ")"
+    "SELECT doc_id, content FROM documents WHERE COALESCE(deleted_at, '') = '' AND " + DOC_CANONICAL_SQL + " AND doc_id IN (" + ph + ")"
   ).bind(...clean).all();
   return (r && r.results) || [];
 }
@@ -4822,13 +4829,14 @@ async function queryDocsOnce(env, rawTerms, opts) {
   const sql =
     "SELECT doc_id, title, path, category, time_range, updated, LENGTH(content) AS len, content, (" + scoreExpr + ") AS score FROM documents " +
     "WHERE COALESCE(deleted_at, '') = '' " +
+    "AND " + DOC_CANONICAL_SQL + " " +
     "AND category != 'system_status' " +
     (rawStreamExcluded(env, opts) ? "AND NOT " + RAW_STREAM_SQL + " " : "") +
     // 聊天衍生的 44 份条目大表常态不进候选池（实测会占满 24 个候选里的 23 个）。
     // 只有升档显式放开，且下面限最多 3 篇，省模型上下文 token。
     (opts.includeChatReports ? "" : "AND NOT " + CHAT_REPORT_SQL + " ") +
     "AND (" + where + ") " +
-    "ORDER BY score DESC, updated DESC LIMIT 24";
+    "ORDER BY score DESC, updated DESC LIMIT " + RETRIEVAL_LIMITS.sqlLimit;
   const patterns = terms.map((t) => "%" + t + "%");
   const occBinds = terms.flatMap((t) => [t, t]);
   const titleBinds = terms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
@@ -5074,14 +5082,20 @@ async function rewriteQuery(env, question) {
 async function retrieveForChat(env, question, extraTerms) {
   const base = extractEntities(question);
   const entities = Array.from(new Set(base.concat(extraTerms || []))).slice(0, 8);
+  const startedAt = Date.now();
+  const counts = { deck: 0, sql: 0, daily: 0, synonym: 0, bigram: 0, stream: 0, events: 0, chat_reports: 0, final: 0 };
+  let extraPaths = [];
   if (!entities.length) {
-    return { terms: [], hits: [], contexts: [], found: false, stage: "no_entity" };
+    return {
+      terms: [], hits: [], contexts: [], found: false, stage: STAGE.NO_ENTITY, tier: TIER.CURATED,
+      trace: makeTrace({ terms: [], tier: TIER.CURATED, stage: STAGE.NO_ENTITY, found: false, paths: [], counts, ms: Date.now() - startedAt })
+    };
   }
 
   let terms = entities;
-  let stage = "phrase";
+  let stage = STAGE.PHRASE;
   let list = [];
-  let tier = "curated";   // 这次问答的证据来自哪一层：curated / curated+stream / stream_open
+  let tier = TIER.CURATED;   // 这次问答的证据来自哪一层：curated / curated+stream / …
   let fused = null;       // RRF 融合结果：deck 与 SQL 两路排名合并，不再互相覆盖
   // 第一优先：KV 精确倒排（只读 2–3 个分片 + 5–10 行正文）。开关：DOC_PROFILE_ENABLED=1
   // 2026-11-09：deck 的结果以前会被下面的 queryDocsOnce 整段覆盖——白读一次 KV，
@@ -5089,7 +5103,7 @@ async function retrieveForChat(env, question, extraTerms) {
   let deckList = [];
   if (String(env.DOC_PROFILE_ENABLED || "0") === "1") {
     try {
-      const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: 14 });
+      const d = await deckSearch(env, question + " " + (extraTerms || []).join(" "), { topK: RETRIEVAL_LIMITS.deckTopK });
       if (d.hits.length >= 2) {
         const meta = await fetchDocsByIds(env, d.hits.map((h) => h.doc_id), Array.from(new Set([question].concat(entities))).slice(0, 6), 10, false);
         const picked = rankDocs(meta, entities).slice(0, 3);
@@ -5097,22 +5111,46 @@ async function retrieveForChat(env, question, extraTerms) {
           const bodies = await fetchDocContents(env, picked.map((r) => r.doc_id), 3);
           const byId = new Map(bodies.map((b) => [String(b.doc_id), b.content]));
           deckList = picked.map((r) => Object.assign({}, r, { content: byId.get(String(r.doc_id)) || "" }));
-          tier = "deck"; stage = "deck";
+          tier = TIER.DECK; stage = STAGE.DECK;
         }
       }
     } catch { /* 读不到就回落到原链路 */ }
   }
 
 
+  let lists = [];
   try {
     // 第一档：只看提纯层（报告/时间线/画像/回忆录…，占全库 9% 字节）。
     const sqlList = await queryDocsOnce(env, entities, {});
     // 多路召回不再互相覆盖：每一路各自排好，最后统一用 RRF 融合。
     // 同义词、2 字兜底也必须进融合——旧版只 concat，它们拿不到 RRF 分，
     // 永远排在"原词召回"后面（「买房」因此永远走不到「购房」那批文档）。
-    const lists = [];
+    lists = [];
     if (deckList.length) lists.push({ name: "deck", weight: 1.0, items: deckList });
     if (sqlList.length) lists.push({ name: "sql", weight: 1.0, items: sqlList });
+    // 当天记录不进旧 KV 索引；只靠 queryDocsOnce 的通用排序，整句提问时会被
+    // “deck+sql 双票”的旧文档挤掉（实测问“海底捞吃了什么”答“没有记录”）。
+    // 单独查一次“日常记录”这一小类，给一路高权重，保证刚记的能问回来。
+    let dailyList = [];
+    try {
+      // 日常记录文档头里有「日常记录 / 记录时间 / 来源 / Inbox」这些通用词。
+      // 如果拿「记录」去匹配，问“体检记录有哪些”也会把无关的日常记录顶上来；
+      // 所以日常这一路只认有信息量的实体词，不认文档头/疑问词。
+      const DAILY_STOP = /^(记录|时间|来源|日常|今天|昨天|最近|刚才|哪些|什么|怎么|多少|是否|有没有)$/;
+      const dailyTerms = terms.filter((t) => t && !/^[0-9]+$/.test(t) && !DAILY_STOP.test(t));
+      if (dailyTerms.length) {
+        const dw = dailyTerms.map(() => "(content LIKE ? OR title LIKE ?)").join(" OR ");
+        const dbinds = dailyTerms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
+        const dr = await env.DB.prepare(
+          "SELECT doc_id, title, path, category, time_range, updated, LENGTH(content) AS len, content " +
+          "FROM documents WHERE category='日常记录' AND canonical=1 " +
+          "AND quality_state IN ('verified','canonical') AND COALESCE(deleted_at,'')='' " +
+          "AND (" + dw + ") ORDER BY COALESCE(created_at,created) DESC LIMIT 5"
+        ).bind(...dbinds).all();
+        dailyList = (dr && dr.results) || [];
+      }
+    } catch { /* 日常记录表还没数据也不影响主链路 */ }
+    if (dailyList.length) lists.push({ name: "daily", weight: 1.8, items: dailyList });
 
     const rebuild = (st) => {
       const f = fuseRrf(lists);
@@ -5120,8 +5158,15 @@ async function retrieveForChat(env, question, extraTerms) {
       list = f.map.size
         ? Array.from(f.map.values()).sort((a, b) => b.rrf - a.rrf).map((e) => e.doc)
         : [];
-      tier = deckList.length ? "curated+deck" : "curated";
-      stage = st || (deckList.length ? "deck+sql" : "phrase");
+      tier = deckList.length ? TIER.CURATED_DECK : TIER.CURATED;
+      stage = st || (deckList.length ? STAGE.DECK_SQL : STAGE.PHRASE);
+      counts.deck = deckList.length;
+      counts.sql = sqlList.length;
+      counts.daily = dailyList.length;
+      const syn = lists.find((x) => x.name === "synonym");
+      const big = lists.find((x) => x.name === "bigram");
+      counts.synonym = syn && syn.items ? syn.items.length : 0;
+      counts.bigram = big && big.items ? big.items.length : 0;
     };
     rebuild();
 
@@ -5130,7 +5175,7 @@ async function retrieveForChat(env, question, extraTerms) {
     // 说明只是顺带提了一嘴，也要扩。否则「买房」会被几篇提到"房"的回忆录挡住，
     // 永远走不到「购房/房产」这一步。
     const titleHasEntity = list.some((r) => entities.some((t) => String(r.title || "").includes(t)));
-    if (list.length < 2 || !titleHasEntity) {
+    if (list.length < RETRIEVAL_LIMITS.minRowsBeforeEscalation || !titleHasEntity) {
       const expanded = expandEntities(entities);
       if (expanded.length > entities.length) {
         const more = await queryDocsOnce(env, expanded, {});
@@ -5139,7 +5184,7 @@ async function retrieveForChat(env, question, extraTerms) {
         if (add.length) {
           lists.push({ name: "synonym", weight: 0.8, items: add });
           terms = expanded;
-          rebuild("synonym");
+          rebuild(STAGE.SYNONYM);
         }
       }
     }
@@ -5156,53 +5201,72 @@ async function retrieveForChat(env, question, extraTerms) {
         if (solid.length) {
           lists.push({ name: "bigram", weight: 0.6, items: solid });
           terms = bi;
-          rebuild("bigram");
+          rebuild(STAGE.BIGRAM);
         }
       }
     }
 
     // 三档都嫌薄，最后才把逐条聊天/账单逐笔带上扫一次——这就是「聊天里确实说过」的那条命。
     // 只有真不够才升档，所以常态问答仍是 1 次全表 LIKE；升档那次多约 445 行读，tier 会显示在回答下方。
-    if (list.length < 2 && rawStreamExcluded(env, {})) {
+    if (list.length < RETRIEVAL_LIMITS.minRowsBeforeEscalation && rawStreamExcluded(env, {})) {
       const wide = await queryDocsOnce(env, terms, { includeRaw: true });
       const seen = new Set(list.map((r) => String(r.doc_id)));
       const add = wide.filter((r) => !seen.has(String(r.doc_id)));
-      if (add.length) { list = list.concat(add); tier = "curated+stream"; }
+      if (add.length) {
+        list = list.concat(add);
+        tier = TIER.CURATED_STREAM;
+        counts.stream = add.length;
+        extraPaths.push(STAGE.STREAM);
+      }
     }
 
     // 原始流水也不够，才查本人确认过的事件。这是「记一笔 → 点对 → 立刻能问」的桥：
     // inbox/event 与 documents 原本不互通，导致记了却问不到。常态不执行。
-    if (list.length < 2) {
+    if (list.length < RETRIEVAL_LIMITS.minRowsBeforeEscalation) {
       const evs = await queryEvents(env, terms);
       if (evs.length) {
         const seen = new Set(list.map((r) => String(r.doc_id)));
         const extra = evs.filter((r) => !seen.has(String(r.doc_id)));
-        if (extra.length) { list = list.concat(extra); tier = "curated+events"; stage = "events"; }
+        if (extra.length) {
+          list = list.concat(extra);
+          tier = TIER.CURATED_EVENTS;
+          stage = STAGE.EVENTS;
+          counts.events = extra.length;
+          extraPaths.push(STAGE.EVENTS);
+        }
       }
     }
 
     // 提纯层仍答不出来，才把聊天衍生报告放进候选（最多 3 篇）。
     // 常态完全不查这 44 份：读行数不变；升档那一次多约 550 行读，tier 会显示在回答里。
     // 逐条聊天流水仍由 rawStreamExcluded 挡着，这里只放开报告层。
-    if (list.length < 2) {
-      const chat = await queryDocsOnce(env, terms, { includeChatReports: true, chatReportCap: 3 });
+    if (list.length < RETRIEVAL_LIMITS.minRowsBeforeEscalation) {
+      const chat = await queryDocsOnce(env, terms, { includeChatReports: true, chatReportCap: RETRIEVAL_LIMITS.chatReportCap });
       const seen = new Set(list.map((r) => String(r.doc_id)));
-      const extra = chat.filter((r) => String(r.title || "").includes("_多维报告_") && !seen.has(String(r.doc_id))).slice(0, 3);
+      const extra = chat.filter((r) => String(r.title || "").includes("_多维报告_") && !seen.has(String(r.doc_id))).slice(0, RETRIEVAL_LIMITS.chatReportCap);
       if (extra.length) {
         list = list.concat(extra);
-        tier = "curated+chat_reports";
+        tier = TIER.CURATED_CHAT_REPORTS;
+        counts.chat_reports = extra.length;
+        extraPaths.push(STAGE.CHAT_REPORTS);
       }
     }
   } catch {
-    return { terms: entities, hits: [], contexts: [], found: false, stage: "error", tier };
+    return {
+      terms: entities, hits: [], contexts: [], found: false, stage: STAGE.ERROR, tier,
+      trace: makeTrace({ terms: entities, tier, stage: STAGE.ERROR, found: false, paths: extraPaths, counts, ms: Date.now() - startedAt })
+    };
   }
 
   if (!list.length) {
-    return { terms: entities, hits: [], contexts: [], found: false, stage: "empty", tier };
+    return {
+      terms: entities, hits: [], contexts: [], found: false, stage: STAGE.EMPTY, tier,
+      trace: makeTrace({ terms: entities, tier, stage: STAGE.EMPTY, found: false, paths: extraPaths, counts, ms: Date.now() - startedAt })
+    };
   }
 
   let ranked = rankDocs(list, terms, {
-    fused, question, intentKind: intentKind(question), limit: 12
+    fused, question, intentKind: intentKind(question), limit: RETRIEVAL_LIMITS.finalHits
   });
   // deck 选中的文档若一个实体词都没命中（实体抽取偏了），保住 deck 顺序，别把候选清空
   if (!ranked.length) ranked = list.map((r) => Object.assign({}, r, { score: 0 }));
@@ -5250,7 +5314,7 @@ async function retrieveForChat(env, question, extraTerms) {
       norm: (Number(r.__score) || 0) / maxScore,
       text: String(r.title || "") + " " + String(r.content || "").slice(0, 300)
     }));
-    const keepIdx = mmrSelect(pool, 5, 0.7).map((x) => x.i).sort((a, b) => a - b);
+    const keepIdx = mmrSelect(pool, RETRIEVAL_LIMITS.mmrKeep, 0.7).map((x) => x.i).sort((a, b) => a - b);
     ranked = keepIdx.map((i) => ranked[i]);
   }
 
@@ -5299,11 +5363,15 @@ async function retrieveForChat(env, question, extraTerms) {
     contexts.push(text);
   }
 
+  counts.final = hits.length;
+  if (boost.chunks) extraPaths.push(STAGE.PHRASE_FTS);
+  const paths = Array.from(new Set(lists.map((x) => x.name).concat(extraPaths)));
   return {
-    terms, hits, contexts, found: true, tier, stage: boost.chunks ? "phrase+fts" : stage,
+    terms, hits, contexts, found: true, tier, stage: boost.chunks ? STAGE.PHRASE_FTS : stage,
     chunkRefs: hits.filter((h) => h.where)
       .map((h) => ({ title: h.title, where: h.where, doc_id: h.doc_id })),
-    fts: { chunks: boost.chunks, extra: extraIds.length }
+    fts: { chunks: boost.chunks, extra: extraIds.length },
+    trace: makeTrace({ terms, tier, stage: boost.chunks ? STAGE.PHRASE_FTS : stage, found: true, paths, counts, ms: Date.now() - startedAt })
   };
 }
 
@@ -5375,8 +5443,10 @@ async function aiChatStream(request, env) {
         ? "这句刚才已经存过了，没有重复记录。"
         : (rec.buffered
             ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
-            : "已存入云端起居注（原话永久保留，稍后自动整理）。"),
-      buffered: !!rec.buffered
+            : (rec.doc_error
+                ? "已存进收件箱；归档暂时失败，稍后会自动重试。"
+                : "已记住；明天可以直接问回来。")),
+      buffered: !!rec.buffered, doc_id: rec.doc_id || null
     });
   }
 
@@ -5437,7 +5507,7 @@ async function aiChatStream(request, env) {
   }
 
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, chunkRefs, tier } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
+  const { terms, hits, contexts, chunkRefs, tier, trace } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
   const context = hits.length
     ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
@@ -5479,11 +5549,12 @@ async function aiChatStream(request, env) {
   });
   if (!up.ok) {
     return quick({ ok: true, type: "query", intent: "query", understanding,
-      answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
+      answer: "模型暂时不可用，稍后再试。", sources: [], retrieval_trace: trace, degraded: true });
   }
   return pipeStream(up, {
     type: "query", intent: "query", understanding,
-    sources: hits, keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs
+    sources: hits, keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs,
+    retrieval_trace: trace
   }, async () => {
     // 自检升级（FrugalGPT / RouteLLM 的 cascade）：便宜模型说「没有记录」但手里确实有片段时，
     // 别让它替档案下结论——花一分钱交给更强的模型重答一次。
@@ -5617,8 +5688,11 @@ async function aiChatRouter(request, env) {
         ? "这句刚才已经存过了，没有重复记录。"
         : (rec.buffered
             ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
-            : "已存入云端起居注（原话永久保留，稍后自动整理）。"),
-      duplicate: !!rec.duplicate, buffered: !!rec.buffered, inbox_id: rec.inbox_id, op: rec.op,
+            : (rec.doc_error
+                ? "已存进收件箱；归档暂时失败，稍后会自动重试。"
+                : "已记住；明天可以直接问回来。")),
+      duplicate: !!rec.duplicate, buffered: !!rec.buffered, inbox_id: rec.inbox_id,
+      doc_id: rec.doc_id || null, op: rec.op,
       intent_source: cls.source, model_used: "none"
     });
   }
@@ -5672,7 +5746,7 @@ async function aiChatRouter(request, env) {
   }
   // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, found, stage, chunkRefs, fts, tier } =
+  const { terms, hits, contexts, found, stage, chunkRefs, fts, tier, trace } =
     await retrieveForChat(env, content, rewritten.concat(cls.keywords));
 
   // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
@@ -5687,7 +5761,8 @@ async function aiChatRouter(request, env) {
       intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
       answer: "已关闭「让模型阅读档案」，以下为命中的原文摘录：\n\n" + digest,
       sources: hits,
-      keywords: terms
+      keywords: terms,
+      retrieval_trace: trace
     });
   }
 
@@ -5755,6 +5830,7 @@ async function aiChatRouter(request, env) {
       answer: head + "\n\n" + digest,
       sources: hits,
       keywords: terms,
+      retrieval_trace: trace,
       degraded: true,
       budget_exhausted: answerRes.code === "budget_exhausted",
       attempts: answerRes.attempts,
@@ -5821,6 +5897,7 @@ async function aiChatRouter(request, env) {
     } : {}),
     sources: saysNotFound ? [] : hits,
     keywords: terms,
+    retrieval_trace: trace,
     intent_source: cls.source,
     model_used: finalMeta.model,
     model_label: finalMeta.label,
@@ -5843,7 +5920,7 @@ async function systemStatus(env) {
       .prepare(
         "SELECT title, path, content, body_md, updated FROM documents " +
         "WHERE category = 'system_status' AND COALESCE(deleted_at, '') = '' " +
-        "ORDER BY updated DESC LIMIT 1"
+        "ORDER BY canonical DESC, updated DESC LIMIT 1"
       )
       .first();
 
@@ -5907,18 +5984,22 @@ async function documentsUpload(request, env) {
   const now = nowIso();
   const docId = "doc_" + crypto.randomUUID();
   const title = docPath.split(/[\\/]/).pop() || docPath;
+  const meta = await prepareMetaForInsert(env, deriveDocumentMeta({
+    doc_id: docId, path: docPath, title, category, source,
+    logical_key: body.logical_key, layer: body.layer, authority: body.authority,
+    canonical: body.canonical, quality_state: body.quality_state,
+    batch_id: body.batch_id, source_model: body.source_model,
+    supersedes_doc_id: body.supersedes_doc_id
+  }), title);
 
   try {
-    const res = await env.DB
-      .prepare(
-        "INSERT INTO documents (doc_id, path, title, category, source, time_range, content, " +
-        "body_md, body_bytes, sha256, status, created, updated, created_at, updated_at, deleted_at, occurred_at, recorded_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?)"
-      )
-      .bind(docId, docPath, title, category, source, timeRange, content,
-            content, bytes, sha256, now, now, now, now,
-            (body.occurred_at && String(body.occurred_at).trim()) || null, now)
-      .run();
+    // 唯一写入门禁：同一 logical_key 的旧 canonical 先归档，新行再插入；两步一个 batch。
+    const last = await insertDocumentRow(env, {
+      doc_id: docId, path: docPath, title, category, source, time_range: timeRange, content,
+      body_md: content, body_bytes: bytes, sha256,
+      created: now, updated: now, created_at: now, updated_at: now,
+      occurred_at: (body.occurred_at && String(body.occurred_at).trim()) || null, recorded_at: now
+    }, meta);
 
     return json({
       ok: true, skipped: false,
@@ -5926,7 +6007,11 @@ async function documentsUpload(request, env) {
       category, source, time_range: timeRange,
       sha256, bytes, status: "active",
       created_at: now, updated_at: now,
-      changes: (res.meta && res.meta.changes) || 0
+      meta: {
+        logical_key: meta.logical_key, layer: meta.layer, authority: meta.authority,
+        canonical: !!meta.canonical, quality_state: meta.quality_state, batch_id: meta.batch_id
+      },
+      changes: (last && last.meta && last.meta.changes) || 0
     }, 201);
   } catch (e) {
     const msg = String(e);
@@ -6175,6 +6260,18 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ai/reminders" && method === "GET") return aiRemindersEndpoint(env);
       if (path === "/m/api/ai/resources/quota" && method === "POST") return aiResourceQuotaUpdate(request, env);
       if (path === "/m/api/ai/resources/claim" && method === "POST") return aiResourceClaim(request, env);
+      if (path === "/m/api/health/ingest" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await healthIngest(env, b.value));
+      }
+      if (path === "/m/api/health/status" && method === "GET") return json(await healthStatus(env, url));
+      if (path === "/m/api/health/analyze" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await healthAnalyze(env, b.value));
+      }
+      if (path === "/m/api/health/latest" && method === "GET") return json(await healthLatest(env, url));
       if (path === "/m/api/archive/overview" && method === "GET") return archive.overview(env);
       if (path === "/m/api/archive/timeline" && method === "GET") return archive.timeline(env, url);
       if (path === "/m/api/archive/search" && method === "GET") return archive.search(env, url);
@@ -6333,6 +6430,20 @@ async function handleRequest(request, env, requestId) {
       return json({ ok: true, ...routerStatus(env), budget: await budgetStatus(env) });
     }
 
+    // 健康日聚合（电脑端调试用；手机 Shortcut 走 /m/api/health/*）
+    if (path === "/api/health/ingest" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await healthIngest(env, b.value));
+    }
+    if (path === "/api/health/status" && method === "GET") return json(await healthStatus(env, url));
+    if (path === "/api/health/analyze" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await healthAnalyze(env, b.value));
+    }
+    if (path === "/api/health/latest" && method === "GET") return json(await healthLatest(env, url));
+
     // ================= 文档上传（D1 幂等写入） =================
     // 入参：{ path, category, source, time_range, content, sha256 }
     // 语义：sha256 已存在则跳过，不存在才插入；靠唯一索引兜住并发。
@@ -6351,7 +6462,7 @@ async function handleRequest(request, env, requestId) {
       const r = await retrieveForChat(env, q, []);
       return json({
         ok: true, q, tier: r.tier, stage: r.stage, found: r.found,
-        terms: r.terms, ms: Date.now() - t0,
+        terms: r.terms, ms: Date.now() - t0, trace: r.trace,
         hits: (r.hits || []).map((h, i) => ({
           rank: i + 1, title: h.title, doc_id: h.doc_id, tier: h.tier,
           score: h.score, parts: h.score_parts,

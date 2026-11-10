@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-10T12:18Z";
+export const MOBILE_BUILD = "2026-11-10T12:52Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -68,14 +68,19 @@ body{
 .top h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
 /* 今天：全页唯一主动回报，一行，不占卡片 */
 .today{
-  flex:0 0 auto;display:flex;align-items:center;gap:8px;
-  padding:9px 16px;background:var(--card);border-bottom:1px solid var(--line);
+  flex:0 0 auto;display:block;
+  padding:8px 16px 8px;background:var(--card);border-bottom:1px solid var(--line);
   font-size:13px;color:var(--ink2);line-height:1.4;
 }
 .today[hidden]{display:none}
+.today-head{display:flex;align-items:center;gap:8px;min-height:20px}
 .today .tdot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:0 0 auto}
-.today[data-doc]{cursor:pointer}
+.today[data-doc] .today-head{cursor:pointer}
 .today .td-more{margin-left:auto;color:var(--ink3);font-size:16px;line-height:1}
+.today-items{margin:2px 0 0 14px}
+.ti{display:flex;align-items:baseline;gap:8px;padding:3px 0;cursor:pointer}
+.ti .tt{flex:0 0 auto;color:var(--ink3);font-size:12px;font-variant-numeric:tabular-nums}
+.ti .tx{color:var(--ink2);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
@@ -305,6 +310,9 @@ body{
 .modal-foot{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 .modal-foot .btn{flex:1;margin:0}
 .btn.ghost{background:var(--soft);color:var(--ink2)}
+/* 删除这类动作：浅红底、暗红字，不用刺眼的大红 */
+.btn.danger-soft{background:#FCF1F1;color:#A44A4A;border-color:#F1DADA}
+.btn.danger-soft:active{background:#F8E7E7}
 .field-label{display:block;font-size:12px;color:var(--ink3);margin:12px 0 6px}
 .modal-body input[type=text],.modal-body textarea{
   width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;
@@ -442,6 +450,7 @@ body{
 /* 文档阅读 / 洞察卡 */
 .docbody{white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.75}
 .docmeta{font-size:11.5px;color:var(--ink3);line-height:1.7;margin-bottom:8px}
+.daily-note{font-size:16.5px;line-height:1.8;color:var(--ink);white-space:pre-wrap;word-break:break-word;padding:4px 0 10px}
 .ins-card{border:0.5px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
 .ins-card h4{margin:0 0 6px;font-size:13.5px;font-weight:var(--fw-strong)}
 .ins-card pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:12.5px;line-height:1.6;color:var(--ink2)}
@@ -557,9 +566,19 @@ body{background:var(--bg)}
 </header>
 
 <div id="today" class="today" hidden>
+  <div class="today-head">
+    <span class="tdot" aria-hidden="true"></span>
+    <span id="todayText"></span>
+    <span id="todayMore" class="td-more" hidden>›</span>
+  </div>
+  <div id="todayItems" class="today-items"></div>
+</div>
+
+<div id="healthNudge" class="today" hidden>
   <span class="tdot" aria-hidden="true"></span>
-  <span id="todayText"></span>
-  <span id="todayMore" class="td-more" hidden>›</span>
+  <span id="healthNudgeText" style="flex:1">健康数据还没同步</span>
+  <button id="healthUploadBtn" class="mini-btn on" type="button">一键上传</button>
+  <button id="healthLaterBtn" class="mini-btn" type="button">稍后</button>
 </div>
 
 <main id="chat" class="chat">
@@ -689,12 +708,10 @@ body{background:var(--bg)}
         <button id="docClose" class="icon" type="button" aria-label="关闭">✕</button>
       </span>
     </div>
-    <div style="padding:0 16px">
-      <div id="docMeta" class="docmeta"></div>
-      <div id="docCorrect"></div>
-    </div>
+    <div id="docMeta" class="docmeta" style="padding:0 16px"></div>
     <div id="docRender" class="modal-body md"></div>
     <pre id="docBody" class="modal-body docbody" style="display:none"></pre>
+    <div id="docCorrect" style="padding:0 16px 8px"></div>
   </div>
 </div>
 
@@ -757,6 +774,19 @@ body{background:var(--bg)}
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle">按刷新时间、每日额度和实测角色排班；只统计经过 LifeOS 的调用。</p>
         <div id="freeQuotaBox"><p class="quiet">加载中…</p></div>
+      </div>
+      </div>
+    </div>
+
+    <div class="fold" id="healthFold">
+      <button class="fold-h" type="button" aria-expanded="false">
+        <span>健康日报</span>
+        <span class="caret" aria-hidden="true"></span>
+      </button>
+      <div class="fold-body"><div class="fold-inner">
+        <p class="subtle">每天同步昨天 + 昨晚睡眠；只做趋势、相关性和提醒，不做诊断。</p>
+        <button id="healthUpload2" class="mini-btn on" type="button">上传昨天数据</button>
+        <div id="healthBox"><p class="quiet">加载中…</p></div>
       </div>
       </div>
     </div>
@@ -950,6 +980,9 @@ body{background:var(--bg)}
     if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
     var t = Date.parse(String(v || ''));
     return isNaN(t) ? null : t;
+  }
+  function bjDot(v) {
+    return bjText(v, true).replace(/^(\d{4})-(\d{2})-(\d{2})/, '$1.$2.$3');
   }
   function bjText(v, full) {
     var ms = utcMs(v);
@@ -1447,14 +1480,23 @@ body{background:var(--bg)}
   function loadToday() {
     if (!activeKey) return;
     kit('today').then(function (d) {
-      var bar = $('today'), txt = $('todayText'), more = $('todayMore');
+      var bar = $('today'), txt = $('todayText'), more = $('todayMore'), box = $('todayItems');
       if (!d || !d.line) { bar.hidden = true; return; }
       txt.textContent = d.line;
-      todayDocId = (d.latest && d.latest.doc_id) || '';
+      box.textContent = '';
+      var items = d.items || [];
+      items.forEach(function (it) {
+        var row = el('div', 'ti');
+        row.onclick = function (e) { e.stopPropagation(); if (it.doc_id) openDoc(it.doc_id); };
+        row.appendChild(el('span', 'tt', it.time || ''));
+        row.appendChild(el('span', 'tx', it.title || ''));
+        box.appendChild(row);
+      });
+      todayDocId = (d.latest && d.latest.doc_id) || (items[0] && items[0].doc_id) || '';
       if (todayDocId) bar.setAttribute('data-doc', '1'); else bar.removeAttribute('data-doc');
-      more.hidden = !todayDocId;
+      more.hidden = true;
       bar.hidden = false;
-      // 首页已经有“今天”这一句，就不再重复欢迎语/引导卡。
+      // 首页已经有一行“今天”，就不再重复欢迎语/引导卡。
       var em = document.getElementById('empty');
       if (em && !chatHistory.length) em.style.display = 'none';
     }).catch(function () {});
@@ -1933,42 +1975,52 @@ body{background:var(--bg)}
     $('docCorrect').textContent = '';
     kit('doc?id=' + encodeURIComponent(id)).then(function (d) {
       var x = d.doc;
-      $('docTitle').textContent = x.title || '原文';
+      var isDaily = x.category === '日常记录';
+      // 日常记录标题只给时间；正文只出现一次，不再把同一句话塞进编辑框重复一遍。
+      $('docTitle').textContent = isDaily
+        ? bjDot(x.recorded_at || x.created_at)
+        : (x.title || '原文');
       $('docMeta').textContent = x.category + ' / ' + x.path +
         '\n' + num(x.chars) + ' · 存入 ' + bjText(x.created_at) +
         ' · 事发 ' + (x.occurred_at || '未标注') + ' · 写下 ' + (x.recorded_at ? bjText(x.recorded_at) : '未标注') +
         (x.ai_generated ? ' · AI 生成' : ' · 原文');
-      renderMd(x.content.slice(0, 30000), $('docRender'));
-      if (x.content.length > 30000) {
-        $('docRender').appendChild(el('div', 'subtle', '已显示前 3 万字，点右上「原文」可看纯文本全文。'));
-      }
-      $('docBody').textContent = x.content.slice(0, 80000) +
-        (x.content.length > 80000 ? '\n\n…（仅预览前 8 万字）' : '');
-      $('docRender').style.display = '';
-      $('docBody').style.display = 'none';
-      $('docMode').textContent = '排版';
-      $('docMode').classList.add('on');
       var box = $('docCorrect');
-      (d.corrections || []).forEach(function (c) {
-        box.appendChild(el('div', 'subtle', '更正于 ' + bjText(c.edited_at) + '：' + c.old_text + ' → ' + c.new_text));
-      });
-      if (x.category === '日常记录') {
-        // 日常记录是“自己的话”，允许直接改/删；不新建第二篇。
-        var ta = document.createElement('textarea');
-        ta.rows = 3;
-        ta.value = dailyNoteOf(x.content);
-        ta.style.cssText = 'width:100%;min-height:76px;margin:8px 0;padding:8px 10px;' +
-          'font:inherit;border:1px solid var(--line);border-radius:10px;background:var(--raise);color:var(--ink)';
-        var save = el('button', 'btn', '保存修改'); save.type = 'button';
-        var del = el('button', 'btn ghost', '删除这条'); del.type = 'button';
-        save.onclick = function () {
-          if (!ta.value.trim()) return;
-          post('daily/update', { doc_id: id, text: ta.value.trim() })
-            .then(function () {
-              $('docModal').classList.remove('on');
-              loadToday(); loadArchive();
-            })
-            .catch(function (e) { window.alert('修改失败：' + (e && e.message)); });
+      if (isDaily) {
+        var note = dailyNoteOf(x.content);
+        $('docMeta').style.display = 'none';
+        $('docMode').style.display = 'none';
+        $('docRender').textContent = '';
+        $('docRender').appendChild(el('div', 'daily-note', note));
+        $('docBody').textContent = note;
+        $('docBody').style.display = 'none';
+        $('docRender').style.display = '';
+
+        var edit = el('button', 'btn', '改'); edit.type = 'button';
+        var del = el('button', 'btn danger-soft', '删除这条'); del.type = 'button';
+        edit.onclick = function () {
+          $('docRender').textContent = '';
+          var ta = document.createElement('textarea');
+          ta.rows = 4;
+          ta.value = note;
+          ta.style.cssText = 'width:100%;min-height:96px;padding:10px;font:inherit;' +
+            'border:1px solid var(--line);border-radius:10px;background:var(--raise);color:var(--ink)';
+          $('docRender').appendChild(ta);
+          box.textContent = '';
+          var save = el('button', 'btn', '保存'); save.type = 'button';
+          var cancel = el('button', 'btn ghost', '取消'); cancel.type = 'button';
+          save.onclick = function () {
+            if (!ta.value.trim()) return;
+            post('daily/update', { doc_id: id, text: ta.value.trim() })
+              .then(function () {
+                $('docModal').classList.remove('on');
+                loadToday(); loadArchive();
+              })
+              .catch(function (e) { window.alert('修改失败：' + (e && e.message)); });
+          };
+          cancel.onclick = function () { openDoc(id); };
+          var er = el('div', 'cc-btns'); er.appendChild(save); er.appendChild(cancel);
+          box.appendChild(er);
+          ta.focus();
         };
         del.onclick = function () {
           if (!window.confirm('删除这条日常记录？原文会软删除，可在归档里找回。')) return;
@@ -1979,10 +2031,24 @@ body{background:var(--bg)}
             })
             .catch(function (e) { window.alert('删除失败：' + (e && e.message)); });
         };
-        box.appendChild(ta);
-        var row = el('div', 'cc-btns'); row.appendChild(save); row.appendChild(del);
+        var row = el('div', 'cc-btns'); row.appendChild(edit); row.appendChild(del);
         box.appendChild(row);
       } else {
+        $('docMeta').style.display = '';
+        $('docMode').style.display = '';
+        renderMd(x.content.slice(0, 30000), $('docRender'));
+        if (x.content.length > 30000) {
+          $('docRender').appendChild(el('div', 'subtle', '已显示前 3 万字，点右上「原文」可看纯文本全文。'));
+        }
+        $('docBody').textContent = x.content.slice(0, 80000) +
+          (x.content.length > 80000 ? '\n\n…（仅预览前 8 万字）' : '');
+        $('docRender').style.display = '';
+        $('docBody').style.display = 'none';
+        $('docMode').textContent = '排版';
+        $('docMode').classList.add('on');
+        (d.corrections || []).forEach(function (c) {
+          box.appendChild(el('div', 'subtle', '更正于 ' + bjText(c.edited_at) + '：' + c.old_text + ' → ' + c.new_text));
+        });
         var i1 = inp('要改的旧字（原话保留）'), i2 = inp('改成什么');
         var btn = el('button', 'btn', '改这条（留痕）'); btn.type = 'button';
         btn.onclick = function () {
@@ -2448,7 +2514,7 @@ body{background:var(--bg)}
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
-    quotaFold: loadQuota, freeQuotaFold: loadFreeQuotaPlan, archiveFold: loadArchive,
+    quotaFold: loadQuota, freeQuotaFold: loadFreeQuotaPlan, healthFold: loadHealthReport, archiveFold: loadArchive,
     bigFold: loadBigTasks, insightFold: loadInsights, costFold: loadCost,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
@@ -2634,6 +2700,96 @@ body{background:var(--bg)}
       box.appendChild(el('p', 'subtle', '读取失败，稍后再试。'));
     });
   }
+
+  // ---------- 健康：昨日同步提醒、一键上传、日报 ----------
+  var HEALTH_SHORTCUT = 'LifeOS健康上传';
+  var healthAnalyzing = false;
+  function healthShortcutUrl() {
+    return 'shortcuts://run-shortcut?name=' + encodeURIComponent(HEALTH_SHORTCUT);
+  }
+  function openHealthShortcut() {
+    setConn('正在打开 Shortcuts…');
+    window.location.href = healthShortcutUrl();
+  }
+  function loadHealthStatus() {
+    if (!activeKey) return;
+    api('/m/api/health/status').then(function (d) {
+      if (!d || !d.ok) return;
+      if (!d.needs_upload) {
+        $('healthNudge').hidden = true;
+        if (d.analysis_pending) analyzeHealth();
+        return;
+      }
+      $('healthNudgeText').textContent = d.last_sync_date
+        ? ('健康数据还没同步（上次 ' + d.last_sync_date + '）')
+        : '健康数据还没同步';
+      $('healthNudge').hidden = false;
+    }).catch(function () { /* 表还没建好时不打扰 */ });
+  }
+  function analyzeHealth() {
+    if (healthAnalyzing) return;
+    healthAnalyzing = true;
+    $('healthNudgeText').textContent = '健康数据已同步，正在生成日报…';
+    api('/m/api/health/analyze', { method: 'POST', body: JSON.stringify({}) }).then(function (d) {
+      healthAnalyzing = false;
+      if (d && d.ok) {
+        $('healthNudge').hidden = true;
+        setConn('健康日报已生成');
+        loadHealthReport();
+      } else {
+        setConn('健康日报生成失败：' + ((d && d.code) || 'unknown'));
+      }
+    }).catch(function (e) {
+      healthAnalyzing = false;
+      setConn('健康日报生成失败：' + (e && e.message));
+    });
+  }
+  function loadHealthReport() {
+    var box = $('healthBox');
+    box.textContent = '';
+    if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
+    box.appendChild(el('p', 'quiet', '加载中…'));
+    api('/m/api/health/latest').then(function (d) {
+      box.textContent = '';
+      if (!d || !d.ok) { box.appendChild(el('p', 'subtle', '健康日报暂不可用。')); return; }
+      if (!d.day) {
+        box.appendChild(el('p', 'subtle', '还没有健康数据。先点上面的「上传昨天数据」。'));
+        return;
+      }
+      if (!d.insight) {
+        box.appendChild(el('p', 'subtle', '数据已入库，正在生成日报…'));
+        if (!healthAnalyzing) analyzeHealth();
+        return;
+      }
+      var ins = d.insight;
+      if (ins.summary) box.appendChild(el('p', '', ins.summary));
+      (ins.bullets || []).forEach(function (b) { box.appendChild(el('p', 'subtle', '· ' + b)); });
+      if (ins.flag) box.appendChild(el('p', 'subtle', '提醒：' + ins.flag));
+      box.appendChild(el('p', 'subtle', '模型：' + (ins.model || '规则兜底')));
+      if (d.weather) {
+        var w = d.weather;
+        var bits = [];
+        if (w.temp_min_c != null && w.temp_max_c != null) bits.push('气温 ' + w.temp_min_c + '–' + w.temp_max_c + '°C');
+        if (w.precipitation_mm != null) bits.push('降水 ' + w.precipitation_mm + 'mm');
+        if (w.pm25 != null) bits.push('PM2.5 ' + w.pm25);
+        if (bits.length) box.appendChild(el('p', 'subtle', '天气：' + bits.join(' · ')));
+      }
+      if (d.week && d.week.length) {
+        box.appendChild(el('p', 'subtle', '近 7 天：'));
+        d.week.forEach(function (r) {
+          var sleep = r.sleep_total_min != null ? (Math.round(Number(r.sleep_total_min) / 6) / 10) + 'h' : '—';
+          box.appendChild(el('p', 'subtle', r.date + ' · 步数 ' + (r.steps == null ? '—' : r.steps) +
+            ' · 睡眠 ' + sleep + ' · 静息心率 ' + (r.resting_hr == null ? '—' : r.resting_hr)));
+        });
+      }
+    }).catch(function () {
+      box.textContent = '';
+      box.appendChild(el('p', 'subtle', '健康日报读取失败。'));
+    });
+  }
+  $('healthUploadBtn').addEventListener('click', openHealthShortcut);
+  $('healthUpload2').addEventListener('click', openHealthShortcut);
+  $('healthLaterBtn').addEventListener('click', function () { $('healthNudge').hidden = true; });
 
   // ---------- 今日成本 + 分段索引 ----------
   // 付费预算是 Owner 定的硬口径（每天五毛），所以同时给已花 / 上限 / 剩余 / 近 7 天。
@@ -2909,7 +3065,7 @@ body{background:var(--bg)}
 
   // ---------- 界面编排：顺序与显示存在云端，改样子不用部署 ----------
   var PANEL_DEFS = [
-    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['freeQuotaFold', '免费额度表'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
+    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['freeQuotaFold', '免费额度表'], ['healthFold', '健康日报'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
     ['bigFold', '后台任务'], ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
     ['timelineFold', '时间线'], ['exportFold', '带走我的数据'], ['moduleFold', '模块开关'],
     ['uiFold', '界面编排'], ['keyFold', '访问密钥']
@@ -2920,7 +3076,7 @@ body{background:var(--bg)}
   // 结果三个分组标题被挤到前面连成一串、条目全平铺在后面（Owner 截图圈出的那块）。
   var GROUP_NODES = Array.prototype.slice.call($('setDrawer').querySelectorAll('.set-group'));
   var PANEL_GROUPS = [
-    ['常用', ['guideFold', 'logFold', 'quotaFold', 'freeQuotaFold', 'costFold']],
+    ['常用', ['guideFold', 'logFold', 'quotaFold', 'freeQuotaFold', 'healthFold', 'costFold']],
     ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
     ['事实与洞察', ['factFold', 'insightFold', 'timelineFold', 'exportFold']],
     ['界面与接入', ['moduleFold', 'uiFold', 'keyFold']]
@@ -3143,6 +3299,7 @@ body{background:var(--bg)}
   if (activeKey) {
     connect();
     loadToday();
+    loadHealthStatus();
     setTimeout(pullSession, 1200);
   } else {
     setConn('未连接，请先输入访问密钥');

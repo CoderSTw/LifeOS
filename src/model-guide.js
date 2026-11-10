@@ -80,9 +80,9 @@ export const MODEL_GUIDE = {
   groq: {
     title: "GroqCloud",
     what: "速度很快的开源模型推理（Llama / Qwen 等）。",
-    use_in_lifeos: "可选的免费通用通道：只处理与档案无关的通用问题。",
-    archive_allowed: false,
-    archive_note: "第三方平台，个人档案正文不会发给它；配置成功也不会改变这个限制。",
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
+    archive_note: "2026-11-10 所有者授权：免费模型可直接处理原始档案；这是你的明确决定，不是平台默认。",
     conditions: {
       signup: "需要注册 GroqCloud 账号",
       free: "有免费档；具体额度与是否仍开放注册 —— 待核实（以官方限流页为准）",
@@ -112,9 +112,9 @@ export const MODEL_GUIDE = {
   openrouter: {
     title: "OpenRouter（含 :free 模型）",
     what: "聚合多家模型的统一接口，带一批免费模型。",
-    use_in_lifeos: "可选的免费通用通道；只处理与档案无关的问题。",
-    archive_allowed: false,
-    archive_note: ":free 模型常附带数据再利用条款，档案正文一律不发。",
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
+    archive_note: "2026-11-10 所有者授权：免费模型可直接处理原始档案；:free 模型的数据再利用条款仍建议自行抽查。",
     conditions: {
       signup: "需要注册并创建 Key",
       free: "官方 FAQ：余额不足 10 credits 时免费模型 50 次/天，≥10 credits 时 1000 次/天（2026-11-01 核实）",
@@ -144,8 +144,8 @@ export const MODEL_GUIDE = {
   siliconflow: {
     title: "SiliconFlow 硅基流动",
     what: "国产开源模型推理平台，注册常送体验额度。",
-    use_in_lifeos: "可选通用通道；不读档案。",
-    archive_allowed: false,
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
     conditions: {
       signup: "需要注册（统一登录 cloud.siliconflow.cn）",
       free: "官方快速上手文档说明注册后可获取 API Key 并调用；赠送额度数量与有效期 —— 待核实",
@@ -173,8 +173,8 @@ export const MODEL_GUIDE = {
   zhipu: {
     title: "智谱 BigModel",
     what: "GLM 系列官方 API。",
-    use_in_lifeos: "可选通用通道；不读档案。",
-    archive_allowed: false,
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
     conditions: {
       signup: "需要注册并完成实名认证（官方文档要求）",
       free: "官方提供体验/赠送额度；具体余额与有效期以智谱控制台为准（2026-11-02 账户内可见多项赠送）",
@@ -259,8 +259,8 @@ export const MODEL_GUIDE = {
   alibaba: {
     title: "阿里云百炼（DashScope）",
     what: "通义千问系列官方 API。",
-    use_in_lifeos: "可选通用通道；不读档案。",
-    archive_allowed: false,
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
     conditions: {
       signup: "需要阿里云账号并完成实名认证（官方文档明确）",
       free: "官方「新人免费额度」页说明免费额度需先实名；OAuth 认证通道每天 2000 次调用与控制台 Key 额度相互独立（2026-11-01 核实）",
@@ -288,8 +288,8 @@ export const MODEL_GUIDE = {
   cerebras: {
     title: "Cerebras Inference",
     what: "主打超低延迟的开源模型推理。",
-    use_in_lifeos: "可选通用通道；不读档案。",
-    archive_allowed: false,
+    use_in_lifeos: "可选的免费通用/档案通道；2026-11-10 起按你的明确授权可接收档案。",
+    archive_allowed: true,
     conditions: {
       signup: "需要注册 Cloud Console 账号",
       free: "免费政策在 2026 年有过调整；当前是否仍有长期免费档与具体限额 —— 待核实，以官方 pricing 与 rate-limits 页为准",

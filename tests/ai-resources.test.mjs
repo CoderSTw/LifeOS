@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
-  quotaSourceLabel, canTouchArchive, withLocalUsage
+  quotaSourceLabel, canTouchArchive, withLocalUsage, ARCHIVE_POLICY
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
+import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -115,41 +116,109 @@ t("周期待核实时不编造下次领取时间", () => {
   assert.ok(!out.some((r) => r.type === "checkin_due"), "没有官方周期依据就不该产生可领取提醒");
 });
 
-t("档案上下文只能落到目录放行的提供商", () => {
+t("档案政策：所有免费模型可读档案，Qwen 仍不进自动档案链", () => {
+  assert.equal(ARCHIVE_POLICY.allow_all_free, true);
   assert.equal(providerArchiveGate("workersai"), true);
   assert.equal(providerArchiveGate("deepseek"), true);
-  assert.equal(providerArchiveGate("groq"), false);
-  assert.equal(providerArchiveGate("openrouter"), false);
+  assert.equal(providerArchiveGate("groq"), true);
+  assert.equal(providerArchiveGate("openrouter"), true);
+  assert.equal(providerArchiveGate("radeon"), true);
+  assert.equal(providerArchiveGate("radeon_qwen"), true);
   assert.equal(providerArchiveGate("not_in_catalog"), false, "目录缺项必须拒绝（fail closed）");
-  for (const m of modelsForTask("light", { archiveContext: true })) {
-    assert.ok(canTouchArchive({ archive_allowed: 1, status: "available" }));
-    assert.ok(providerArchiveGate(m.provider), "模型池泄漏：" + m.provider);
+
+  const pool = modelsForTask("light", { archiveContext: true, needJson: true });
+  assert.ok(pool.some((m) => m.provider === "zhipu"), "政策允许免费模型读档案");
+  assert.ok(pool.some((m) => m.provider === "groq"));
+  assert.ok(pool.some((m) => m.provider === "radeon"));
+  assert.ok(!pool.some((m) => m.provider === "radeon_qwen"), "Qwen 手动专用，不进自动档案链");
+  for (const m of pool) assert.ok(providerArchiveGate(m.provider), "模型池泄漏：" + m.provider);
+
+  const qwen = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
+  assert.equal(qwen.archiveAllowed, false);
+  assert.equal(qwen.archiveManualOnly, true);
+  const thirdParty = AI_MODEL_POOL.filter((m) => !["workersai", "deepseek", "radeon"].includes(m.provider));
+  assert.ok(thirdParty.length >= 6, "配置向导需要这些提供商在池子里可见");
+  assert.ok(thirdParty.every((m) => m.archiveAllowed === false), "模型条目的静态标记仍保留，运行时由政策放行");
+
+  const noCtx = modelsForTask("light", { archiveContext: false, needJson: false });
+  assert.ok(noCtx.some((m) => m.provider === "groq"));
+  assert.ok(noCtx.some((m) => m.provider === "radeon"));
+});
+
+t("免费额度目录覆盖 10 个模型，且每个都有来源与核实日期", () => {
+  assert.equal(FREE_MODEL_QUOTAS.length, 10);
+  const keys = new Set();
+  for (const q of FREE_MODEL_QUOTAS) {
+    assert.ok(q.key && !keys.has(q.key), "key 缺失或重复：" + q.key);
+    keys.add(q.key);
+    assert.ok(q.display && q.provider && q.model);
+    assert.ok(/^https:\/\//.test(q.source_url), "缺少官方来源：" + q.key);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(q.verified_at), "缺少核实日期：" + q.key);
+    assert.ok(["calls", "neurons", "usage", "rate_only"].includes(q.quota_kind));
+    assert.ok(Array.isArray(q.roles) && q.roles.length >= 1);
   }
 });
 
-t("第三方提供商即使有 Key 也进不了档案调用链（radeon 为明确豁免）", () => {
-  const archiveProviders = ["workersai", "deepseek", "radeon"];
-  const pool = modelsForTask("light", { archiveContext: true, needJson: true });
-  assert.ok(pool.every((m) => archiveProviders.includes(m.provider)),
-    "带档案上下文时只能落到目录放行的提供商");
-  // V5.2：第三方模型进入模型池（可被配置），默认都不允许接触档案；
-  // 2026-11-10 只有 radeon 由所有者明确授权，作为逐批豁免。
-  const thirdParty = AI_MODEL_POOL.filter((m) => !["workersai", "deepseek", "radeon"].includes(m.provider));
-  assert.ok(thirdParty.length >= 6, "配置向导需要这些提供商在池子里可见");
-  assert.ok(thirdParty.every((m) => m.archiveAllowed === false), "未获豁免的第三方条目一律 archiveAllowed=false");
-  assert.ok(thirdParty.every((m) => providerArchiveGate(m.provider) === false), "资源目录闸门也必须是否");
-  assert.equal(providerArchiveGate("radeon"), true, "radeon 已获明确授权的档案权限");
-  const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
-  assert.equal(radeon.archiveAllowed, true);
-  assert.equal(radeon.model, "env:RADEON_MODEL");
-  const qwen = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
-  assert.equal(qwen.archiveAllowed, false, "Qwen 通用通道不读档案");
-  assert.equal(qwen.model, "env:RADEON_QWEN_MODEL");
-  assert.equal(providerArchiveGate("radeon_qwen"), false);
-  assert.ok(!pool.some((m) => m.provider === "radeon_qwen"), "带档案上下文时不得落到 Qwen");
-  const noCtx = modelsForTask("light", { archiveContext: false, needJson: false });
-  assert.ok(noCtx.some((m) => m.provider === "groq"), "通用问题才可能用到第三方免费池（仍受网关开关约束）");
-  assert.ok(noCtx.some((m) => m.provider === "radeon"), "radeon 也应出现在免费池");
+t("魔搭是 2000 次/天、北京时间重置，不是魔粒", () => {
+  const q = FREE_MODEL_QUOTAS.find((x) => x.key === "modelscope-free");
+  assert.equal(q.quota_kind, "calls");
+  assert.equal(q.daily_limit, 2000);
+  assert.equal(q.reset, "beijing");
+  assert.match(q.note, /魔粒/);
+});
+
+t("Workers AI 三个模型共享 10000 neurons，没有单模型日限", () => {
+  const w = FREE_MODEL_QUOTAS.filter((q) => q.provider === "workersai");
+  assert.equal(w.length, 3);
+  for (const q of w) {
+    assert.equal(q.quota_kind, "neurons");
+    assert.equal(q.daily_limit, 10000);
+    assert.equal(q.shared_group, "workersai");
+    assert.ok(q.rates.input > 0 && q.rates.output > 0);
+  }
+});
+
+t("额度刷新按各自时区计算", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z"); // 北京 20:00
+  const ms = FREE_MODEL_QUOTAS.find((q) => q.key === "modelscope-free");
+  const or = FREE_MODEL_QUOTAS.find((q) => q.key === "openrouter-free");
+  assert.equal(new Date(periodStart(now, ms)).toISOString(), "2026-11-09T16:00:00.000Z");
+  assert.equal(new Date(periodStart(now, or)).toISOString(), "2026-11-10T00:00:00.000Z");
+  assert.equal(new Date(nextResetAt(now, ms)).toISOString(), "2026-11-10T16:00:00.000Z");
+  assert.equal(new Date(nextResetAt(now, or)).toISOString(), "2026-11-11T00:00:00.000Z");
+});
+
+t("额度计划能识别用尽与低余量，并排除用尽模型", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z");
+  const rows = [];
+  for (let i = 0; i < 2000; i++) {
+    rows.push({ provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date(now).toISOString(), prompt_tokens: 10, completion_tokens: 5 });
+  }
+  for (let i = 0; i < 50; i++) {
+    rows.push({ provider: "openrouter", model: "openrouter/free", ts: new Date(now).toISOString(), prompt_tokens: 10, completion_tokens: 5 });
+  }
+  const plan = computeQuotaPlan(now, rows);
+  const ms = plan.models.find((m) => m.key === "modelscope-free");
+  const or = plan.models.find((m) => m.key === "openrouter-free");
+  assert.equal(ms.state, "exhausted");
+  assert.equal(or.state, "exhausted");
+  assert.ok(!plan.recommendations.some((r) => r.model === "魔搭 Qwen3.8-Flash-Next" && r.task === "非档案批量改写"),
+    "用尽的模型不应再被推荐批量");
+});
+
+t("Workers AI neurons 按官方费率估算", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z");
+  const rows = [{
+    provider: "workersai",
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8",
+    ts: new Date(now).toISOString(),
+    prompt_tokens: 1000000,
+    completion_tokens: 0
+  }];
+  const plan = computeQuotaPlan(now, rows);
+  const llama = plan.models.find((m) => m.key === "workersai-llama");
+  assert.equal(llama.used, 13778);
+  assert.equal(llama.state, "exhausted");
 });
 
 console.log("ai-resources: " + n + " tests passed");

@@ -132,3 +132,36 @@
 - 并发改动说明：`mobile-page.js` 同时存在另一处“三天版”改动（今日回报条、`.ctrlrow{display:none}` 隐藏首页模型胶囊）。按所有者选择一起上线；Qwen 选项已写入模型面板，但首页胶囊被该改动隐藏，需等三天版把模型入口放回设置后才可直接点到。模型额度行仍可见。
 - 部署版本：`47c82b2d-537d-46c3-a255-647475d826dc`。
 
+---
+
+## 8. 免费额度控制中心（2026-11-10）
+
+### 8.1 额度事实修正
+
+- **魔搭**：API-Inference 是每日 2000 次（所有模型合计），北京时间 0 点重置；单模型另有日限。**魔粒是算力额度，不是调用额度**。旧额度页查 magicubes/balance，把 50 魔粒当成调用额度，已修正。
+- **Workers AI**：10,000 neurons/天由全部模型共享，没有单模型日限；官方说明每日 00:00 UTC 重置（社区有重置延迟报告）。Llama-3.1-8B-Instruct-FP8 为 13,778 输入 / 26,128 输出 neurons per 1M tokens；Qwen3-30B-A3B 为 4,625 / 30,475；GLM-4.7 为 5,500 / 36,400。
+- **OpenRouter**：当前 0 credits，20 RPM、50 次/天；≥10 credits 时 1000 次/天；每日 00:00 UTC 重置。
+- **腾讯 MiMo**：官方 100 RPM / 10M TPM；TokenHub 实际以 429 为准，未写明日额度。
+- **智谱 / 硅基流动**：官方免费模型页确认免费，但未公开固定日额度；按账户速率页/固定免费限流执行。
+- **AMD Radeon**：每日 $10 等值、午夜重置（时区以 AMD Usage 页为准）；点数为相对用量，不是扣费。
+
+### 8.2 实现
+
+- 新增 `src/free-quota.js`：10 个免费模型的额度、刷新时间、限流、角色、实测延迟与质量评分；纯函数 `computeQuotaPlan` 可按当前用量生成排班。
+- `/api/quota` 新增 `free_quota`：返回每个模型的已用/上限、下次刷新、状态、推荐角色、分时段建议。
+- 手机端「设置 → 常用 → 免费额度表」展示同一份数据；旧「模型额度」仍保留逐家连通性。
+- **档案政策**：`ARCHIVE_POLICY.allow_all_free=true`，所有免费模型可直接处理原始档案，不做脱敏；C/D 类中转和未配置通道仍隔离。Qwen3.8-27B 手动可用，但不进自动档案链（`archiveManualOnly`）。
+- 排班建议：档案抽取/分类 → Workers AI Llama；档案短摘要 → Workers AI Qwen3-30B；档案问答 → Radeon DeepSeek；通用/代码/JSON → Radeon Qwen；分类/改写 → 智谱 GLM-4-Flash。
+
+### 8.3 生产验证
+
+- 部署版本：`511f6579-9e3d-46c2-9645-dc7e65c1cea4`。
+- `/health`：ok，D1/KV 正常。
+- `/api/quota`：`free_quota.models=10`，魔搭显示 2000 次/天、北京时间 0 点重置，推荐 7 项。
+- 手机端 `/m/version`：`2026-11-10T12:18Z`；HTML 含「免费额度表」「loadFreeQuotaPlan」。
+- 自动后台任务：本轮只上线“额度账本 + 排班计划”，**没有自动调用模型跑档案批处理**。原因：具体任务类型（抽取/摘要/标签/时间线缺口）尚未逐项验收，直接写库会产生未经确认的派生数据。下一步选定任务类型后再开自动执行。
+
+### 8.4 本次部署包含的并发改动
+
+`wrangler deploy` 打包当前工作区，除本次额度功能外，还包含工作区里未提交的 `src/index.js`、`src/lifeos-kit.js`、`src/mobile-page.js`、`src/v3-pipeline.js`、`src/time.js` 等并发改动。生产迁移 `0029_document_identity.sql` 已确认应用。本次提交只提交额度相关文件；`mobile-page.js` 的额度表与并发三天版一起提交；`index.js`、`lifeos-kit.js`、`v3-pipeline.js`、`time.js` 仍留在工作区，由对应分支处理。
+

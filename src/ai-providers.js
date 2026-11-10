@@ -10,7 +10,7 @@
 // 档案权限的唯一真相来源是资源目录（第 2 步）。
 // 模型池里每个提供商的 archiveAllowed 由目录推导，避免两处配置漂移：
 // 目录说不行，这里就不行。
-import { AI_RESOURCE_CATALOG, canTouchArchive } from "./ai-resources.js";
+import { AI_RESOURCE_CATALOG, canTouchArchive, ARCHIVE_POLICY } from "./ai-resources.js";
 
 const _archiveByProvider = {};
 for (const r of AI_RESOURCE_CATALOG) {
@@ -18,7 +18,8 @@ for (const r of AI_RESOURCE_CATALOG) {
 }
 function sanitizeForGate(r) {
   // 目录条目已是清洗后的形状；这里只做防御性取值。
-  return { archive_allowed: r.archive_allowed, status: r.status, cls: r.cls };
+  // free 必须带上：2026-11-10 的档案政策按“是否免费”放行。
+  return { free: r.free, archive_allowed: r.archive_allowed, status: r.status, cls: r.cls };
 }
 
 export const AI_PROVIDERS = {
@@ -115,6 +116,12 @@ export const AI_PROVIDERS = {
     note: "同一把 AMD Key 的第二个免费模型；手动可选的通用/代码通道，不读档案。"
   }
 };
+
+// 2026-11-10 所有者授权：免费模型直接开放档案上下文。
+// 只改运行时的 provider 标记；资源目录里历史存下的 archive_allowed 仍保留原值，方便审计。
+for (const p of Object.values(AI_PROVIDERS)) {
+  if (p.free && ARCHIVE_POLICY.allow_all_free) p.archiveAllowed = true;
+}
 
 // 模型池。tier: free | paid；tasks: light | deep | classify
 // Workers AI 模型 id 取自 2026-11-01 的官方目录（wrangler ai models list）。
@@ -214,9 +221,9 @@ export const AI_MODEL_POOL = [
   {
     provider: "radeon_qwen", model: "env:RADEON_QWEN_MODEL",
     priority: 59, display: "AMD Radeon Cloud · Qwen3.8-27B（配置决定）",
-    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false, archiveManualOnly: true,
     contextChars: 200000, jsonMode: true, needsModelEnv: "RADEON_QWEN_MODEL",
-    note: "AMD 公共免费通用通道；实测通用/代码/数学正确，档案问答慢且易超时，因此不读档案。"
+    note: "AMD 公共免费通用通道；实测通用/代码/数学正确，档案问答慢且易超时，因此自动档案路由不选它；手动选中仍可处理档案。"
   }
 ];
 
@@ -225,7 +232,9 @@ export function modelsForTask(task, opts) {
   return AI_MODEL_POOL.filter((m) => {
     if (!m.tasks.includes(task)) return false;
     // 档案上下文必须同时通过模型声明与资源目录两道闸门；目录缺项时一律拒绝（fail closed）。
-    const gateAllowed = _archiveByProvider[m.provider] === true && m.archiveAllowed !== false;
+    // 2026-11-10 所有者授权：免费模型忽略单条 archiveAllowed=false，但仍要求资源目录放行。
+    const gateAllowed = _archiveByProvider[m.provider] === true
+      && (m.archiveAllowed !== false || (ARCHIVE_POLICY.allow_all_free && !m.archiveManualOnly));
     if (o.archiveContext && !gateAllowed) return false;
     if (o.needJson && m.jsonMode === false) return false;
     return true;

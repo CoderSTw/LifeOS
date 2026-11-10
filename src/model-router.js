@@ -16,6 +16,8 @@
 // 任一环节失败（超时 / 429 / 5xx / 空内容）自动降级到下一个。
 // ============================================================
 
+import { buildFreeQuotaPlan } from "./free-quota.js";
+
 const DEFAULT_TIMEOUT_MS = 25000;
 
 // ---------------- 每日付费预算护栏 ----------------
@@ -818,37 +820,21 @@ async function quotaOpenRouter(env) {
 
 async function quotaModelScope(env) {
   const cfg = providerConfig(env, "modelscope");
-  if (!cfg) return { provider: "魔搭 ModelScope", status: "not_configured", unit: "魔粒", available: null };
+  if (!cfg) return { provider: "魔搭 ModelScope", status: "not_configured", unit: "次/天", available: null };
 
-  // 余额在 modelscope.cn 主站，不在 api-inference 推理域名下
-  const r = await getJson("https://modelscope.cn/openapi/v1/magicubes/balance", cfg.key);
-
-  // 返回结构未公开，防御式解析：常见字段名都试一遍，解析不到就原样带回来
-  const d = (r.data && (r.data.data || r.data)) || {};
-  const candidates = ["available_balance", "total_balance", "balance", "magicubes",
-                      "magicube_balance", "available", "remain", "total"];
-  let available = null;
-  for (const k of candidates) {
-    if (typeof d[k] === "number") { available = d[k]; break; }
-    if (typeof d[k] === "string" && d[k].trim() !== "" && Number.isFinite(Number(d[k]))) {
-      available = Number(d[k]); break;
-    }
-  }
-
-  if (available === null) {
-    return {
-      provider: "魔搭 ModelScope", unit: "魔粒", available: null, status: "manual_check",
-      url: "https://modelscope.cn/my/magicubes",
-      detail: r.ok ? "接口有响应但结构未识别" : ("查询失败 HTTP " + r.status),
-      raw: r.raw.slice(0, 200)
-    };
-  }
+  // 2026-11-10 修正：API-Inference 的免费额度是“每日 2000 次（所有模型合计）”，
+  // 不是魔粒余额。旧实现查 magicubes/balance，把算力余额当成调用额度，页面会误报“50 魔粒、将尽”。
+  const reachable = await probeReachable(env, "modelscope");
   return {
     provider: "魔搭 ModelScope",
-    available: Math.round(available * 100) / 100,
-    unit: "魔粒",
-    status: grade(available, 1000, 100),
-    reachable: true
+    available: null,
+    unit: "次/天",
+    status: reachable ? "ok" : "unavailable",
+    reachable,
+    url: "https://modelscope.cn/docs/model-service/API-Inference/intro",
+    detail: reachable
+      ? "API-Inference 每日 2000 次（所有模型合计），北京时间 0 点重置；单模型另有日限。魔粒是算力额度，不是调用额度。"
+      : "无法连接（Key 失效或端点不可达）"
   };
 }
 
@@ -935,24 +921,26 @@ export async function quotaReportCached(env, force) {
       if (hit && Array.isArray(hit.quotas) && hit.at) {
         const age = Math.floor((Date.now() - hit.at) / 1000);
         if (age <= QUOTA_CACHE_TTL_S) {
-          return { quotas: hit.quotas, cached: true, age_s: age };
+          const free_quota = hit.free_quota || await buildFreeQuotaPlan(env);
+          return { quotas: hit.quotas, free_quota, cached: true, age_s: age };
         }
       }
     } catch { /* 缓存异常就当没有，继续实时探测 */ }
   }
 
   const quotas = await buildQuota(env);
+  const free_quota = await buildFreeQuotaPlan(env);
 
   if (env.KV) {
     try {
       await env.KV.put(
         QUOTA_CACHE_KEY,
-        JSON.stringify({ at: Date.now(), quotas }),
+        JSON.stringify({ at: Date.now(), quotas, free_quota }),
         { expirationTtl: 600 }
       );
     } catch { /* 写缓存失败不影响返回 */ }
   }
-  return { quotas, cached: false, age_s: 0 };
+  return { quotas, free_quota, cached: false, age_s: 0 };
 }
 
 // 单家查询：前端逐个请求、逐个刷新，避免"全等最慢那一家"。

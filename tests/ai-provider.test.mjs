@@ -47,9 +47,11 @@ try {
     assert.equal(list[1].model, "env:ZHIPU_MODEL_FALLBACK");
   });
 
-  await t("带档案上下文时智谱被排除（不读档案）", async () => {
+  await t("带档案上下文时免费模型按 2026-11-10 政策可进入候选，Qwen 仍不自动进入", async () => {
     const list = modelsForTask("light", { archiveContext: true });
-    assert.equal(list.some((m) => m.provider === "zhipu"), false);
+    assert.ok(list.some((m) => m.provider === "zhipu"), "政策允许免费模型读档案");
+    assert.ok(list.some((m) => m.provider === "radeon"), "Radeon 档案通道");
+    assert.ok(!list.some((m) => m.provider === "radeon_qwen"), "Qwen 手动专用，不进自动档案链");
   });
 
   await t("探针可以指定 FlashX，而不是永远测 Flash", async () => {

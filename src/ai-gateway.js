@@ -328,13 +328,16 @@ function candidateConfigured(env, m) {
 
 function candidates(env, args) {
   const task = args.task || "light";
-  // 隐私闸门：默认所有调用都按"可能含档案内容"处理，只有 Workers AI / DeepSeek 这类
-  // archive_allowed=true 的通道能参与。第三方免费模型要参与通用问题，
-  // 必须由用户显式设置 AI_ALLOW_THIRD_PARTY_GENERAL=1 —— 配置 Key 不等于放开隐私。
+  // 2026-11-10 档案政策：默认按“可能含档案内容”处理，免费模型都可以参与。
+  // archiveContext=false 表示明确的通用问题；这条路径仍尊重 AI_ALLOW_THIRD_PARTY_GENERAL：
+  // 开关关着就只走 Workers AI / DeepSeek，避免“配置了 Key 就等于放开通用外发”。
   const thirdPartyGeneral = String(env.AI_ALLOW_THIRD_PARTY_GENERAL || "") === "1";
-  const strictArchive = args.archiveContext !== false || !thirdPartyGeneral;
-  const pool = modelsForTask(task, { archiveContext: strictArchive, needJson: args.json !== false })
+  const archiveContext = args.archiveContext !== false;
+  let pool = modelsForTask(task, { archiveContext, needJson: args.json !== false })
     .filter((m) => candidateConfigured(env, m));
+  if (!archiveContext && !thirdPartyGeneral) {
+    pool = pool.filter((m) => m.provider === "workersai" || m.provider === "deepseek");
+  }
   const byPriority = (x, y) => ((x.lastResort ? 1 : 0) - (y.lastResort ? 1 : 0)) || ((x.priority ?? 100) - (y.priority ?? 100));
   const free = pool.filter((m) => m.tier === "free").sort(byPriority);
   const paid = pool.filter((m) => m.tier === "paid").sort(byPriority);

@@ -11,6 +11,15 @@
 //   4. 签到：只有服务商明确允许自动化、且不需要共享账号凭据时 auto_claim_allowed 才为 1。
 //      本目录当前没有任何一条满足该条件，因此全部为 0（只提供提醒与官方入口）。
 
+// 2026-11-10 所有者决定：所有免费模型可直接处理原始档案，不做脱敏。
+// 这是明确授权，不是行业默认；要收回时只改这一处，路由与状态会跟着变。
+export const ARCHIVE_POLICY = {
+  allow_all_free: true,
+  decided_at: "2026-11-10",
+  decided_by: "owner",
+  note: "所有免费模型可直接处理原始档案，不做脱敏；付费/未配置通道仍按原规则。"
+};
+
 export const AI_RESOURCE_CATALOG = [
   {
     resource_key: "workersai",
@@ -258,5 +267,7 @@ export function sanitizeResource(input) {
 
 export function canTouchArchive(resource) {
   if (!resource) return false;
+  // 所有者 2026-11-10 的明确授权：免费模型一律可处理原始档案；C/D 类中转/情报仍隔离。
+  if (ARCHIVE_POLICY.allow_all_free && Number(resource.free) === 1 && !["C", "D"].includes(resource.cls)) return true;
   return Number(resource.archive_allowed) === 1 && resource.status !== "unverified";
 }

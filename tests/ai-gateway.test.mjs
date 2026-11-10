@@ -89,7 +89,7 @@ await t("深度任务优先走 DeepSeek Flash，绝不路由到 Pro", async () =
   }
 });
 
-await t("个人档案上下文不会发给 archiveAllowed=false 的提供商", async () => {
+await t("个人档案上下文按 2026-11-10 政策可发给免费通道；未配置的通道仍跳过", async () => {
   const realFetch = globalThis.fetch;
   const urls = [];
   globalThis.fetch = async (url, init) => {
@@ -111,7 +111,7 @@ await t("个人档案上下文不会发给 archiveAllowed=false 的提供商", a
     assert.ok(!urls.some((u) => /groq/i.test(u.url)), "不得请求 Groq");
     assert.ok(!urls.some((u) => /groq-key/.test(u.auth)), "不得带第三方 Key");
     const st = await aiStatus(env);
-    assert.equal(st.providers.find((p) => p.id === "groq").archive_allowed, false, "第三方免费模型默认不得接触档案");
+    assert.equal(st.providers.find((p) => p.id === "groq").archive_allowed, true, "2026-11-10 政策允许免费模型读档案");
     // V5.2：配置状态按"真正能调用"判定——只有 Key、缺模型名时仍是未配置，并列出缺项。
     const g1 = st.providers.find((p) => p.id === "groq");
     assert.equal(g1.configured, false, "只有 Key、没有 GROQ_MODEL 时不能显示已配置");

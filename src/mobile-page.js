@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-10T11:50Z";
+export const MOBILE_BUILD = "2026-11-10T12:18Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -74,6 +74,8 @@ body{
 }
 .today[hidden]{display:none}
 .today .tdot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:0 0 auto}
+.today[data-doc]{cursor:pointer}
+.today .td-more{margin-left:auto;color:var(--ink3);font-size:16px;line-height:1}
 #btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
@@ -557,6 +559,7 @@ body{background:var(--bg)}
 <div id="today" class="today" hidden>
   <span class="tdot" aria-hidden="true"></span>
   <span id="todayText"></span>
+  <span id="todayMore" class="td-more" hidden>›</span>
 </div>
 
 <main id="chat" class="chat">
@@ -742,6 +745,18 @@ body{background:var(--bg)}
       </button>
       <div class="fold-body"><div class="fold-inner">
         <div id="quotaList"><p class="quiet">加载中…</p></div>
+      </div>
+      </div>
+    </div>
+
+    <div class="fold" id="freeQuotaFold">
+      <button class="fold-h" type="button" aria-expanded="false">
+        <span>免费额度表</span>
+        <span class="caret" aria-hidden="true"></span>
+      </button>
+      <div class="fold-body"><div class="fold-inner">
+        <p class="subtle">按刷新时间、每日额度和实测角色排班；只统计经过 LifeOS 的调用。</p>
+        <div id="freeQuotaBox"><p class="quiet">加载中…</p></div>
       </div>
       </div>
     </div>
@@ -1214,14 +1229,25 @@ body{background:var(--bg)}
     } else { body.textContent = rawText; }
     b.appendChild(body);
 
-    // 出处：Phase 2 之后能精确到「第几段、多少字」，点一下直接看原文。
+    // 出处只留一行；其余收进“更多出处”，不把回答下面堆成三行。
     if (info.cites && info.cites.length) {
-      info.cites.slice(0, 3).forEach(function (c) {
+      var citeLine = function (c) {
         var line = el('div', 'cite', '出处：' + (c.title || '未命名资料') +
           (c.where ? ' · ' + c.where : ''));
         if (c.doc_id) line.addEventListener('click', function () { openDoc(c.doc_id, c.title); });
-        b.appendChild(line);
-      });
+        return line;
+      };
+      b.appendChild(citeLine(info.cites[0]));
+      if (info.cites.length > 1) {
+        var cdet = document.createElement('details');
+        cdet.className = 'detail-more';
+        var csum = document.createElement('summary');
+        csum.textContent = '更多出处（' + (info.cites.length - 1) + '）';
+        var cinner = el('div', 'detail-body');
+        info.cites.slice(1, 3).forEach(function (c) { cinner.appendChild(citeLine(c)); });
+        cdet.appendChild(csum); cdet.appendChild(cinner);
+        b.appendChild(cdet);
+      }
     }
     // 任务方案：默认折起来，想看再点开，别把对话流撑爆。
     if (info.plan) {
@@ -1253,6 +1279,11 @@ body{background:var(--bg)}
       } else fb();
     };
     b.appendChild(cp);
+    // 收起了「＋」面板，但纠错入口不能丢：每条回答下面留一个很小的「不对」。
+    var wr = el('button', 'mini-btn', '不对');
+    wr.type = 'button';
+    wr.onclick = function () { markWrong(info.question || '', text || ''); };
+    b.appendChild(wr);
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
@@ -1269,6 +1300,37 @@ body{background:var(--bg)}
     var body = el('div');
     body.textContent = text;
     b.appendChild(body);
+    row.appendChild(b);
+    chat.appendChild(row);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  // 记录成功后的两个小动作：查看原文 / 记住这条事实。不新增卡片页。
+  function addRecordNote(text, docId, raw) {
+    hideEmpty();
+    var row = el('div', 'msg ai');
+    var b = el('div', 'bubble');
+    b.appendChild(el('span', 'label', 'LifeOS'));
+    b.appendChild(el('div', '', text));
+    if (docId) {
+      var acts = el('div', 'cc-btns');
+      var view = el('button', 'mini-btn', '查看');
+      view.type = 'button';
+      view.onclick = function () { openDoc(docId); };
+      var fact = el('button', 'mini-btn', '记住这条事实');
+      fact.type = 'button';
+      fact.onclick = function () {
+        fact.disabled = true;
+        post('facts/from-record', { doc_id: docId, text: raw || text })
+          .then(function (d) {
+            fact.textContent = d && d.duplicate ? '已记住过' : '已记住';
+          })
+          .catch(function () { fact.disabled = false; fact.textContent = '记住这条事实'; });
+      };
+      acts.appendChild(view);
+      acts.appendChild(fact);
+      b.appendChild(acts);
+    }
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
@@ -1335,7 +1397,8 @@ body{background:var(--bg)}
       setBusy(false);
       hideTyping();
       if (d.type === 'record') {
-        addNote(d.msg || '已存入云端起居注。');
+        if (d.doc_id) addRecordNote(d.msg || '已记住；明天可以直接问回来。', d.doc_id, text);
+        else addNote(d.msg || '已存入云端起居注。');
         loadToday();
         pushSession();
         return;
@@ -1380,15 +1443,25 @@ body{background:var(--bg)}
   // ---------- 知识层：统一走 /m/api/kit/* ----------
   function kit(path, opts) { return api('/m/api/kit/' + path, opts); }
   // 首页唯一主动回报：今天/昨天记了几条；没有记录就说上次多久前。
+  var todayDocId = '';
   function loadToday() {
     if (!activeKey) return;
     kit('today').then(function (d) {
-      var bar = $('today'), txt = $('todayText');
+      var bar = $('today'), txt = $('todayText'), more = $('todayMore');
       if (!d || !d.line) { bar.hidden = true; return; }
       txt.textContent = d.line;
+      todayDocId = (d.latest && d.latest.doc_id) || '';
+      if (todayDocId) bar.setAttribute('data-doc', '1'); else bar.removeAttribute('data-doc');
+      more.hidden = !todayDocId;
       bar.hidden = false;
+      // 首页已经有“今天”这一句，就不再重复欢迎语/引导卡。
+      var em = document.getElementById('empty');
+      if (em && !chatHistory.length) em.style.display = 'none';
     }).catch(function () {});
   }
+  $('today').addEventListener('click', function () {
+    if (todayDocId) openDoc(todayDocId);
+  });
   function post(path, data) { return kit(path, { method: 'POST', body: JSON.stringify(data || {}) }); }
   function num(n) { return (Number(n) / 10000).toFixed(1) + ' 万字'; }
   function inp(placeholder, type) {
@@ -1848,6 +1921,11 @@ body{background:var(--bg)}
   }
   $('archiveQ').addEventListener('input', renderTree);
 
+  function dailyNoteOf(content) {
+    var m = String(content || '').match(/Inbox：[^\n]*\n\n([\s\S]*)$/);
+    return m ? m[1].trim() : String(content || '').trim();
+  }
+
   function openDoc(id) {
     $('docModal').classList.add('on');
     $('docTitle').textContent = '加载中…';
@@ -1874,15 +1952,47 @@ body{background:var(--bg)}
       (d.corrections || []).forEach(function (c) {
         box.appendChild(el('div', 'subtle', '更正于 ' + bjText(c.edited_at) + '：' + c.old_text + ' → ' + c.new_text));
       });
-      var i1 = inp('要改的旧字（原话保留）'), i2 = inp('改成什么');
-      var btn = el('button', 'btn', '改这条（留痕）'); btn.type = 'button';
-      btn.onclick = function () {
-        if (!i1.value.trim() || !i2.value.trim()) return;
-        post('correct', { doc_id: id, old_text: i1.value.trim(), new_text: i2.value.trim() })
-          .then(function () { i1.value = ''; i2.value = ''; openDoc(id); loadArchive(); })
-          .catch(function (e) { window.alert('失败：' + (e && e.message)); });
-      };
-      box.appendChild(i1); box.appendChild(i2); box.appendChild(btn);
+      if (x.category === '日常记录') {
+        // 日常记录是“自己的话”，允许直接改/删；不新建第二篇。
+        var ta = document.createElement('textarea');
+        ta.rows = 3;
+        ta.value = dailyNoteOf(x.content);
+        ta.style.cssText = 'width:100%;min-height:76px;margin:8px 0;padding:8px 10px;' +
+          'font:inherit;border:1px solid var(--line);border-radius:10px;background:var(--raise);color:var(--ink)';
+        var save = el('button', 'btn', '保存修改'); save.type = 'button';
+        var del = el('button', 'btn ghost', '删除这条'); del.type = 'button';
+        save.onclick = function () {
+          if (!ta.value.trim()) return;
+          post('daily/update', { doc_id: id, text: ta.value.trim() })
+            .then(function () {
+              $('docModal').classList.remove('on');
+              loadToday(); loadArchive();
+            })
+            .catch(function (e) { window.alert('修改失败：' + (e && e.message)); });
+        };
+        del.onclick = function () {
+          if (!window.confirm('删除这条日常记录？原文会软删除，可在归档里找回。')) return;
+          post('daily/delete', { doc_id: id })
+            .then(function () {
+              $('docModal').classList.remove('on');
+              loadToday(); loadArchive();
+            })
+            .catch(function (e) { window.alert('删除失败：' + (e && e.message)); });
+        };
+        box.appendChild(ta);
+        var row = el('div', 'cc-btns'); row.appendChild(save); row.appendChild(del);
+        box.appendChild(row);
+      } else {
+        var i1 = inp('要改的旧字（原话保留）'), i2 = inp('改成什么');
+        var btn = el('button', 'btn', '改这条（留痕）'); btn.type = 'button';
+        btn.onclick = function () {
+          if (!i1.value.trim() || !i2.value.trim()) return;
+          post('correct', { doc_id: id, old_text: i1.value.trim(), new_text: i2.value.trim() })
+            .then(function () { i1.value = ''; i2.value = ''; openDoc(id); loadArchive(); })
+            .catch(function (e) { window.alert('失败：' + (e && e.message)); });
+        };
+        box.appendChild(i1); box.appendChild(i2); box.appendChild(btn);
+      }
     }).catch(function (e) { $('docBody').textContent = '读取失败：' + (e && e.message); });
   }
   $('docClose').addEventListener('click', function () { $('docModal').classList.remove('on'); });
@@ -2314,23 +2424,31 @@ body{background:var(--bg)}
 
   // ---------- 「上一条不对」→ 生成确认卡 ----------
   // 从「＋」面板调用；函数声明是提升的，所以前面的面板可以先用它。
-  function markWrong() {
-    var msgs = chat.querySelectorAll('.msg');
-    var lastUser = '', lastAi = '';
-    for (var i = 0; i < msgs.length; i++) {
-      var t = msgs[i].textContent || '';
-      if (msgs[i].className.indexOf('user') >= 0) lastUser = t;
-      else if (msgs[i].className.indexOf('ai') >= 0) lastAi = t;
+  function markWrong(userText, aiText) {
+    var lastUser = String(userText || ''), lastAi = String(aiText || '');
+    if (!lastUser) {
+      var msgs = chat.querySelectorAll('.msg');
+      for (var i = 0; i < msgs.length; i++) {
+        var t = msgs[i].textContent || '';
+        if (msgs[i].className.indexOf('user') >= 0) lastUser = t;
+        else if (msgs[i].className.indexOf('ai') >= 0) lastAi = t;
+      }
     }
     if (!lastUser) { setConn('还没有可以标记的对话。'); return; }
     post('cards', { action: 'report', content: lastUser, claim: lastAi })
-      .then(function () { setConn('已放进「待确认」，有空点一下就行。'); loadTasks(); })
+      .then(function () {
+        setConn('已放进「待确认」，点一下卡就能改。');
+        loadTasks();
+        // 首页收起了任务图标；点「不对」后直接把待确认抽屉打开，
+        // 否则用户会停在“已放进待确认”却找不到入口。
+        openDrawer(taskDrawer);
+      })
       .catch(function (e) { setConn('标记失败：' + (e && e.message)); });
   }
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
-    quotaFold: loadQuota, archiveFold: loadArchive,
+    quotaFold: loadQuota, freeQuotaFold: loadFreeQuotaPlan, archiveFold: loadArchive,
     bigFold: loadBigTasks, insightFold: loadInsights, costFold: loadCost,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
@@ -2469,6 +2587,51 @@ body{background:var(--bg)}
       }).catch(function () {
         applyQuota(p.key, { reachable: false });
       });
+    });
+  }
+
+  // 免费额度表：每个模型一行，带刷新时间、已用/上限、角色建议与分时段安排。
+  function loadFreeQuotaPlan() {
+    var box = $('freeQuotaBox');
+    box.textContent = '';
+    if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
+    box.appendChild(el('p', 'quiet', '加载中…'));
+    api('/m/api/quota').then(function (d) {
+      box.textContent = '';
+      var p = d.free_quota;
+      if (!p) { box.appendChild(el('p', 'subtle', '额度计划暂不可用。')); return; }
+      box.appendChild(el('p', 'subtle', (p.beijing_time || '') + ' · ' + (p.summary || '')));
+      (p.models || []).forEach(function (m) {
+        var row = el('div', 'q-row');
+        row.appendChild(el('span', 'q-dot' + (m.state === 'exhausted' || m.state === 'low' ? ' bad' : '')));
+        row.appendChild(el('span', 'q-name', m.display));
+        var amount = m.quota_kind === 'calls' ? (m.used + '/' + m.limit + ' 次')
+          : m.quota_kind === 'neurons' ? (m.used + '/' + m.limit + ' neurons')
+          : m.quota_kind === 'usage' ? (m.used + ' points')
+          : (m.used + ' 次');
+        row.appendChild(el('span', 'q-state', m.state_text + ' · ' + amount));
+        box.appendChild(row);
+        var bits = [m.archive ? '可读档案' : '不读档案', m.reset_text];
+        if (m.rpm) bits.push(m.rpm + ' RPM');
+        if (m.roles && m.roles.length) bits.push('角色：' + m.roles.join('/'));
+        box.appendChild(el('p', 'subtle', bits.join(' · ')));
+      });
+      if ((p.recommendations || []).length) {
+        box.appendChild(el('p', 'subtle', '建议：'));
+        p.recommendations.forEach(function (r) {
+          box.appendChild(el('p', 'subtle', '· ' + r.task + ' → ' + r.model + '：' + r.reason));
+        });
+      }
+      if ((p.time_slots || []).length) {
+        box.appendChild(el('p', 'subtle', '分时段：'));
+        p.time_slots.forEach(function (s) {
+          box.appendChild(el('p', 'subtle', '· ' + s.time + '：' + s.action));
+        });
+      }
+      if (p.archive_policy) box.appendChild(el('p', 'subtle', p.archive_policy));
+    }).catch(function () {
+      box.textContent = '';
+      box.appendChild(el('p', 'subtle', '读取失败，稍后再试。'));
     });
   }
 
@@ -2746,7 +2909,7 @@ body{background:var(--bg)}
 
   // ---------- 界面编排：顺序与显示存在云端，改样子不用部署 ----------
   var PANEL_DEFS = [
-    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
+    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['freeQuotaFold', '免费额度表'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
     ['bigFold', '后台任务'], ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
     ['timelineFold', '时间线'], ['exportFold', '带走我的数据'], ['moduleFold', '模块开关'],
     ['uiFold', '界面编排'], ['keyFold', '访问密钥']
@@ -2757,7 +2920,7 @@ body{background:var(--bg)}
   // 结果三个分组标题被挤到前面连成一串、条目全平铺在后面（Owner 截图圈出的那块）。
   var GROUP_NODES = Array.prototype.slice.call($('setDrawer').querySelectorAll('.set-group'));
   var PANEL_GROUPS = [
-    ['常用', ['guideFold', 'logFold', 'quotaFold', 'costFold']],
+    ['常用', ['guideFold', 'logFold', 'quotaFold', 'freeQuotaFold', 'costFold']],
     ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
     ['事实与洞察', ['factFold', 'insightFold', 'timelineFold', 'exportFold']],
     ['界面与接入', ['moduleFold', 'uiFold', 'keyFold']]

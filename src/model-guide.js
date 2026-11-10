@@ -227,6 +227,35 @@ export const MODEL_GUIDE = {
     ],
     verify: "「设置 → 常用 → 模型额度」出现 AMD Radeon Cloud 且显示免费可用；或 GET /api/ai/models 看 radeon 的真实模型清单。"
   },
+  radeon_qwen: {
+    title: "AMD Radeon Cloud · Qwen3.8-27B",
+    what: "同一把 AMD Key 上的第二个公共免费模型，偏向通用对话、代码与数学。",
+    use_in_lifeos: "手动可选的免费通用/代码通道；不进 auto，避免把普通问答拖慢。实测通用/代码/数学正确，档案问答慢且易超时。",
+    archive_allowed: false,
+    archive_note: "自动路由不会把档案交给它；请也不要在手动选中它时问档案问题，档案问答用 Radeon DeepSeek-V4 或其它允许读档案的通道。",
+    conditions: {
+      signup: "沿用 AMD AI 开发者账号与 Radeon 的同一把 Key，不需要再申请第二把",
+      free: "Public Free Model APIs 标为 Free to use；与 Radeon 共用同一份免费点数",
+      paid: "Dedicated Model APIs 需要自己的 credits；LifeOS 不使用",
+      limits: "每日点数上限与并发限制未在页面给出稳定数字 —— 待核实",
+      eligibility: "按官方页面要求，不做绕过",
+      card: "公共免费模型不需要充值；Dedicated 需要 credits"
+    },
+    official: {
+      home: "https://developer.amd.com.cn/radeon/tokenfactory",
+      docs: "https://developer.amd.com.cn/radeon/tokenfactory",
+      key: "https://developer.amd.com.cn/radeon/tokenfactory"
+    },
+    secrets: ["RADEON_API_KEY", "RADEON_QWEN_MODEL"],
+    base_default: "https://developer.amd.com.cn/radeon/api/v1",
+    steps: [
+      "沿用 Radeon 的同一把 API Key；不需要再申请第二把。",
+      "执行：npx wrangler secret put RADEON_QWEN_MODEL --config " + WORKER_CONFIG + "，值填 Qwen3.8-27B。",
+      "接入地址已内置默认值 https://developer.amd.com.cn/radeon/api/v1，不需要单独配置。",
+      "回「设置 → 常用 → 模型额度」确认 Radeon Cloud 行；在 AI 模式里选 Radeon Qwen3.8 验证。"
+    ],
+    verify: "AI 模式选 Radeon Qwen3.8 问一个通用或代码问题；回答下方应显示 AMD Radeon Cloud · Qwen3.8-27B · 免费。"
+  },
   alibaba: {
     title: "阿里云百炼（DashScope）",
     what: "通义千问系列官方 API。",

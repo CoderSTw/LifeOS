@@ -1,8 +1,8 @@
 # LifeOS 接入 AMD Radeon Cloud · DeepSeek-V4-Flash
 
 日期：2026-11-10
-状态：**代码接入、生产部署、档案问答实测已完成；通用问答实测不稳，已按“档案问答专用”定位**
-生产版本：`ef68ad34-1c96-4236-80cc-01382770058e`
+状态：**代码接入、生产部署、档案问答实测已完成；Qwen3.8-27B 第二通道已上线，定位为手动通用/代码**
+生产版本：`47c82b2d-537d-46c3-a255-647475d826dc`
 范围：AMD Token Factory 的公共免费模型 DeepSeek-V4-Flash，手动可选，auto 时排在免费池末位
 
 ---
@@ -116,4 +116,19 @@
 - **档案问答**：两者都比 DeepSeek-V4-Flash 慢一个数量级，且经常撞 25 秒超时；Qwen 至少有一题 19 秒答对，GLM 两次都超时。
 - **因此不替换当前默认**：Radeon 通道继续用 DeepSeek-V4-Flash 做档案问答；Qwen3.8-27B 只适合作为“免费通用通道”的候选，不应占用档案位。
 - 若要同时要两者，需要新增一个独立的 Radeon 提供商条目（共用 Key/Base，各自固定模型与显示名），不能只改 `RADEON_MODEL`；否则 UI 标签会与真实模型不一致。
+
+---
+
+## 7. 第二通道：Qwen3.8-27B（2026-11-10 实施）
+
+- 实现：新增 `radeon_qwen` 提供商，共用 `RADEON_API_KEY` / `RADEON_API_BASE`；模型由 `RADEON_QWEN_MODEL=Qwen3.8-27B` 指定。
+- 路由：手机端 `GENERAL_CHAIN` 只在手动选择时启用，不进 auto；ai-gateway 优先级 59，档案上下文排除（`archive_allowed=0`）。
+- UI：AI 模式新增「Radeon Qwen3.8 · 免费 · 通用/代码」；模型额度行改为「Radeon Cloud」；构建号 `2026-11-10T11:50Z`。
+- 生产验证：
+  - Qwen 通用：6.9 秒，正确。
+  - Qwen 代码：6.7 秒，正确。
+  - auto 通用：仍走 `glm-4-flash-250414`，1.3 秒，证明 Qwen 没有进 auto。
+  - 档案通道：仍走 `DeepSeek-V4-Flash`，3.6 秒、5 条来源。
+- 并发改动说明：`mobile-page.js` 同时存在另一处“三天版”改动（今日回报条、`.ctrlrow{display:none}` 隐藏首页模型胶囊）。按所有者选择一起上线；Qwen 选项已写入模型面板，但首页胶囊被该改动隐藏，需等三天版把模型入口放回设置后才可直接点到。模型额度行仍可见。
+- 部署版本：`47c82b2d-537d-46c3-a255-647475d826dc`。
 

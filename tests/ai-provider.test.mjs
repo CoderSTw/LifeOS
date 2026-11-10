@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { probeProvider, aiChat } from "../src/ai-gateway.js";
 import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
+import { buildChain } from "../src/model-router.js";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -178,6 +179,27 @@ try {
     const r = await probeProvider({ RADEON_API_KEY: "radeon-key-1234567890" }, "radeon");
     assert.equal(r.ok, false);
     assert.equal(r.code, "model_not_configured");
+  });
+
+  await t("Radeon Qwen 共用 Key、使用自己的模型变量且不读档案", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_QWEN_MODEL: "Qwen3.8-27B" };
+    seen = null;
+    const r = await probeProvider(env, "radeon_qwen");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.url, "https://developer.amd.com.cn/radeon/api/v1/chat/completions");
+    assert.equal(seen.body.model, "Qwen3.8-27B");
+    const q = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
+    assert.ok(q, "radeon_qwen 必须进入模型池");
+    assert.equal(q.priority, 59, "通用免费通道排在档案通道之前，但仍在免费段");
+    assert.equal(q.archiveAllowed, false, "Qwen 不读档案");
+  });
+
+  await t("Qwen 只在手动选择时进入链，auto 不包含它", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_MODEL: "DeepSeek-V4-Flash", RADEON_QWEN_MODEL: "Qwen3.8-27B" };
+    const auto = buildChain(env, {});
+    assert.ok(!auto.some((c) => c.key === "radeon-qwen"), "auto 不应把 Qwen 拉进普通问答");
+    const manual = buildChain(env, { prefer: "radeon-qwen" });
+    assert.equal(manual[0].key, "radeon-qwen", "手动选择时 Qwen 必须排第一");
   });
 
 } finally {

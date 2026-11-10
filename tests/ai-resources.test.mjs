@@ -142,6 +142,11 @@ t("第三方提供商即使有 Key 也进不了档案调用链（radeon 为明�
   const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
   assert.equal(radeon.archiveAllowed, true);
   assert.equal(radeon.model, "env:RADEON_MODEL");
+  const qwen = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
+  assert.equal(qwen.archiveAllowed, false, "Qwen 通用通道不读档案");
+  assert.equal(qwen.model, "env:RADEON_QWEN_MODEL");
+  assert.equal(providerArchiveGate("radeon_qwen"), false);
+  assert.ok(!pool.some((m) => m.provider === "radeon_qwen"), "带档案上下文时不得落到 Qwen");
   const noCtx = modelsForTask("light", { archiveContext: false, needJson: false });
   assert.ok(noCtx.some((m) => m.provider === "groq"), "通用问题才可能用到第三方免费池（仍受网关开关约束）");
   assert.ok(noCtx.some((m) => m.provider === "radeon"), "radeon 也应出现在免费池");

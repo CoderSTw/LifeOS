@@ -122,6 +122,21 @@ export const AI_RESOURCE_CATALOG = [
       "2026-11-10 按所有者明确授权允许档案上下文；这是逐批豁免，不改变其它第三方通道的默认隔离。"
   },
   {
+    resource_key: "radeon_qwen",
+    provider: "radeon_qwen",
+    name: "AMD Radeon Cloud · Qwen3.8-27B",
+    cls: "A", official: 1, has_api: 1, needs_key: 1, free: 1, status: "available",
+    quota_source: "unknown",
+    quota_total: null, quota_unit: null, quota_period: null,
+    verified_source: "https://developer.amd.com.cn/radeon/tokenfactory",
+    last_verified_at: "2026-11-10",
+    checkin_supported: "待核实", checkin_cycle: "待核实", checkin_method: "manual", auto_claim_allowed: 0,
+    claim_url: "https://developer.amd.com.cn/radeon/tokenfactory",
+    archive_allowed: 0, kv_context_allowed: 0, privacy_risk: "high",
+    source_url: "https://developer.amd.com.cn/radeon/tokenfactory",
+    notes: "与 radeon 共用同一把 RADEON_API_KEY 与接入地址；2026-11-10 实测通用/代码/数学正确，档案问答慢且易超时，因此不读档案。"
+  },
+  {
     resource_key: "alibaba_bailian",
     provider: "alibaba",
     name: "阿里云百炼",

@@ -98,6 +98,21 @@ export const AI_PROVIDERS = {
     docs: "https://developer.amd.com.cn/radeon/tokenfactory",
     verified: "2026-11-10",
     note: "OpenAI 兼容，公共免费模型共享额度；Dedicated Model APIs 需要自己的 credits，LifeOS 不使用。"
+  },
+  radeon_qwen: {
+    id: "radeon_qwen",
+    name: "AMD Radeon Cloud · Qwen",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: false,                 // 通用/代码通道；档案问答慢且易超时，不授权读档案
+    needsKey: true,
+    keyEnv: "RADEON_API_KEY",              // 与 radeon 共用同一把 Key
+    baseEnv: "RADEON_API_BASE",
+    limits: { free_quota: "与 radeon 共用公共免费点数", rpm: "待核实", rpd: "待核实" },
+    docs: "https://developer.amd.com.cn/radeon/tokenfactory",
+    verified: "2026-11-10",
+    note: "同一把 AMD Key 的第二个免费模型；手动可选的通用/代码通道，不读档案。"
   }
 };
 
@@ -195,6 +210,13 @@ export const AI_MODEL_POOL = [
     tier: "free", tasks: ["light", "deep"], archiveAllowed: true,
     contextChars: 200000, jsonMode: true, needsModelEnv: "RADEON_MODEL",
     note: "公共免费通道，排在普通免费池末位。官方用量参考：输入 0.14 pts / 1M tokens、输出 0.28 pts / 1M、缓存读 0.0028 pts / 1M；points 是相对用量，不是扣费。2026-11-10 实测：带检索片段的档案问答可用（3.7 秒答对并附 5 条来源）；通用知识与代码任务不稳，别当通用主力。"
+  },
+  {
+    provider: "radeon_qwen", model: "env:RADEON_QWEN_MODEL",
+    priority: 59, display: "AMD Radeon Cloud · Qwen3.8-27B（配置决定）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 200000, jsonMode: true, needsModelEnv: "RADEON_QWEN_MODEL",
+    note: "AMD 公共免费通用通道；实测通用/代码/数学正确，档案问答慢且易超时，因此不读档案。"
   }
 ];
 

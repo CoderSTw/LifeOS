@@ -154,6 +154,13 @@ const PROVIDERS = {
     baseEnv: "RADEON_API_BASE",
     defaultBase: "https://developer.amd.com.cn/radeon/api/v1"
   },
+  radeon_qwen: {
+    id: "radeon_qwen",
+    name: "AMD Radeon Cloud · Qwen",
+    keyEnv: "RADEON_API_KEY",
+    baseEnv: "RADEON_API_BASE",
+    defaultBase: "https://developer.amd.com.cn/radeon/api/v1"
+  },
   deepseek: {
   // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
   nvidia: {
@@ -247,6 +254,20 @@ export const FREE_CHAIN = [
   }
 ];
 
+// 通用链：只在用户手动选择时启用，不进 auto。
+// 实测 Qwen3.8-27B 的通用/代码/数学正确，但单次 6–8 秒；放进 auto 会把普通问答拖慢。
+// 档案问答慢且易超时，所以它也不进查询链；档案由 radeon-deepseek 负责。
+export const GENERAL_CHAIN = [
+  {
+    key: "radeon-qwen",
+    provider: "radeon_qwen",
+    model: "Qwen3.8-27B",
+    label: "AMD Radeon Cloud · Qwen3.8-27B（免费）",
+    tier: "free",
+    timeoutMs: 30000
+  }
+];
+
 // 小任务链（意图判断 / 关键词扩写 / 安全灰度）：只走轻量快速模型，失败再落到免费池。
 // 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
 // 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
@@ -326,7 +347,8 @@ const MODEL_ENV = {
   modelscope: "MODELSCOPE_MODEL",
   siliconflow: "SILICONFLOW_MODEL",
   tencent: "TENCENT_MIMO_MODEL",
-  radeon: "RADEON_MODEL"
+  radeon: "RADEON_MODEL",
+  radeon_qwen: "RADEON_QWEN_MODEL"
 };
 
 function resolveModel(env, cand) {
@@ -342,7 +364,7 @@ function resolveModel(env, cand) {
 export function resolvePreference(prefer) {
   const p = String(prefer || "auto").trim().toLowerCase();
   if (!p || p === "auto") return null;
-  const all = FREE_CHAIN.concat(PAID_CHAIN).concat(QUALITY_CHAIN);
+  const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN).concat(QUALITY_CHAIN);
   return all.find((c) => c.key.toLowerCase() === p || c.model.toLowerCase() === p) || null;
 }
 
@@ -645,7 +667,7 @@ export async function listProviderModels(env) {
 // 诊断用：对每个已配置通道发一次最小请求，把原始状态/头/体带回来。
 // 只打配置里写死的 baseUrl，不接受外部传入的 URL（避免变成 SSRF 跳板）。
 export async function probeProviders(env) {
-  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN);
   const out = [];
   for (const cand of all) {
     const cfg = providerConfig(env, cand.provider);
@@ -965,7 +987,7 @@ export async function quotaOne(env, providerId, force) {
 
 // 供 /api/ai-chat 与调试页展示：哪些通道配好了（只报状态，不泄露密钥）
 export function routerStatus(env) {
-  const all = FREE_CHAIN.concat(PAID_CHAIN);
+  const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN);
   const warnings = [];
   for (const c of all) {
     if (c.warning) warnings.push({ key: c.key, warning: c.warning });

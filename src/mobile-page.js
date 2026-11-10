@@ -28,7 +28,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-10T20:10Z";
+export const MOBILE_BUILD = "2026-11-10T11:50Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -66,6 +66,15 @@ body{
   position:sticky;top:0;z-index:20;
 }
 .top h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
+/* 今天：全页唯一主动回报，一行，不占卡片 */
+.today{
+  flex:0 0 auto;display:flex;align-items:center;gap:8px;
+  padding:9px 16px;background:var(--card);border-bottom:1px solid var(--line);
+  font-size:13px;color:var(--ink2);line-height:1.4;
+}
+.today[hidden]{display:none}
+.today .tdot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:0 0 auto}
+#btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
   width:40px;height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center;
@@ -124,8 +133,8 @@ body{
   flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
   padding:8px 12px calc(10px + var(--safe-b));
 }
-/* 底部：1 主输入 + 1 枚模式胶囊 + 一枚「＋」（Phase 0 重排） */
-.ctrlrow{display:flex;gap:8px;padding:2px 0 8px;align-items:center}
+/* 三天版：只留输入框；模型/角色/任务入口收进设置，不在首页出现 */
+.ctrlrow{display:none}
 .mode-chip{
   display:flex;align-items:center;gap:6px;max-width:62%;
   border:1px solid var(--line);border-radius:999px;background:var(--card);
@@ -544,6 +553,11 @@ body{background:var(--bg)}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.6" cy="7" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="17" r="1.3" fill="currentColor" stroke="none"/></svg>
   </button>
 </header>
+
+<div id="today" class="today" hidden>
+  <span class="tdot" aria-hidden="true"></span>
+  <span id="todayText"></span>
+</div>
 
 <main id="chat" class="chat">
   <div id="empty" class="empty">
@@ -1005,6 +1019,7 @@ body{background:var(--bg)}
   var MODELS = [
     { v: 'auto', name: '免费接口', sub: '不花钱，优先用它', free: true },
     { v: 'radeon-deepseek', name: 'Radeon DeepSeek-V4', sub: '免费 · 档案问答', free: true },
+    { v: 'radeon-qwen', name: 'Radeon Qwen3.8', sub: '免费 · 通用/代码', free: true },
     { v: 'glm-5.3-flash', name: 'GLM-5.3-Flash', sub: '付费 · 主力', free: false },
     { v: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', sub: '付费 · 备用', free: false },
     { v: 'deepseek', name: 'DeepSeek', sub: '付费 · 长文与方案', free: false }
@@ -1321,6 +1336,7 @@ body{background:var(--bg)}
       hideTyping();
       if (d.type === 'record') {
         addNote(d.msg || '已存入云端起居注。');
+        loadToday();
         pushSession();
         return;
       }
@@ -1363,6 +1379,16 @@ body{background:var(--bg)}
   // ---------- 任务抽屉 ----------
   // ---------- 知识层：统一走 /m/api/kit/* ----------
   function kit(path, opts) { return api('/m/api/kit/' + path, opts); }
+  // 首页唯一主动回报：今天/昨天记了几条；没有记录就说上次多久前。
+  function loadToday() {
+    if (!activeKey) return;
+    kit('today').then(function (d) {
+      var bar = $('today'), txt = $('todayText');
+      if (!d || !d.line) { bar.hidden = true; return; }
+      txt.textContent = d.line;
+      bar.hidden = false;
+    }).catch(function () {});
+  }
   function post(path, data) { return kit(path, { method: 'POST', body: JSON.stringify(data || {}) }); }
   function num(n) { return (Number(n) / 10000).toFixed(1) + ' 万字'; }
   function inp(placeholder, type) {
@@ -2360,7 +2386,7 @@ body{background:var(--bg)}
     { key: 'siliconflow', name: '硅基流动 Qwen', icon: ICON_SILICONFLOW, color: '#6E29F6' },
     { key: 'openrouter', name: 'OpenRouter', icon: ICON_OPENROUTER, color: '#94A3B8' },
     { key: 'tencent', name: '腾讯 MiMo', icon: ICON_TENCENT, color: '#0052D9' },
-    { key: 'radeon', name: 'Radeon DeepSeek', icon: ICON_RADEON, color: '#ED1C24' },
+    { key: 'radeon', name: 'Radeon Cloud', icon: ICON_RADEON, color: '#ED1C24' },
     { key: 'deepseek', name: 'DeepSeek', icon: ICON_DEEPSEEK, color: '#5786FE' }
   ];
 
@@ -2953,6 +2979,7 @@ body{background:var(--bg)}
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
+    loadToday();
     setTimeout(pullSession, 1200);
   } else {
     setConn('未连接，请先输入访问密钥');

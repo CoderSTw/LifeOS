@@ -127,18 +127,24 @@ t("档案上下文只能落到目录放行的提供商", () => {
   }
 });
 
-t("第三方提供商即使有 Key 也进不了档案调用链", () => {
+t("第三方提供商即使有 Key 也进不了档案调用链（radeon 为明确豁免）", () => {
+  const archiveProviders = ["workersai", "deepseek", "radeon"];
   const pool = modelsForTask("light", { archiveContext: true, needJson: true });
-  assert.ok(pool.every((m) => ["workersai", "deepseek"].includes(m.provider)),
+  assert.ok(pool.every((m) => archiveProviders.includes(m.provider)),
     "带档案上下文时只能落到目录放行的提供商");
-  // V5.2：第三方模型进入模型池（可被配置），但每一条都标着不允许接触档案；
-  // 网关还有一层 AI_ALLOW_THIRD_PARTY_GENERAL 开关（默认关），没打开就不会被调用。
-  const thirdParty = AI_MODEL_POOL.filter((m) => !["workersai", "deepseek"].includes(m.provider));
+  // V5.2：第三方模型进入模型池（可被配置），默认都不允许接触档案；
+  // 2026-11-10 只有 radeon 由所有者明确授权，作为逐批豁免。
+  const thirdParty = AI_MODEL_POOL.filter((m) => !["workersai", "deepseek", "radeon"].includes(m.provider));
   assert.ok(thirdParty.length >= 6, "配置向导需要这些提供商在池子里可见");
-  assert.ok(thirdParty.every((m) => m.archiveAllowed === false), "第三方条目一律 archiveAllowed=false");
+  assert.ok(thirdParty.every((m) => m.archiveAllowed === false), "未获豁免的第三方条目一律 archiveAllowed=false");
   assert.ok(thirdParty.every((m) => providerArchiveGate(m.provider) === false), "资源目录闸门也必须是否");
+  assert.equal(providerArchiveGate("radeon"), true, "radeon 已获明确授权的档案权限");
+  const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
+  assert.equal(radeon.archiveAllowed, true);
+  assert.equal(radeon.model, "env:RADEON_MODEL");
   const noCtx = modelsForTask("light", { archiveContext: false, needJson: false });
   assert.ok(noCtx.some((m) => m.provider === "groq"), "通用问题才可能用到第三方免费池（仍受网关开关约束）");
+  assert.ok(noCtx.some((m) => m.provider === "radeon"), "radeon 也应出现在免费池");
 });
 
 console.log("ai-resources: " + n + " tests passed");

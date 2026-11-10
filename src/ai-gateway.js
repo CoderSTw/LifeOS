@@ -170,6 +170,7 @@ function openaiCompatConfig(env, provider) {
 function defaultBase(p) {
   if (p.id === "groq") return "https://api.groq.com/openai/v1";
   if (p.id === "openrouter") return "https://openrouter.ai/api/v1";
+  if (p.id === "radeon") return "https://developer.amd.com.cn/radeon/api/v1";
   return "";
 }
 

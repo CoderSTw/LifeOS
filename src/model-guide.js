@@ -198,6 +198,35 @@ export const MODEL_GUIDE = {
     ],
     verify: "「我的 → 系统与服务 → 模型与服务」显示已配置；用轻量模式问一个与档案无关的问题验证连通。"
   },
+  radeon: {
+    title: "AMD Radeon Cloud Token Factory",
+    what: "AMD 在自家 GPU 上提供的 OpenAI 兼容推理，公共免费模型里有 DeepSeek-V4-Flash。",
+    use_in_lifeos: "手动可选；auto 时排在免费池末位兜底。按你的明确授权，它可以接收档案片段。2026-11-10 实测：带检索片段的档案问答可用；通用知识与代码任务不稳，不建议当通用主力。",
+    archive_allowed: true,
+    conditions: {
+      signup: "需要 AMD AI 开发者账号（developer.amd.com.cn）",
+      free: "Public Free Model APIs 标为 Free to use；官方只给相对点数（输入 0.14 / 输出 0.28 / 缓存读 0.0028 pts per 1M tokens），不是扣费",
+      paid: "Dedicated Model APIs 需要自己的 credits；LifeOS 不使用",
+      limits: "每日点数上限与并发限制未在页面给出稳定数字 —— 待核实",
+      eligibility: "按官方页面要求，不做绕过",
+      card: "公共免费模型不需要充值；Dedicated 需要 credits"
+    },
+    official: {
+      home: "https://developer.amd.com.cn/radeon/tokenfactory",
+      docs: "https://developer.amd.com.cn/radeon/tokenfactory",
+      key: "https://developer.amd.com.cn/radeon/tokenfactory"
+    },
+    secrets: ["RADEON_API_KEY", "RADEON_MODEL"],
+    base_default: "https://developer.amd.com.cn/radeon/api/v1",
+    steps: [
+      "打开 https://developer.amd.com.cn/radeon/tokenfactory ，登录后打开 DeepSeek-V4-Flash 卡片，复制 API Key（不要贴进聊天框）。",
+      "执行：npx wrangler secret put RADEON_API_KEY --config " + WORKER_CONFIG,
+      "执行：npx wrangler secret put RADEON_MODEL --config " + WORKER_CONFIG + "，值填卡片上的 Model 字段：DeepSeek-V4-Flash。若官方改名，以 /api/ai/models 返回为准。",
+      "接入地址已内置默认值 https://developer.amd.com.cn/radeon/api/v1，一般不需要再配 RADEON_API_BASE。",
+      "回「设置 → 常用 → 模型额度」确认出现 AMD Radeon Cloud，再用 AI 模式选它问一句验证。"
+    ],
+    verify: "「设置 → 常用 → 模型额度」出现 AMD Radeon Cloud 且显示免费可用；或 GET /api/ai/models 看 radeon 的真实模型清单。"
+  },
   alibaba: {
     title: "阿里云百炼（DashScope）",
     what: "通义千问系列官方 API。",

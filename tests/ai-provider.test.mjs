@@ -160,6 +160,26 @@ try {
     assert.equal(r.ok, false);
     assert.equal(r.code, "unknown_provider");
   });
+  await t("Radeon 用官方 base 与 RADEON_MODEL，并排在普通免费池末位", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_MODEL: "DeepSeek-V4-Flash" };
+    seen = null;
+    const r = await probeProvider(env, "radeon");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.url, "https://developer.amd.com.cn/radeon/api/v1/chat/completions");
+    assert.equal(seen.headers.authorization, "Bearer radeon-key-1234567890");
+    assert.equal(seen.body.model, "DeepSeek-V4-Flash");
+    const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
+    assert.ok(radeon, "radeon 必须进入模型池");
+    assert.equal(radeon.priority, 60, "排在普通免费通道末位，但在 OpenRouter 最后兜底之前");
+    assert.equal(radeon.archiveAllowed, true, "按所有者授权允许档案上下文");
+  });
+
+  await t("缺少 Radeon 模型名时明确返回 model_not_configured", async () => {
+    const r = await probeProvider({ RADEON_API_KEY: "radeon-key-1234567890" }, "radeon");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "model_not_configured");
+  });
+
 } finally {
   globalThis.fetch = realFetch;
 }

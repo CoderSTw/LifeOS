@@ -103,6 +103,25 @@ export const AI_RESOURCE_CATALOG = [
     notes: "2026-11-02 账户内确认有多项赠送额度（基础调用 / GLM-5.3-Flash / FlashX / 搜索 / 基础 tokens），具体余额与到期日以智谱控制台为准；已完成一次无档案连通测试。"
   },
   {
+    resource_key: "radeon",
+    provider: "radeon",
+    name: "AMD Radeon Cloud Token Factory",
+    cls: "A", official: 1, has_api: 1, needs_key: 1, free: 1, status: "available",
+    quota_source: "unknown",
+    quota_total: null, quota_unit: null, quota_period: null,
+    verified_source: "https://developer.amd.com.cn/radeon/tokenfactory",
+    last_verified_at: "2026-11-10",
+    checkin_supported: "待核实", checkin_cycle: "待核实", checkin_method: "manual", auto_claim_allowed: 0,
+    claim_url: "https://developer.amd.com.cn/radeon/tokenfactory",
+    archive_allowed: 1, kv_context_allowed: 1, privacy_risk: "high",
+    source_url: "https://developer.amd.com.cn/radeon/tokenfactory",
+    notes: "OpenAI 兼容的公共免费通道，接入地址 https://developer.amd.com.cn/radeon/api/v1。" +
+      "官方用量参考：输入 0.14 pts / 1M tokens，输出 0.28 pts / 1M tokens，缓存读 0.0028 pts / 1M tokens；" +
+      "页面明确写着 Free to use、points 只表示相对用量而非扣费。每日点数上限未公布，目录不写具体数字。" +
+      "2026-11-10 实测：带检索片段的档案问答可用；通用知识与代码任务出现答非所问/答错，不建议当通用主力。" +
+      "2026-11-10 按所有者明确授权允许档案上下文；这是逐批豁免，不改变其它第三方通道的默认隔离。"
+  },
+  {
     resource_key: "alibaba_bailian",
     provider: "alibaba",
     name: "阿里云百炼",

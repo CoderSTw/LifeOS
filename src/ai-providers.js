@@ -83,7 +83,22 @@ export const AI_PROVIDERS = {
   siliconflow: { id: "siliconflow", name: "SiliconFlow", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "SILICONFLOW_API_KEY", baseEnv: "SILICONFLOW_API_BASE", limits: { free_quota: "注册赠送额度，规则待核实" }, docs: "https://docs.siliconflow.cn/", verified: "2026-11-01", note: "暂不启用：额度与数据条款未核实。" },
   zhipu: { id: "zhipu", name: "智谱 BigModel", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "ZHIPU_API_KEY", baseEnv: "ZHIPU_API_BASE", limits: { free_quota: "有免费体验额度，规则待核实" }, docs: "https://open.bigmodel.cn/pricing/", verified: "2026-11-01", note: "暂不启用：需实名与额度规则未核实。" },
   alibaba: { id: "alibaba", name: "阿里云百炼", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "DASHSCOPE_API_KEY", baseEnv: "DASHSCOPE_API_BASE", limits: { free_quota: "新用户 token 包，规则待核实" }, docs: "https://help.aliyun.com/zh/model-studio/", verified: "2026-11-01", note: "暂不启用：额度规则与有效期未逐项核实。" },
-  cerebras: { id: "cerebras", name: "Cerebras Inference", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "CEREBRAS_API_KEY", baseEnv: "CEREBRAS_API_BASE", limits: { free_quota: "有免费档，限额待核实" }, docs: "https://inference.cerebras.ai/", verified: "2026-11-01", note: "暂不启用：限额与数据条款未核实。" }
+  cerebras: { id: "cerebras", name: "Cerebras Inference", kind: "openai", free: true, archiveAllowed: false, needsKey: true, keyEnv: "CEREBRAS_API_KEY", baseEnv: "CEREBRAS_API_BASE", limits: { free_quota: "有免费档，限额待核实" }, docs: "https://inference.cerebras.ai/", verified: "2026-11-01", note: "暂不启用：限额与数据条款未核实。" },
+  radeon: {
+    id: "radeon",
+    name: "AMD Radeon Cloud（免费公共通道）",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: true,                  // 2026-11-10 所有者明确授权；由资源目录的统一登记项推导
+    needsKey: true,
+    keyEnv: "RADEON_API_KEY",
+    baseEnv: "RADEON_API_BASE",
+    limits: { free_quota: "官方页面未给稳定数字，以 Token Factory 为准", rpm: "待核实", rpd: "待核实" },
+    docs: "https://developer.amd.com.cn/radeon/tokenfactory",
+    verified: "2026-11-10",
+    note: "OpenAI 兼容，公共免费模型共享额度；Dedicated Model APIs 需要自己的 credits，LifeOS 不使用。"
+  }
 };
 
 // 模型池。tier: free | paid；tasks: light | deep | classify
@@ -173,6 +188,13 @@ export const AI_MODEL_POOL = [
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
     contextChars: 40000, jsonMode: true, needsModelEnv: "CEREBRAS_MODEL", needsBaseEnv: "CEREBRAS_API_BASE",
     note: "免费政策与限额待核实；不允许读档案。"
+  },
+  {
+    provider: "radeon", model: "env:RADEON_MODEL",
+    priority: 60, display: "AMD Radeon Cloud · DeepSeek-V4-Flash（配置决定）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: true,
+    contextChars: 200000, jsonMode: true, needsModelEnv: "RADEON_MODEL",
+    note: "公共免费通道，排在普通免费池末位。官方用量参考：输入 0.14 pts / 1M tokens、输出 0.28 pts / 1M、缓存读 0.0028 pts / 1M；points 是相对用量，不是扣费。2026-11-10 实测：带检索片段的档案问答可用（3.7 秒答对并附 5 条来源）；通用知识与代码任务不稳，别当通用主力。"
   }
 ];
 

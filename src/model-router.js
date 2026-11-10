@@ -147,6 +147,13 @@ const PROVIDERS = {
     // 官方给的 curl 用的是 tokenhub，不是 lkeap
     defaultBase: "https://tokenhub.tencentmaas.com/v1"
   },
+  radeon: {
+    id: "radeon",
+    name: "AMD Radeon Cloud",
+    keyEnv: "RADEON_API_KEY",
+    baseEnv: "RADEON_API_BASE",
+    defaultBase: "https://developer.amd.com.cn/radeon/api/v1"
+  },
   deepseek: {
   // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
   nvidia: {
@@ -226,6 +233,17 @@ export const FREE_CHAIN = [
     // 实测：短 prompt 4.8s 能通，但带 1 万字档案上下文时 30s 仍未返回。
     // 它在链尾，与其让用户干等 30 秒，不如 15 秒就放弃、交给下一个。
     timeoutMs: 15000
+  },
+  {
+    key: "radeon-deepseek",
+    provider: "radeon",
+    // 官方卡片上的 Model 字段就是 DeepSeek-V4-Flash（0731 是版本标签，不是 id）
+    model: "DeepSeek-V4-Flash",
+    label: "AMD Radeon Cloud · DeepSeek-V4-Flash（免费）",
+    tier: "free",
+    // 定位：免费长文/档案问答的兜底。点数参考 输入 0.14 / 输出 0.28 / 缓存读 0.0028 pts per 1M tokens，
+    // points 只表示相对用量、不是扣费；每日上限未公布，所以放在免费池末位，等稳定性有证据后再考虑前置。
+    timeoutMs: 25000
   }
 ];
 
@@ -307,7 +325,8 @@ const MODEL_ENV = {
   openrouter: "OPENROUTER_MODEL",
   modelscope: "MODELSCOPE_MODEL",
   siliconflow: "SILICONFLOW_MODEL",
-  tencent: "TENCENT_MIMO_MODEL"
+  tencent: "TENCENT_MIMO_MODEL",
+  radeon: "RADEON_MODEL"
 };
 
 function resolveModel(env, cand) {
@@ -695,7 +714,8 @@ export async function probeProviders(env) {
 const MANUAL = {
   zhipu: { provider: "智谱 BigModel", url: "https://open.bigmodel.cn/usercenter/resourcepack" },
   siliconflow: { provider: "硅基流动", url: "https://cloud.siliconflow.cn/account/charge" },
-  tencent: { provider: "腾讯 MiMo", url: "https://console.cloud.tencent.com/lkeap" }
+  tencent: { provider: "腾讯 MiMo", url: "https://console.cloud.tencent.com/lkeap" },
+  radeon: { provider: "AMD Radeon Cloud", url: "https://developer.amd.com.cn/radeon/tokenfactory" }
 };
 
 function grade(v, greenAt, yellowAt) {
@@ -849,7 +869,8 @@ async function probeReachable(env, providerId, timeoutMs) {
 }
 
 async function quotaManual(env, providerId) {
-  const m = MANUAL[providerId];
+  // 未知提供商也要给出可读结果，不能因为少了目录项就 500
+  const m = MANUAL[providerId] || { provider: providerId, url: "" };
   const reachable = await probeReachable(env, providerId);
   return {
     provider: m.provider,
@@ -872,7 +893,8 @@ async function buildQuota(env) {
     quotaDeepSeek(env),
     quotaManual(env, "zhipu"),
     quotaManual(env, "siliconflow"),
-    quotaManual(env, "tencent")
+    quotaManual(env, "tencent"),
+    quotaManual(env, "radeon")
   ]);
   return results;
 }

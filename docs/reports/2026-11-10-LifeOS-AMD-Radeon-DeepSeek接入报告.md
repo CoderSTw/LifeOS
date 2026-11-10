@@ -1,0 +1,97 @@
+# LifeOS 接入 AMD Radeon Cloud · DeepSeek-V4-Flash
+
+日期：2026-11-10
+状态：**代码接入、生产部署、档案问答实测已完成；通用问答实测不稳，已按“档案问答专用”定位**
+生产版本：`ef68ad34-1c96-4236-80cc-01382770058e`
+范围：AMD Token Factory 的公共免费模型 DeepSeek-V4-Flash，手动可选，auto 时排在免费池末位
+
+---
+
+## 1. 调用规格
+
+官方模型卡片给出的关键事实：
+
+| 项 | 值 |
+|---|---|
+| Base URL | `https://developer.amd.com.cn/radeon/api/v1`（OpenAI 兼容） |
+| Model 字段 | `DeepSeek-V4-Flash`（`0731` 是版本标签，不是 API id） |
+| 类型 | LLM (Text)，不是视觉模型 |
+| 用量参考 | 输入 0.14 pts / 1M tokens；输出 0.28 pts / 1M；缓存读 0.0028 pts / 1M |
+| 计费口径 | 页面写明 Free to use；points 只表示相对用量，不是扣费 |
+| 每日上限 | 页面未给稳定数字 —— 待核实 |
+| 上下文 | 公开目录标称约 1M；LifeOS 内部保守按 20 万字符登记，不据此承诺上限 |
+
+`GET /api/ai/models` 的生产返回确认：`radeon.configured=true`、`status=200`、`count=13`，清单中包含 `DeepSeek-V4-Flash`，说明 Key 与接入地址都正确。
+
+---
+
+## 2. 实测结果与定位
+
+### 2.1 档案问答可用
+
+问「我是什么时候参加工作的？」，强制走 Radeon：
+
+- `model_used=DeepSeek-V4-Flash`、`degraded=false`
+- 耗时 3,709 ms
+- 回答：2020-12-19 起考编，2022-07-09 共 15 场，2021-12 首次参保入职，2022 年入职青岛
+- 附 5 条来源
+
+### 2.2 通用知识与代码任务不稳
+
+- 问「用一句话解释光合作用」，它答成了用户的考编经历总结，答非所问。
+- 让写「返回两个数的和」的函数，它写成了 `sum_of_digits(n)`（各位数字求和），答案错误。
+- 问「1+1 等于几」，一次测试中 Radeon 未被成功调用，自动降级到 `glm-4-flash-250414`，说明通道并非每次都成功。
+
+### 2.3 定位结论
+
+- **档案问答专用**：带检索片段的个人事实问答可用，作为手动选项与免费池末位兜底。
+- **不作为通用主力**：通用知识、代码、开放式任务会答偏，不能替代 GLM / DeepSeek 的通用位。
+- 按所有者 2026-11-10 的明确授权，`archive_allowed=1`，可以接收档案片段。这是逐批豁免，不改变其它第三方通道的默认隔离。
+- 智谱主额度 2026-12-02 到期后，它可以接替“档案问答”这一格；通用问答仍应由更稳的模型承担。
+- 如果以后想让它承担通用问答，先在 AMD 侧对比 `DeepSeek-V4.1-Flash`、`Qwen3.8-27B`、`GLM-5.3-Flash`，用同一组题做验收，不直接前置。
+
+---
+
+## 3. 实际改动
+
+- `src/ai-resources.js`：新增 `radeon` 资源目录项，记录免费属性、点数口径、待核实状态、档案豁免与实测边界。
+- `src/ai-providers.js`：新增 `radeon` 提供商与模型池条目；`RADEON_API_KEY` / `RADEON_API_BASE` / `RADEON_MODEL`；优先级 60（普通免费池末位）。
+- `src/ai-gateway.js`：内置 AMD 接入地址，助理网关可识别并探测该通道。
+- `src/model-router.js`：新增 `radeon` 提供商、免费池末位候选、`RADEON_MODEL` 覆盖与额度看板项；未知提供商的额度查询不再 500。
+- `src/mobile-page.js`：AI 模式新增「Radeon DeepSeek-V4」，副标题标明「免费 · 档案问答」；模型额度新增 Radeon 行；构建号更新，手机端会自动换新页面。
+- `src/model-guide.js`：新增配置向导，写明实测边界。
+- `docs/manual/LifeOS_用户操作手册.md` 与 `src/manual-content.js`：同步免费池顺序、模型选择列表与实测边界。
+- `docs/CHANGELOG.md` 与 `src/changelog-content.js`：新增 2026-11-10 升级记录。
+- 测试：`tests/ai-provider.test.mjs`、`tests/ai-resources.test.mjs` 增加 Radeon 回归断言。
+
+---
+
+## 4. 验证证据
+
+### 4.1 本地
+
+- `npm test`：退出码 0，日志中 `FAIL` 计数为 0。
+- `tests/ai-resources.test.mjs`：13 项通过，含 Radeon 档案豁免与目录闸门。
+- `tests/ai-provider.test.mjs`：13 项通过，含 Radeon 官方 base、`RADEON_MODEL`、优先级与缺模型名报错。
+- 免费链顺序：`zhipu-free > siliconflow-free > modelscope-free > openrouter-free > tencent-mimo-free > radeon-deepseek`；手动指定 `radeon-deepseek` 时第一个候选就是 Radeon。
+- 打包 dry-run 成功；手册一致性 5 项通过。
+
+### 4.2 生产
+
+- Secret 已存在：`RADEON_API_KEY`、`RADEON_MODEL`；`AI_ALLOW_THIRD_PARTY_GENERAL` 原本就在。
+- 部署成功：`lifeos-mvp`，版本 `ef68ad34-1c96-4236-80cc-01382770058e`。
+- `/health` 返回 `status=ok`、D1/KV 正常、R2 仍为可选未启用。
+- `/api/ai/models` 对 Radeon 返回 `status=200`、13 个模型，含 `DeepSeek-V4-Flash`。
+- 线上 `/m` HTML 已包含「Radeon DeepSeek-V4」「Radeon DeepSeek」与构建号 `2026-11-10T19:30Z`。
+- 真实推理：档案问答 `model_used=DeepSeek-V4-Flash`、3,709 ms、5 条来源、未降级。
+- **未做**：真机点击截图；因为浏览器自动化和手机密钥不在本机，UI 只验证到线上 HTML 与接口层，没有冒充“已人工点击验收”。
+
+---
+
+## 5. 边界
+
+- 每日点数上限与并发限制未核实，目录不写具体数字，也不做本地推算。
+- 不自动切付费；Dedicated Model APIs 需要 credits，LifeOS 不使用。
+- 不因为配置成功就自动获得档案权限；权限来自资源目录的显式登记。
+- 通用知识与代码任务实测不稳，已写进 UI 副标题、向导、手册、升级记录和本报告。
+- 没有把 Radeon 放到免费池首位；也没有让它替代通用主力。

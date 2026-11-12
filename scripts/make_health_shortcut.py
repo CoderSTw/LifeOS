@@ -13,10 +13,12 @@ FSTEP = "S1111111-1111-4111-8111-111111111111"
 VSTEP = "S2222222-2222-4222-8222-222222222222"
 SSTEP = "S3333333-3333-4333-8333-333333333333"
 ESTEP = "S4444444-4444-4444-8444-444444444444"
+SRCSTEP = "S5555555-5555-4555-8555-555555555555"
 FCAL = "C1111111-1111-4111-8111-111111111111"
 VCAL = "C2222222-2222-4222-8222-222222222222"
 SCAL = "C3333333-3333-4333-8333-333333333333"
 ECAL = "C4444444-4444-4444-8444-444444444444"
+SRCCAL = "C5555555-5555-4555-8555-555555555555"
 HTTP = "U1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
@@ -94,10 +96,12 @@ actions = [
     details(VSTEP, FSTEP, "Value"),
     details(SSTEP, FSTEP, "Start Date"),
     details(ESTEP, FSTEP, "End Date"),
+    details(SRCSTEP, FSTEP, "Source"),
     find(FCAL, "Active Calories"),
     details(VCAL, FCAL, "Value"),
     details(SCAL, FCAL, "Start Date"),
     details(ECAL, FCAL, "End Date"),
+    details(SRCCAL, FCAL, "Source"),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": UPLOAD_URL,
@@ -110,9 +114,11 @@ actions = [
                     json_item("steps_values", VSTEP, "Details of Health Samples"),
                     json_item("steps_starts", SSTEP, "Details of Health Samples"),
                     json_item("steps_ends", ESTEP, "Details of Health Samples"),
+                    json_item("steps_sources", SRCSTEP, "Details of Health Samples"),
                     json_item("active_values", VCAL, "Details of Health Samples"),
                     json_item("active_starts", SCAL, "Details of Health Samples"),
                     json_item("active_ends", ECAL, "Details of Health Samples"),
+                    json_item("active_sources", SRCCAL, "Details of Health Samples"),
                 ]
             },
             "WFSerializationType": "WFDictionaryFieldValue",

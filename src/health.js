@@ -150,6 +150,42 @@ function asArray(v) {
   return [];
 }
 
+// Watch 优先、iPhone 只补空档：同一分钟有 Watch 就只用 Watch，没有 Watch 才用 iPhone。
+export function dedupeSamplesBySource(values, starts, ends, sources) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const es = asArray(ends);
+  const sr = asArray(sources);
+  const n = Math.min(vs.length, ss.length);
+  const buckets = {};
+  for (let i = 0; i < n; i++) {
+    const start = sampleMs(ss[i]);
+    const value = Number(vs[i]);
+    if (start === null || !Number.isFinite(value)) continue;
+    const end = es[i] !== undefined ? sampleMs(es[i]) : null;
+    const duration = end !== null && end > start ? end - start : 60000;
+    const minutes = Math.max(1, Math.min(60, Math.ceil(duration / 60000)));
+    const per = value / minutes;
+    const source = String(sr[i] || "");
+    const watch = /watch/i.test(source);
+    for (let k = 0; k < minutes; k++) {
+      const t = start + k * 60000;
+      const date = beijingDate(t);
+      const key = date + ":" + Math.floor(t / 60000);
+      if (!buckets[key]) buckets[key] = { date, watch: 0, phone: 0 };
+      const field = watch ? "watch" : "phone";
+      if (per > buckets[key][field]) buckets[key][field] = per;
+    }
+  }
+  const out = {};
+  for (const key of Object.keys(buckets)) {
+    const b = buckets[key];
+    const value = b.watch > 0 ? b.watch : b.phone;
+    if (value > 0) out[b.date] = (out[b.date] || 0) + value;
+  }
+  return out;
+}
+
 export function sampleDate(v) {
   if (v instanceof Date) return beijingDate(v.getTime());
   const s = String(v || "").trim();
@@ -229,12 +265,16 @@ export function groupSamplesByDate(values, dates) {
 export async function healthIngestSamples(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const v = input && typeof input === "object" ? input : {};
-  const steps = v.steps_starts
-    ? dedupeSamplesByDate(v.steps_values, v.steps_starts, v.steps_ends)
-    : groupSamplesByDate(v.steps_values, v.steps_dates);
-  const cal = v.active_starts
-    ? dedupeSamplesByDate(v.active_values, v.active_starts, v.active_ends)
-    : groupSamplesByDate(v.active_values, v.active_dates);
+  const steps = v.steps_sources
+    ? dedupeSamplesBySource(v.steps_values, v.steps_starts, v.steps_ends, v.steps_sources)
+    : v.steps_starts
+      ? dedupeSamplesByDate(v.steps_values, v.steps_starts, v.steps_ends)
+      : groupSamplesByDate(v.steps_values, v.steps_dates);
+  const cal = v.active_sources
+    ? dedupeSamplesBySource(v.active_values, v.active_starts, v.active_ends, v.active_sources)
+    : v.active_starts
+      ? dedupeSamplesByDate(v.active_values, v.active_starts, v.active_ends)
+      : groupSamplesByDate(v.active_values, v.active_dates);
   const dates = Array.from(new Set(Object.keys(steps).concat(Object.keys(cal)))).sort();
   if (!dates.length) {
     return {

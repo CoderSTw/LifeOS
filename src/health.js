@@ -45,6 +45,11 @@ export function clampHealthMetrics(input) {
     if (Array.isArray(raw)) {
       if (!raw.length) continue;
       raw = raw.reduce((a, x) => a + (Number(x) || 0), 0);
+    } else if (typeof raw === "string" && /[,;\s]/.test(raw)) {
+      // Shortcuts 有时把 List 变成 "13, 15, 233" 这样的字符串，而不是数组。
+      const nums = raw.match(/-?\d+(?:\.\d+)?/g);
+      if (!nums || !nums.length) continue;
+      raw = nums.reduce((a, x) => a + Number(x), 0);
     }
     const n = Number(raw);
     const [lo, hi] = RANGES[key];

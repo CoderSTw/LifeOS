@@ -396,12 +396,15 @@ t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
   // 回归：Shortcuts 不返回 sleep_sources 键时，睡眠仍必须入库（之前整段被丢弃）
   const r = await healthIngestSamples({ DB: {} }, {
     dry_run: true,
-    sleep_durations: ["2:00:00"],
-    sleep_starts: ["2026-11-12T01:00:00+08:00"],
-    sleep_categories: ["核心睡眠"]
+    sleep_durations: ["2:00:00", "0:30:00", "1:00:00"],
+    sleep_starts: ["2026-11-12T01:00:00+08:00", "2026-11-12T03:00:00+08:00", "2026-11-12T03:30:00+08:00"],
+    sleep_categories: ["核心睡眠", "清醒", "卧床"]
   });
   assert.equal(r.ok, true, "缺少 sleep_sources 不应导致 no_dated_samples");
-  assert.equal(r.sleep["2026-11-11"].total_min, 120);
+  assert.equal(r.sleep["2026-11-11"].total_min, 120, "清醒/卧床不能算进睡眠");
+  assert.equal(r.diagnostics.sleep.awake_min, 30);
+  assert.equal(r.diagnostics.sleep.inbed_min, 60);
+  assert.equal(r.diagnostics.sleep.category_counts["核心睡眠"], 1);
   n++;
   console.log("ai-resources: " + n + " tests passed");
 })().catch((e) => {

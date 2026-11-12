@@ -447,6 +447,28 @@ export async function healthIngestSamples(env, input) {
       first_stage: sleepCategories.length ? sleepStage(sleepCategories[0]) : null
     }
   };
+  // 睡眠覆盖度诊断：类别分布 + 清醒/卧床分钟。用来判断"4 小时"是真实睡着，
+  // 还是只抓到了部分阶段（例如 REM 全缺），不影响入库结果。
+  {
+    const counts = {};
+    let awakeSec = 0, inbedSec = 0, genericSec = 0;
+    const n = Math.min(sleepDurations.length, sleepStarts.length);
+    for (let i = 0; i < n; i++) {
+      const label = String(sleepCategories[i] || "空").slice(0, 20);
+      counts[label] = (counts[label] || 0) + 1;
+      const sec = parseDurationSec(sleepDurations[i]);
+      if (sec === null || sec <= 0) continue;
+      const st = sleepStage(sleepCategories[i]);
+      if (st === "awake") awakeSec += sec;
+      else if (st === "inbed") inbedSec += sec;
+      else if (st === "generic") genericSec += sec;
+    }
+    diagnostics.sleep.category_counts = counts;
+    diagnostics.sleep.awake_min = Math.round(awakeSec / 60);
+    diagnostics.sleep.inbed_min = Math.round(inbedSec / 60);
+    diagnostics.sleep.generic_min = Math.round(genericSec / 60);
+    diagnostics.sleep.last_start = sleepStarts.length ? String(sleepStarts[sleepStarts.length - 1]).slice(0, 40) : null;
+  }
   const steps = v.steps_sources
     ? dedupeBySourceOverlap(v.steps_values, v.steps_starts, v.steps_ends, v.steps_sources)
     : v.steps_starts

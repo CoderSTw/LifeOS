@@ -27,7 +27,7 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
-import { healthIngest, healthStatus, healthAnalyze, healthLatest } from "./health.js";
+import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport } from "./health.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
@@ -6265,6 +6265,11 @@ async function handleRequest(request, env, requestId) {
         if (!b.ok) return err("invalid_json", 400);
         return json(await healthIngest(env, b.value));
       }
+      if (path === "/m/api/health/ingest/auto-export" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await healthIngestAutoExport(env, b.value));
+      }
       if (path === "/m/api/health/status" && method === "GET") return json(await healthStatus(env, url));
       if (path === "/m/api/health/analyze" && method === "POST") {
         const b = await readJsonBody(request);
@@ -6435,6 +6440,11 @@ async function handleRequest(request, env, requestId) {
       const b = await readJsonBody(request);
       if (!b.ok) return err("invalid_json", 400);
       return json(await healthIngest(env, b.value));
+    }
+    if (path === "/api/health/ingest/auto-export" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await healthIngestAutoExport(env, b.value));
     }
     if (path === "/api/health/status" && method === "GET") return json(await healthStatus(env, url));
     if (path === "/api/health/analyze" && method === "POST") {

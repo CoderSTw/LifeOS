@@ -8,7 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
-import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics } from "../src/health.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -228,6 +228,19 @@ t("缺失的睡眠/心率不能冒充 0", () => {
   assert.ok(!f.bullets.some((x) => x.indexOf("静息心率") >= 0));
   assert.ok(f.bullets.some((x) => x.indexOf("步数") >= 0));
   assert.ok(f.bullets.some((x) => x.indexOf("活动热量") >= 0));
+});
+
+t("原始健康样本按北京日期分组求和", () => {
+  const g = groupSamplesByDate(
+    [13, 15, 233, 12, 9],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T03:00:00+08:00", "2026-11-10T23:59:00+08:00", "2026年11月11日 08:00", "2026-11-10"]
+  );
+  assert.equal(g["2026-11-11"], 40);
+  assert.equal(g["2026-11-10"], 242);
+  assert.equal(sampleDate("2026-11-11T00:01:00+08:00"), "2026-11-11");
+  const comma = groupSamplesByDate("13,15,233", "2026-11-11,2026-11-11,2026-11-10");
+  assert.equal(comma["2026-11-11"], 28);
+  assert.equal(comma["2026-11-10"], 233);
 });
 
 t("健康入库会把数组值求和后再校验", () => {

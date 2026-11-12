@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generate LifeOS健康上传.shortcut (v6: strict yesterday 00:00-23:59 for non-sleep metrics).
+# Generate LifeOS健康上传.shortcut (v7: raw values + dates; server groups by day).
 import plistlib
 import os
 from pathlib import Path
@@ -9,14 +9,12 @@ if not TOKEN:
     raise SystemExit("missing HEALTH_INGEST_TOKEN")
 UPLOAD_URL = "https://lifeos-mvp.wanglei-lifeos.workers.dev/health/ingest/" + TOKEN
 
-DATE = "D1111111-1111-4111-8111-111111111111"
-YDAY = "D2222222-2222-4222-8222-222222222222"
-YSTART = "D3333333-3333-4333-8333-333333333333"
-TSTART = "D4444444-4444-4444-8444-444444444444"
 FSTEP = "S1111111-1111-4111-8111-111111111111"
-DSTEP = "S2222222-2222-4222-8222-222222222222"
+VSTEP = "S2222222-2222-4222-8222-222222222222"
+DSTEP = "S3333333-3333-4333-8333-333333333333"
 FCAL = "C1111111-1111-4111-8111-111111111111"
-DCAL = "C2222222-2222-4222-8222-222222222222"
+VCAL = "C2222222-2222-4222-8222-222222222222"
+DCAL = "C3333333-3333-4333-8333-333333333333"
 HTTP = "U1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
@@ -34,7 +32,7 @@ def token_string(uuid, name):
         "WFSerializationType": "WFTextTokenString",
     }
 
-def health_filter(kind, start_uuid, end_uuid):
+def health_filter(kind):
     return {
         "Value": {
             "WFActionParameterFilterPrefix": 1,
@@ -49,29 +47,26 @@ def health_filter(kind, start_uuid, end_uuid):
                 },
                 {
                     "Bounded": True,
-                    "Operator": 1003,
+                    "Operator": 1001,
                     "Property": "Start Date",
                     "Removable": False,
-                    "Values": {
-                        "Date": attachment(start_uuid, "Start of Day"),
-                        "AnotherDate": attachment(end_uuid, "Start of Day"),
-                    },
+                    "Values": {"Number": 7, "Unit": 16384},
                 },
             ],
         },
         "WFSerializationType": "WFContentPredicateTableTemplate",
     }
 
-def find(uuid, kind, start_uuid, end_uuid):
+def find(uuid, kind):
     return action("is.workflow.actions.filter.health.quantity", {
         "UUID": uuid,
-        "WFContentItemFilter": health_filter(kind, start_uuid, end_uuid),
+        "WFContentItemFilter": health_filter(kind),
     })
 
-def details(uuid, source):
+def details(uuid, source, prop):
     return action("is.workflow.actions.properties.health.quantity", {
         "UUID": uuid,
-        "WFContentItemPropertyName": "Value",
+        "WFContentItemPropertyName": prop,
         "WFInput": attachment(source, "Health Samples"),
     })
 
@@ -92,28 +87,13 @@ def header_item(key, value):
 def header_dict(items):
     return {"Value": {"WFDictionaryFieldValueItems": items}, "WFSerializationType": "WFDictionaryFieldValue"}
 
-def adjust(uuid, source_uuid, op, days=None):
-    params = {
-        "UUID": uuid,
-        "WFDate": attachment(source_uuid, "Date"),
-        "WFAdjustOperation": op,
-    }
-    if days is not None:
-        params["WFDuration"] = {
-            "Value": {"Magnitude": 1.0, "Unit": "days"},
-            "WFSerializationType": "WFQuantityFieldValue",
-        }
-    return action("is.workflow.actions.adjustdate", params)
-
 actions = [
-    action("is.workflow.actions.date", {"UUID": DATE, "WFDateActionMode": "Current Date"}),
-    adjust(YDAY, DATE, "Subtract", days=1),
-    adjust(YSTART, YDAY, "Get Start of Day"),
-    adjust(TSTART, DATE, "Get Start of Day"),
-    find(FSTEP, "Steps", YSTART, TSTART),
-    details(DSTEP, FSTEP),
-    find(FCAL, "Active Calories", YSTART, TSTART),
-    details(DCAL, FCAL),
+    find(FSTEP, "Steps"),
+    details(VSTEP, FSTEP, "Value"),
+    details(DSTEP, FSTEP, "Start Date"),
+    find(FCAL, "Active Calories"),
+    details(VCAL, FCAL, "Value"),
+    details(DCAL, FCAL, "Start Date"),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": UPLOAD_URL,
@@ -123,8 +103,10 @@ actions = [
         "WFJSONValues": {
             "Value": {
                 "WFDictionaryFieldValueItems": [
-                    json_item("steps", DSTEP, "Details of Health Samples"),
-                    json_item("active_energy_kcal", DCAL, "Details of Health Samples"),
+                    json_item("steps_values", VSTEP, "Details of Health Samples"),
+                    json_item("steps_dates", DSTEP, "Details of Health Samples"),
+                    json_item("active_values", VCAL, "Details of Health Samples"),
+                    json_item("active_dates", DCAL, "Details of Health Samples"),
                 ]
             },
             "WFSerializationType": "WFDictionaryFieldValue",

@@ -107,11 +107,20 @@ export async function healthIngest(env, input) {
     "sleep_total_min, sleep_deep_min, sleep_rem_min, sleep_core_min, resting_hr, hrv_ms, respiratory_rate, spo2, weight_kg, " +
     "workouts_count, raw_json, created_at, updated_at) VALUES " +
     "(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) " +
-    "ON CONFLICT(date) DO UPDATE SET source=excluded.source, steps=excluded.steps, distance_km=excluded.distance_km, " +
-    "active_energy_kcal=excluded.active_energy_kcal, exercise_minutes=excluded.exercise_minutes, stand_hours=excluded.stand_hours, " +
-    "sleep_total_min=excluded.sleep_total_min, sleep_deep_min=excluded.sleep_deep_min, sleep_rem_min=excluded.sleep_rem_min, " +
-    "sleep_core_min=excluded.sleep_core_min, resting_hr=excluded.resting_hr, hrv_ms=excluded.hrv_ms, " +
-    "respiratory_rate=excluded.respiratory_rate, spo2=excluded.spo2, weight_kg=excluded.weight_kg, " +
+    "ON CONFLICT(date) DO UPDATE SET source=excluded.source, steps=COALESCE(excluded.steps, health_daily.steps), " +
+    "distance_km=COALESCE(excluded.distance_km, health_daily.distance_km), " +
+    "active_energy_kcal=COALESCE(excluded.active_energy_kcal, health_daily.active_energy_kcal), " +
+    "exercise_minutes=COALESCE(excluded.exercise_minutes, health_daily.exercise_minutes), " +
+    "stand_hours=COALESCE(excluded.stand_hours, health_daily.stand_hours), " +
+    "sleep_total_min=COALESCE(excluded.sleep_total_min, health_daily.sleep_total_min), " +
+    "sleep_deep_min=COALESCE(excluded.sleep_deep_min, health_daily.sleep_deep_min), " +
+    "sleep_rem_min=COALESCE(excluded.sleep_rem_min, health_daily.sleep_rem_min), " +
+    "sleep_core_min=COALESCE(excluded.sleep_core_min, health_daily.sleep_core_min), " +
+    "resting_hr=COALESCE(excluded.resting_hr, health_daily.resting_hr), " +
+    "hrv_ms=COALESCE(excluded.hrv_ms, health_daily.hrv_ms), " +
+    "respiratory_rate=COALESCE(excluded.respiratory_rate, health_daily.respiratory_rate), " +
+    "spo2=COALESCE(excluded.spo2, health_daily.spo2), " +
+    "weight_kg=COALESCE(excluded.weight_kg, health_daily.weight_kg), " +
     "workouts_count=excluded.workouts_count, raw_json=excluded.raw_json, updated_at=excluded.updated_at"
   ).bind(
     date, source, metrics.steps ?? null, metrics.distance_km ?? null, metrics.active_energy_kcal ?? null,
@@ -133,6 +142,73 @@ export async function healthIngest(env, input) {
   }
 
   return { ok: true, date, metrics_saved: Object.keys(metrics).length, workouts_saved: workouts.length, dropped, analysis_pending: true };
+}
+
+function asArray(v) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string") return v.split(/[,\n;]+/).map((x) => x.trim()).filter(Boolean);
+  return [];
+}
+
+export function sampleDate(v) {
+  if (v instanceof Date) return beijingDate(v.getTime());
+  const s = String(v || "").trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const ts = Date.parse(s);
+    if (Number.isFinite(ts)) return beijingDate(ts);
+  }
+  const m = s.match(/^(\d{4})[-/年、](\d{1,2})[-/月、](\d{1,2})/);
+  if (!m) return null;
+  const p = (n) => (n < 10 ? "0" : "") + n;
+  return m[1] + "-" + p(Number(m[2])) + "-" + p(Number(m[3]));
+}
+
+export function groupSamplesByDate(values, dates) {
+  const vs = asArray(values);
+  const ds = asArray(dates);
+  const n = Math.min(vs.length, ds.length);
+  const out = {};
+  for (let i = 0; i < n; i++) {
+    const date = sampleDate(ds[i]);
+    const value = Number(vs[i]);
+    if (!date || !Number.isFinite(value)) continue;
+    out[date] = (out[date] || 0) + value;
+  }
+  return out;
+}
+
+export async function healthIngestSamples(env, input) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const v = input && typeof input === "object" ? input : {};
+  const steps = groupSamplesByDate(v.steps_values, v.steps_dates);
+  const cal = groupSamplesByDate(v.active_values, v.active_dates);
+  const dates = Array.from(new Set(Object.keys(steps).concat(Object.keys(cal)))).sort();
+  if (!dates.length) {
+    return {
+      ok: false,
+      code: "no_dated_samples",
+      counts: {
+        steps_values: asArray(v.steps_values).length,
+        steps_dates: asArray(v.steps_dates).length,
+        active_values: asArray(v.active_values).length,
+        active_dates: asArray(v.active_dates).length
+      }
+    };
+  }
+  if (v.dry_run === true) {
+    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal };
+  }
+  const results = [];
+  for (const date of dates) {
+    const metrics = {};
+    if (steps[date] !== undefined) metrics.steps = steps[date];
+    if (cal[date] !== undefined) metrics.active_energy_kcal = cal[date];
+    if (!Object.keys(metrics).length) continue;
+    const r = await healthIngest(env, { date, source: "shortcuts-samples", metrics });
+    results.push({ date, ok: !!r.ok, code: r.code || null });
+  }
+  return { ok: true, dates, days: results.length, results };
 }
 
 // ---- Health Auto Export 兼容层 ----

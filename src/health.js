@@ -338,14 +338,14 @@ export async function healthAnalyze(env, input) {
     maxTokens: 700,
     temperature: 0.2,
     timeoutMs: 30000,
-    prefer: "radeon-qwen"
+    prefer: "modelscope-free"
   });
 
   let parsed = r.ok ? parseJson(r.text) : null;
   let degraded = !parsed;
   if (!parsed) parsed = fallbackInsight(day, baseline || {}, weather);
 
-  const insight = normalizeInsight(parsed, day, weather);
+  const insight = normalizeInsight(parsed, day, baseline || {}, weather);
   const id = "HI-" + date + "-" + Date.now().toString(36);
   await env.DB.prepare(
     "INSERT INTO health_insights (id, date, kind, summary, bullets_json, flag, evidence_json, model, provider, created_at) " +
@@ -379,7 +379,10 @@ function buildAnalysisPrompt(day, baseline, week, weather) {
     "1. 只做趋势、相关性和提醒，不做诊断；不说‘你有某病’。",
     "2. 异常只建议休息、调整作息或就医评估；不要给药物建议。",
     "3. 缺失数据不要编；可以说‘这项没有数据’。",
-    "4. 天气只写相关，不写因果。"
+    "4. 天气只写相关，不写因果。",
+    "5. 不要编造目标值、步数目标、热量目标或医学建议；只引用输入里出现的数字和基线。",
+    "6. 如果 baseline_28d.n 小于 7，不要写‘比 28 天均值/超均值’；只说‘历史基线不足’。",
+    "7. 不要用‘达标/超标/目标’这类词，除非输入里明确给出了目标值。"
   ].join("\n");
 }
 
@@ -393,7 +396,11 @@ function parseJson(text) {
   return null;
 }
 
-function num(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
+function num(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
 function fmt(n, unit) {
   const v = num(n);
   if (v === null) return null;
@@ -403,43 +410,46 @@ function fmt(n, unit) {
 export function fallbackInsight(day, baseline, weather) {
   const bullets = [];
   const evidence = [];
+  const hasBaseline = Number(baseline.n) >= 7;
   const sleep = num(day.sleep_total_min), bSleep = num(baseline.sleep_total_min);
   if (sleep !== null) {
-    if (bSleep) {
+    if (hasBaseline && bSleep) {
       const diff = Math.round(sleep - bSleep);
       bullets.push("睡眠 " + fmt(sleep / 60, "h") + "，比 28 日均值" + (diff >= 0 ? "多 " : "少 ") + Math.abs(diff) + " 分钟。");
       evidence.push({ metric: "sleep_total_min", value: sleep, baseline: Math.round(bSleep) });
     } else {
-      bullets.push("睡眠 " + fmt(sleep / 60, "h") + "；还没有足够基线做对比。");
+      bullets.push("睡眠 " + fmt(sleep / 60, "h") + "；历史基线不足。");
     }
   }
   const hr = num(day.resting_hr), bHr = num(baseline.resting_hr);
   if (hr !== null) {
-    if (bHr) {
+    if (hasBaseline && bHr) {
       const diff = Math.round((hr - bHr) * 10) / 10;
       bullets.push("静息心率 " + fmt(hr) + "，比基线" + (diff >= 0 ? "高 " : "低 ") + Math.abs(diff) + "。");
       evidence.push({ metric: "resting_hr", value: hr, baseline: Math.round(bHr * 10) / 10 });
     } else {
-      bullets.push("静息心率 " + fmt(hr) + "。");
+      bullets.push("静息心率 " + fmt(hr) + "；历史基线不足。");
     }
   }
   const steps = num(day.steps), bSteps = num(baseline.steps);
   if (steps !== null) {
-    if (bSteps) {
+    if (hasBaseline && bSteps) {
       const pct = Math.round((steps / bSteps - 1) * 100);
       bullets.push("步数 " + Math.round(steps) + "，比 28 日均值" + (pct >= 0 ? "高 " : "低 ") + Math.abs(pct) + "%。");
       evidence.push({ metric: "steps", value: steps, baseline: Math.round(bSteps) });
     } else {
-      bullets.push("步数 " + Math.round(steps) + "。");
+      bullets.push("步数 " + Math.round(steps) + "；历史基线不足。");
     }
   }
+  const energy = num(day.active_energy_kcal);
+  if (energy !== null) bullets.push("活动热量 " + fmt(energy) + " 千卡。");
   if (weather && weather.precipitation_mm !== null && weather.precipitation_mm !== undefined) {
     bullets.push("天气：降水 " + fmt(weather.precipitation_mm, "mm") + "，只作相关性参考。");
   }
   const flags = [];
-  if (sleep !== null && sleep < 360) flags.push("睡眠不足 6 小时");
-  if (hr !== null && bHr && hr - bHr >= 10) flags.push("静息心率比基线高 10 以上");
-  if (steps !== null && bSteps && steps < bSteps * 0.6) flags.push("步数明显低于基线");
+  if (hasBaseline && sleep !== null && sleep < 360) flags.push("睡眠不足 6 小时");
+  if (hasBaseline && hr !== null && bHr && hr - bHr >= 10) flags.push("静息心率比基线高 10 以上");
+  if (hasBaseline && steps !== null && bSteps && steps < bSteps * 0.6) flags.push("步数明显低于基线");
   return {
     summary: "这是按规则生成的健康日报；模型不可用时仍保留关键数字。",
     bullets: bullets.slice(0, 3),
@@ -448,14 +458,28 @@ export function fallbackInsight(day, baseline, weather) {
   };
 }
 
-function normalizeInsight(parsed, day, weather) {
+function normalizeInsight(parsed, day, baseline, weather) {
   const p = parsed && typeof parsed === "object" ? parsed : {};
-  const bullets = Array.isArray(p.bullets) ? p.bullets.filter((x) => typeof x === "string" && x.trim()).slice(0, 3) : [];
-  const evidence = Array.isArray(p.evidence) ? p.evidence.slice(0, 6) : [];
+  const fallback = fallbackInsight(day, baseline || {}, weather);
+  // 基线不足时，弱模型很容易编“达标/目标/超 28 天均值”；这些句子直接丢弃。
+  const banned = /(达标|超标|目标|28\s*天(平均|均值)|超过?\s*28\s*天)/;
+  const rawBullets = Array.isArray(p.bullets)
+    ? p.bullets.filter((x) => typeof x === "string" && x.trim()).slice(0, 3)
+    : [];
+  const clean = rawBullets.filter((x) => !banned.test(x));
+  const hadBanned = clean.length !== rawBullets.length;
+  let bullets = hadBanned ? fallback.bullets.concat(clean) : clean;
+  bullets = Array.from(new Set(bullets)).slice(0, 3);
+  if (!bullets.length) bullets = fallback.bullets;
+  let summary = String(p.summary || "").trim();
+  if (!summary || banned.test(summary)) summary = bullets[0] || fallback.summary;
+  let flag = String(p.flag || "").trim();
+  if (banned.test(flag)) flag = fallback.flag;
+  const evidence = Array.isArray(p.evidence) ? p.evidence.slice(0, 6) : fallback.evidence;
   return {
-    summary: String(p.summary || (bullets[0] || "健康日报已生成。")).slice(0, 160),
-    bullets: bullets.length ? bullets : (fallbackInsight(day, {}, weather).bullets || []).slice(0, 3),
-    flag: String(p.flag || "").slice(0, 240),
+    summary: summary.slice(0, 160),
+    bullets: bullets.slice(0, 3),
+    flag: flag.slice(0, 240),
     evidence
   };
 }

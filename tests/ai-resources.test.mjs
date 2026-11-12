@@ -222,6 +222,14 @@ t("Workers AI neurons 按官方费率估算", () => {
   assert.equal(llama.state, "exhausted");
 });
 
+t("缺失的睡眠/心率不能冒充 0", () => {
+  const f = fallbackInsight({ steps: 1000, active_energy_kcal: 100 }, {}, {});
+  assert.ok(!f.bullets.some((x) => x.indexOf("睡眠") >= 0));
+  assert.ok(!f.bullets.some((x) => x.indexOf("静息心率") >= 0));
+  assert.ok(f.bullets.some((x) => x.indexOf("步数") >= 0));
+  assert.ok(f.bullets.some((x) => x.indexOf("活动热量") >= 0));
+});
+
 t("健康入库会把数组值求和后再校验", () => {
   const { metrics } = clampHealthMetrics({ steps: [13, 15, 233], active_energy_kcal: [12, 9, 8] });
   assert.equal(metrics.steps, 261);
@@ -257,7 +265,7 @@ t("北京时间日期在 UTC 16:00 切日", () => {
 t("模型不可用时的健康日报仍有数字和提醒", () => {
   const f = fallbackInsight(
     { sleep_total_min: 300, resting_hr: 72, steps: 3000 },
-    { sleep_total_min: 420, resting_hr: 58, steps: 8000 },
+    { sleep_total_min: 420, resting_hr: 58, steps: 8000, n: 28 },
     { precipitation_mm: 5 }
   );
   assert.ok(f.bullets.length >= 3);

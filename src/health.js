@@ -73,7 +73,8 @@ function cleanWorkouts(input) {
 export async function healthIngest(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const body = input && typeof input === "object" ? input : {};
-  const date = String(body.date || "").trim();
+  const rawDate = String(body.date || "").trim();
+  const date = rawDate || beijingDate(Date.now() - 86400000);
   if (!isDate(date)) return { ok: false, code: "invalid_date" };
   const today = beijingDate(Date.now());
   const floor = beijingDate(Date.now() - 14 * 86400000);

@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-# Generate LifeOS健康上传.shortcut (v1: steps + active calories).
+# Generate LifeOS健康上传.shortcut (v2: today's steps + active calories).
 # The output is a binary plist. Import on iPhone, then replace the mobile key.
 
 import plistlib
 from pathlib import Path
 
 DATE = "D1111111-1111-4111-8111-111111111111"
-YDAY = "D2222222-2222-4222-8222-222222222222"
 FDATE = "D3333333-3333-4333-8333-333333333333"
 FSTEP = "S1111111-1111-4111-8111-111111111111"
-DSTEP = "S2222222-2222-4222-8222-222222222222"
 ASTEP = "S3333333-3333-4333-8333-333333333333"
 FCAL = "C1111111-1111-4111-8111-111111111111"
-DCAL = "C2222222-2222-4222-8222-222222222222"
 ACAL = "C3333333-3333-4333-8333-333333333333"
 HTTP = "U1111111-1111-4111-8111-111111111111"
-NOTE = "N1111111-1111-4111-8111-111111111111"
+RESULT = "R1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
     return {"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params}
@@ -55,10 +52,9 @@ def health_filter(kind):
                 },
                 {
                     "Bounded": True,
-                    "Operator": 1001,
+                    "Operator": 1002,
                     "Property": "Start Date",
                     "Removable": False,
-                    "Values": {"Number": 1, "Unit": 16},
                 },
             ],
         },
@@ -71,17 +67,10 @@ def find_health(uuid, kind):
         "WFContentItemFilter": health_filter(kind),
     })
 
-def details(uuid, source_uuid):
-    return action("is.workflow.actions.properties.health.quantity", {
-        "UUID": uuid,
-        "WFContentItemPropertyName": "Value",
-        "WFInput": attachment(source_uuid, "Health Samples"),
-    })
-
 def stats(uuid, source_uuid, op):
     return action("is.workflow.actions.statistics", {
         "UUID": uuid,
-        "WFInput": attachment(source_uuid, "Details of Health Samples"),
+        "WFInput": attachment(source_uuid, "Health Samples"),
         "WFStatisticsOperation": op,
     })
 
@@ -119,31 +108,17 @@ actions = [
         "UUID": DATE,
         "WFDateActionMode": "Current Date",
     }),
-    action("is.workflow.actions.adjustdate", {
-        "UUID": YDAY,
-        "CustomOutputName": "Yesterday",
-        "WFAdjustOffsetPicker": {
-            "Value": {
-                "Operation": "Subtract",
-                "Unit": "Day",
-                "Value": {"Value": {"string": "1"}, "WFSerializationType": "WFTextTokenString"},
-            },
-            "WFSerializationType": "WFTimeOffsetValue",
-        },
-    }),
     action("is.workflow.actions.format.date", {
         "UUID": FDATE,
-        "WFDate": attachment(YDAY, "Yesterday"),
+        "WFDate": attachment(DATE, "Date"),
         "WFDateFormatStyle": "Custom",
         "WFDateFormat": "Custom",
         "WFDateFormatString": "yyyy-MM-dd",
     }),
     find_health(FSTEP, "Steps"),
-    details(DSTEP, FSTEP),
-    stats(ASTEP, DSTEP, "Sum"),
+    stats(ASTEP, FSTEP, "Sum"),
     find_health(FCAL, "Active Calories"),
-    details(DCAL, FCAL),
-    stats(ACAL, DCAL, "Sum"),
+    stats(ACAL, FCAL, "Sum"),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": "https://lifeos-mvp.wanglei-lifeos.workers.dev/m/api/health/ingest",
@@ -164,9 +139,8 @@ actions = [
             "WFSerializationType": "WFDictionaryFieldValue",
         },
     }),
-    action("is.workflow.actions.notification", {
-        "UUID": NOTE,
-        "WFNotificationActionBody": "LifeOS 健康数据已上传",
+    action("is.workflow.actions.showresult", {
+        "Text": token_string(HTTP, "Contents of URL"),
     }),
 ]
 

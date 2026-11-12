@@ -150,6 +150,60 @@ function asArray(v) {
   return [];
 }
 
+// 更贴近健康 App 的优先级：先算 Watch；iPhone 样本只要和任何 Watch 分钟重叠就丢掉，
+// 完全不重叠的 iPhone 步数才补进来。
+export function dedupeBySourceOverlap(values, starts, ends, sources) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const es = asArray(ends);
+  const sr = asArray(sources);
+  const n = Math.min(vs.length, ss.length);
+  const watchMinutes = new Set();
+  const watchByDate = {};
+  const phone = [];
+  for (let i = 0; i < n; i++) {
+    const start = sampleMs(ss[i]);
+    const value = Number(vs[i]);
+    if (start === null || !Number.isFinite(value)) continue;
+    const end = es[i] !== undefined ? sampleMs(es[i]) : null;
+    const duration = end !== null && end > start ? end - start : 60000;
+    const minutes = Math.max(1, Math.min(60, Math.ceil(duration / 60000)));
+    const date = beijingDate(start);
+    const isWatch = /watch/i.test(String(sr[i] || ""));
+    if (isWatch) {
+      watchByDate[date] = (watchByDate[date] || 0) + value;
+      for (let k = 0; k < minutes; k++) watchMinutes.add(Math.floor((start + k * 60000) / 60000));
+    } else {
+      phone.push({ start, value, minutes, date });
+    }
+  }
+  const out = Object.assign({}, watchByDate);
+  for (const p of phone) {
+    let overlaps = false;
+    for (let k = 0; k < p.minutes; k++) {
+      if (watchMinutes.has(Math.floor((p.start + k * 60000) / 60000))) { overlaps = true; break; }
+    }
+    if (!overlaps) out[p.date] = (out[p.date] || 0) + p.value;
+  }
+  return out;
+}
+
+export function sumWatchOnlyByDate(values, starts, sources) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const sr = asArray(sources);
+  const n = Math.min(vs.length, ss.length);
+  const out = {};
+  for (let i = 0; i < n; i++) {
+    if (!/watch/i.test(String(sr[i] || ""))) continue;
+    const date = sampleDate(ss[i]);
+    const value = Number(vs[i]);
+    if (!date || !Number.isFinite(value)) continue;
+    out[date] = (out[date] || 0) + value;
+  }
+  return out;
+}
+
 // Watch 优先、iPhone 只补空档：同一分钟有 Watch 就只用 Watch，没有 Watch 才用 iPhone。
 export function dedupeSamplesBySource(values, starts, ends, sources) {
   const vs = asArray(values);
@@ -266,12 +320,15 @@ export async function healthIngestSamples(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const v = input && typeof input === "object" ? input : {};
   const steps = v.steps_sources
-    ? dedupeSamplesBySource(v.steps_values, v.steps_starts, v.steps_ends, v.steps_sources)
+    ? dedupeBySourceOverlap(v.steps_values, v.steps_starts, v.steps_ends, v.steps_sources)
     : v.steps_starts
       ? dedupeSamplesByDate(v.steps_values, v.steps_starts, v.steps_ends)
       : groupSamplesByDate(v.steps_values, v.steps_dates);
-  const cal = v.active_sources
-    ? dedupeSamplesBySource(v.active_values, v.active_starts, v.active_ends, v.active_sources)
+  const watchCal = v.active_sources
+    ? sumWatchOnlyByDate(v.active_values, v.active_starts, v.active_sources)
+    : null;
+  const cal = watchCal && Object.keys(watchCal).length
+    ? watchCal
     : v.active_starts
       ? dedupeSamplesByDate(v.active_values, v.active_starts, v.active_ends)
       : groupSamplesByDate(v.active_values, v.active_dates);

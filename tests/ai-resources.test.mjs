@@ -8,7 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
-import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource } from "../src/health.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -228,6 +228,16 @@ t("缺失的睡眠/心率不能冒充 0", () => {
   assert.ok(!f.bullets.some((x) => x.indexOf("静息心率") >= 0));
   assert.ok(f.bullets.some((x) => x.indexOf("步数") >= 0));
   assert.ok(f.bullets.some((x) => x.indexOf("活动热量") >= 0));
+});
+
+t("Watch 区间重叠的 iPhone 样本被丢弃", () => {
+  const d = dedupeBySourceOverlap(
+    [10, 15, 5, 4],
+    ["2026-11-11T00:00:10+08:00", "2026-11-11T00:00:20+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00"],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00", "2026-11-11T00:03:00+08:00"],
+    ["王石头的 Apple Watch", "王石头的 iPhone", "王石头的 iPhone", "王石头的 Apple Watch"]
+  );
+  assert.equal(d["2026-11-11"], 19);
 });
 
 t("Watch 优先、iPhone 只补空档", () => {

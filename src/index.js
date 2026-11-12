@@ -6276,7 +6276,19 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/health/ingest" && method === "POST") {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
-        return json(await healthIngest(env, b.value));
+        const v = b.value || {};
+        console.log("health_ingest_shape", JSON.stringify({
+          keys: Object.keys(v).slice(0, 12),
+          date: v.date || null,
+          steps_type: typeof v.steps,
+          steps_len: v.steps == null ? 0 : String(v.steps).length,
+          cal_type: typeof v.active_energy_kcal,
+          cal_len: v.active_energy_kcal == null ? 0 : String(v.active_energy_kcal).length,
+          metrics_keys: v.metrics && typeof v.metrics === "object" ? Object.keys(v.metrics).slice(0, 12) : null
+        }));
+        const r = await healthIngest(env, v);
+        console.log("health_ingest_result", JSON.stringify({ ok: !!r.ok, code: r.code || null, saved: r.metrics_saved || 0 }));
+        return json(r);
       }
       if (path === "/m/api/health/ingest/auto-export" && method === "POST") {
         const b = await readJsonBody(request);

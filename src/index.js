@@ -27,7 +27,7 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
-import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport } from "./health.js";
+import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples } from "./health.js";
 import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
 import { HEALTH_DIAG_B64 } from "./health-diag-shortcut.js";
 import { HEALTH_DIAG2_B64 } from "./health-diag2-shortcut.js";
@@ -6198,6 +6198,11 @@ async function handleRequest(request, env, requestId) {
       const b = await readJsonBody(request);
       if (!b.ok) return err("invalid_json", 400);
       const v = b.value || {};
+      if (v.steps_values !== undefined || v.active_values !== undefined) {
+        const r = await healthIngestSamples(env, v);
+        console.log("health_samples_result", JSON.stringify({ ok: !!r.ok, code: r.code || null, dates: (r.dates || []).length, days: r.days || 0, counts: r.counts || null }));
+        return json(r);
+      }
       console.log("health_ingest_shape", JSON.stringify({
         keys: Object.keys(v).slice(0, 12),
         date: v.date || null,

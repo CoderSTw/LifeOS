@@ -19,22 +19,24 @@ export const MOBILE_MANIFEST = {
   ]
 };
 
+// 品牌标志：开口圆环 + 一枚轨道点（"生活的轨道"），扁平单色蓝，浅底圆角。
+// 自有图形，不抄任何现成 logo；同一图形也用在首页空态。
 export const MOBILE_ICON = [
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">',
-  '<rect width="180" height="180" rx="40" fill="#111827"/>',
-  '<path d="M52 44h18v74h52v18H52z" fill="#f9fafb"/>',
-  '<circle cx="132" cy="52" r="12" fill="#4D6BFE"/>',
+  '<rect width="180" height="180" rx="40" fill="#F6F7F9"/>',
+  '<path d="M115 47A50 50 0 1 0 139 99" fill="none" stroke="#4D6BFE" stroke-width="14" stroke-linecap="round"/>',
+  '<circle cx="135" cy="69" r="10" fill="#4D6BFE"/>',
   '</svg>'
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-10T12:52Z";
+export const MOBILE_BUILD = "2026-11-12T08:22Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -61,26 +63,43 @@ body{
 }
 /* 顶栏 */
 .top{
-  flex:0 0 auto;height:52px;display:flex;align-items:center;justify-content:space-between;
-  padding:0 8px;background:var(--card);border-bottom:1px solid var(--line);
+  flex:0 0 auto;height:58px;display:flex;align-items:center;justify-content:space-between;
+  padding:7px 12px;background:transparent;border-bottom:0;
   position:sticky;top:0;z-index:20;
 }
+#btnSettings{
+  flex:0 0 44px;width:44px;min-width:44px;height:44px;border-radius:50%;background:var(--card);
+  border:1px solid var(--line);box-shadow:0 2px 10px rgba(20,22,28,.06);
+  color:var(--ink);padding:0;display:flex;align-items:center;justify-content:center;
+}
+#btnSettings:active{background:var(--soft)}
+/* 圆钮里的图标不做" inline 图标下移"补偿，否则汉堡线会偏离圆心 */
+#btnSettings svg{transform:none}
 .top h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
-/* 今天：全页唯一主动回报，一行，不占卡片 */
+/* 今天：融入顶部的轻量状态区，无卡片无边框，与页面同底；
+   条数多时内部滚动，绝不挤占对话区。 */
 .today{
   flex:0 0 auto;display:block;
-  padding:8px 16px 8px;background:var(--card);border-bottom:1px solid var(--line);
-  font-size:13px;color:var(--ink2);line-height:1.4;
+  padding:0 20px 6px;background:transparent;border-bottom:0;
+  font-size:12.5px;color:var(--ink3);line-height:1.4;
 }
 .today[hidden]{display:none}
-.today-head{display:flex;align-items:center;gap:8px;min-height:20px}
-.today .tdot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:0 0 auto}
+.today-head{display:flex;align-items:center;gap:7px;min-height:18px}
+.today .tdot{width:5px;height:5px;border-radius:50%;background:var(--blue);opacity:.85;flex:0 0 auto}
 .today[data-doc] .today-head{cursor:pointer}
 .today .td-more{margin-left:auto;color:var(--ink3);font-size:16px;line-height:1}
-.today-items{margin:2px 0 0 14px}
-.ti{display:flex;align-items:baseline;gap:8px;padding:3px 0;cursor:pointer}
-.ti .tt{flex:0 0 auto;color:var(--ink3);font-size:12px;font-variant-numeric:tabular-nums}
-.ti .tx{color:var(--ink2);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.today-items{
+  margin:0 0 0 12px;max-height:min(28vh,220px);overflow-y:auto;
+  scrollbar-width:thin;scrollbar-color:var(--line) transparent;
+}
+.ti{display:flex;align-items:baseline;gap:8px;padding:2.5px 0;cursor:pointer}
+.ti .tt{flex:0 0 auto;color:var(--ink3);font-size:11.5px;font-variant-numeric:tabular-nums}
+.ti .tx{color:var(--ink2);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 滚动条用页面自己的视觉语言 */
+.today-items::-webkit-scrollbar,.chat::-webkit-scrollbar,.drawer-body::-webkit-scrollbar{width:4px}
+.today-items::-webkit-scrollbar-track,.chat::-webkit-scrollbar-track,.drawer-body::-webkit-scrollbar-track{background:transparent}
+.today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(20,22,28,.14);border-radius:99px}
+.today-items::-webkit-scrollbar-thumb:hover,.chat::-webkit-scrollbar-thumb:hover,.drawer-body::-webkit-scrollbar-thumb:hover{background:rgba(20,22,28,.26)}
 #btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
@@ -96,6 +115,8 @@ body{
 }
 .empty{margin:auto;text-align:center;color:var(--ink3);padding:40px 24px}
 .empty .t{font-size:15px;color:var(--ink2);margin:0}
+.empty .brand{width:54px;height:54px;margin:0 auto 16px;display:block;color:var(--blue)}
+#healthNudge:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 20px 8px}
 .msg{display:flex;max-width:100%}
 .msg.user{justify-content:flex-end}
 .msg.ai{justify-content:flex-start}
@@ -137,8 +158,8 @@ body{
 }
 /* 底部输入区 */
 .dock{
-  flex:0 0 auto;background:var(--card);border-top:1px solid var(--line);
-  padding:8px 12px calc(10px + var(--safe-b));
+  flex:0 0 auto;background:transparent;border-top:0;
+  padding:6px 12px calc(10px + var(--safe-b));
 }
 /* 三天版：只留输入框；模型/角色/任务入口收进设置，不在首页出现 */
 .ctrlrow{display:none}
@@ -225,21 +246,26 @@ body{
   content:'⌄';position:absolute;right:5px;top:50%;transform:translateY(-60%);
   font-size:10px;color:var(--ink3);pointer-events:none;
 }
-.composer{display:flex;align-items:flex-end;gap:8px}
+.composer{
+  display:flex;align-items:center;gap:6px;
+  background:var(--card);border:1px solid var(--line);border-radius:26px;
+  box-shadow:0 8px 28px rgba(20,22,28,.08);padding:6px 6px 6px 8px;
+}
 #input{
-  flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--ink);
-  border-radius:20px;padding:10px 14px;font-family:inherit;
+  flex:1;resize:none;border:0;background:transparent;color:var(--ink);
+  border-radius:22px;padding:10px 10px 10px 12px;font-family:inherit;
   /* 必须 >=16px：iOS 对小于 16px 的输入框会自动放大页面 */
   font-size:16px;line-height:1.5;
-  max-height:120px;min-height:40px;outline:none;
+  max-height:120px;min-height:42px;outline:none;
 }
-#input:focus{border-color:var(--blue);background:var(--card)}
+#input:focus{border-color:transparent;background:transparent}
 .send{
-  flex:0 0 auto;width:40px;height:40px;border-radius:50%;border:0;cursor:pointer;
-  background:var(--blue);color:#fff;font-size:18px;line-height:1;
-  display:flex;align-items:center;justify-content:center;
+  flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:0;cursor:pointer;
+  background:var(--blue);color:#fff;margin:0 2px;
+  display:flex;align-items:center;justify-content:center;padding:0;
 }
-.send:disabled{background:#C9D0E3;cursor:default}
+.send svg{width:16px;height:16px;display:block;transform:none}
+.send:disabled{background:var(--soft);color:var(--ink3);cursor:default}
 /* 抽屉 */
 .scrim{
   position:fixed;inset:0;background:rgba(20,22,28,.28);opacity:0;pointer-events:none;
@@ -258,11 +284,85 @@ body{
   z-index:40;display:flex;flex-direction:column;
   box-shadow:-8px 0 24px rgba(20,22,28,.08);
 }
-/* 设置抽屉从左侧滑出：贴左、初始左移 100%、阴影翻到右边 */
-.drawer.left{
-  right:auto;left:0;transform:translateX(-102%);
-  box-shadow:8px 0 24px rgba(20,22,28,.08);
+/* 设置抽屉：推入式（push drawer）。主页面整体右移+微缩+圆角，
+   抽屉从左侧滑入；右滑手势可跟手拖拽，松手按速度吸附。
+   参考 Material navigation drawer / 成熟客户端侧栏的推入变体。 */
+:root{--set-w:min(78vw,300px)}
+#app{
+  position:relative;height:100%;display:flex;flex-direction:row;
+  background:var(--bg);transform-origin:0 50%;
+  transition:transform .42s var(--spring-sheet),border-radius .42s var(--spring-sheet),box-shadow .42s var(--spring-sheet);
 }
+.main-col{flex:1;min-width:0;height:100%;display:flex;flex-direction:column}
+/* 操作轨：窄屏时绝对定位回左上（现状）；外屏时成为右侧竖栏（Apple HIG：折叠态工具栏置侧边） */
+.rail{display:none}
+body:not(.posture-cover):not(.posture-wide) .rail{
+  display:flex;position:absolute;top:7px;left:12px;z-index:21;
+}
+.rail-brand{display:none}
+body{transition:background .42s var(--spring-sheet)}
+body.set-open{background:#E2E6ED}
+body.set-open #app{
+  transform:translateX(var(--set-w)) scale(.92);
+  border-radius:22px;overflow:hidden;
+  box-shadow:0 16px 48px rgba(15,18,28,.22);
+}
+body.dragging #app,body.dragging .drawer.left,body.dragging .scrim{transition:none}
+.drawer.left{
+  right:auto;left:0;width:var(--set-w);max-width:340px;transform:translateX(-102%);
+  box-shadow:8px 0 24px rgba(20,22,28,.08);
+  transition:transform .42s var(--spring-sheet);
+}
+body.set-open .scrim{background:rgba(15,18,28,.16)}
+/* ---- 外屏（折叠态）：左 16:9 内容列 + 右侧操作轨；抽屉镜像为右入、主内容左推 ---- */
+body.posture-cover #app{transform-origin:100% 50%}
+body.posture-cover .main-col{flex:0 0 min(calc(100svh * 9 / 16),calc(100% - 56px));max-width:calc(100% - 56px)}
+body.posture-cover .rail{
+  display:flex;flex:1;min-width:56px;flex-direction:column;align-items:center;
+  padding-top:7px;gap:10px;
+}
+body.posture-cover .rail-brand{
+  display:block;width:22px;height:22px;margin-top:auto;
+  margin-bottom:calc(12px + var(--safe-b));color:var(--ink3);opacity:.75;
+}
+body.posture-cover .drawer.left{
+  left:auto;right:0;transform:translateX(102%);
+  box-shadow:-8px 0 24px rgba(20,22,28,.08);
+}
+body.posture-cover .drawer.left.on{transform:translateX(0)}
+body.posture-cover .drawer-h{flex-direction:row-reverse}
+body.posture-cover.set-open #app{transform:translateX(calc(0px - var(--set-w))) scale(.92)}
+/* ---- 外屏挤窄提示：仅折叠态被 Safari 右侧控件挤窄时出现，可永久关闭（2026-11-12） ---- */
+#duoHint{
+  flex:0 0 auto;display:none;align-items:flex-start;gap:8px;
+  margin:0 12px 8px;padding:8px 10px;border-radius:12px;
+  background:rgba(77,107,254,.08);border:1px solid rgba(77,107,254,.22);
+  font-size:12px;line-height:1.45;color:var(--ink2);
+}
+#duoHint.on{display:flex}
+body:not(.posture-cover) #duoHint{display:none}
+#duoHint .dh-ico{flex:0 0 auto;width:16px;height:16px;margin-top:1px;color:var(--blue)}
+#duoHint .dh-tx{flex:1;min-width:0}
+#duoHint .dh-tx b{color:var(--ink);font-weight:600}
+#duoHint .dh-x{
+  flex:0 0 auto;width:22px;height:22px;margin:-2px -2px 0 0;padding:0;border:0;border-radius:50%;
+  background:transparent;color:var(--ink3);font-size:16px;line-height:1;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+}
+#duoHint .dh-x:active{background:rgba(77,107,254,.14)}
+/* ---- 内屏横屏 / 大窗：常驻左侧栏，推入与手势退场 ---- */
+body.posture-wide #app{margin-left:300px;transform:none!important;border-radius:0!important;box-shadow:none!important}
+body.posture-wide .rail{display:none}
+body.posture-wide .scrim{display:none}
+body.posture-wide .drawer.left{
+  transform:none;width:300px;max-width:300px;box-shadow:none;
+  border-right:1px solid var(--line);z-index:10;
+}
+body.posture-wide #setClose{display:none}
+body.posture-wide .main-col{max-width:760px;margin:0 auto}
+/* ---- 可读行宽：任何姿态下内容不满铺 ---- */
+#chat,.today,#healthNudge{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
+.composer{max-width:760px;margin-left:auto;margin-right:auto}
 .drawer.on{transform:translateX(0)}
 .drawer-h{
   flex:0 0 auto;height:52px;display:flex;align-items:center;justify-content:space-between;
@@ -388,6 +488,10 @@ body{
   border-bottom:1px solid var(--line);font-size:14px;
 }
 .q-row:last-child{border-bottom:0}
+.q-item{padding:8px 0;border-bottom:1px solid var(--line)}
+.q-item:last-child{border-bottom:0}
+.q-item .q-row{padding:0;border-bottom:0}
+.q-sub{margin:2px 0 0 21px;font-size:11.5px;color:var(--ink3);line-height:1.35}
 .q-icon{
   flex:0 0 auto;width:13px;height:13px;display:flex;align-items:center;justify-content:center;
 }
@@ -548,22 +652,70 @@ body{background:var(--bg)}
     --line:rgba(255,255,255,.075); --soft:#232833;
   }
   body{font-weight:300}
+  body.set-open{background:#0B0D11}
+  .today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16)}
   .md th{background:#20252F}
 }
+
+/* ---- 运动微习惯：右轨计数面板 + 今天区图标行（2026-11-12） ---- */
+.rail-btn{
+  flex:0 0 44px;width:44px;min-width:44px;height:44px;border-radius:50%;background:var(--card);
+  border:1px solid var(--line);box-shadow:0 2px 10px rgba(20,22,28,.06);
+  color:var(--ink);padding:0;display:flex;align-items:center;justify-content:center;position:relative;
+}
+.rail-btn:active{background:var(--soft)}
+.rail-btn svg{transform:none;width:22px;height:22px}
+/* 非外屏姿态右轨只留设置：运动/健康走今天区图标行 */
+body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth,body:not(.posture-cover) #exPanel{display:none}
+#btnExercise .ex-done{display:flex;flex-direction:column;align-items:center;line-height:1.05;font-size:13px;font-weight:600;color:var(--blue)}
+#btnExercise .ex-done[hidden]{display:none}
+#btnExercise .ex-done i{font-style:normal;font-size:10px;font-weight:500;color:var(--ink3)}
+.ex-panel{display:flex;flex-direction:column;align-items:center;gap:10px}
+.ex-panel[hidden]{display:none}
+.ex-btn{
+  width:40px;height:40px;border-radius:50%;background:var(--card);border:1px solid var(--line);
+  color:var(--ink);padding:0;display:flex;align-items:center;justify-content:center;position:relative;
+  transition:transform .15s ease;flex:0 0 auto;
+}
+.ex-btn:active{transform:scale(.9)}
+.ex-btn svg{width:22px;height:22px;transform:none}
+.ex-btn .ex-n{
+  position:absolute;top:-5px;right:-7px;min-width:17px;height:17px;border-radius:99px;
+  background:var(--blue);color:#fff;font-size:10px;font-weight:600;line-height:17px;text-align:center;padding:0 4px;
+}
+.ex-btn .ex-n[hidden]{display:none}
+.ex-btn.pop{animation:expop .3s ease}
+@keyframes expop{0%{transform:scale(1)}40%{transform:scale(1.14)}100%{transform:scale(1)}}
+#btnExercise.celebrate{animation:excheer .6s ease}
+@keyframes excheer{0%{transform:scale(1)}35%{transform:scale(1.18)}70%{transform:scale(.96)}100%{transform:scale(1)}}
+.ex-strip{display:flex;align-items:center;gap:10px;padding:2px 20px 8px;flex-wrap:wrap}
+.ex-strip[hidden]{display:none}
+body.posture-cover .ex-strip{display:none}
+.ex-strip-btns{display:flex;gap:10px;align-items:center}
+.ex-strip-btns[hidden]{display:none}
+.ex-strip-done{display:flex;align-items:center;gap:6px;background:none;border:0;padding:0;color:var(--ink3);font-size:12.5px;cursor:pointer}
+.ex-strip-done[hidden]{display:none}
+.ex-strip-done b{color:var(--blue);font-weight:600}
+.ex-hint{font-size:12px;color:var(--ink3)}
+.ex-hint[hidden]{display:none}
 
 </style>
 </head>
 <body>
 
+<div id="app">
+<div class="main-col">
 <header class="top">
-  <button id="btnSettings" class="icon" type="button" aria-label="设置">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9h16M4 15h16"/></svg>
-  </button>
-  <h1>LifeOS</h1>
   <button id="btnTasks" class="icon" type="button" aria-label="任务队列">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.6" cy="7" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="17" r="1.3" fill="currentColor" stroke="none"/></svg>
   </button>
 </header>
+
+<div id="duoHint" role="note">
+  <svg class="dh-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+  <span class="dh-tx"><b>外屏被 Safari 挤窄。</b>添加到主屏幕，或装 Wider / OutSpan 扩展，即可全屏右轨。</span>
+  <button id="duoHintX" class="dh-x" type="button" aria-label="关闭提示">×</button>
+</div>
 
 <div id="today" class="today" hidden>
   <div class="today-head">
@@ -572,6 +724,25 @@ body{background:var(--bg)}
     <span id="todayMore" class="td-more" hidden>›</span>
   </div>
   <div id="todayItems" class="today-items"></div>
+</div>
+
+<div id="exStrip" class="today ex-strip" hidden>
+  <div id="exStripBtns" class="ex-strip-btns">
+    <button class="ex-btn" type="button" data-kind="pushup" aria-label="俯卧撑" title="俯卧撑">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="10" r="1.8"/><path d="M6.6 10.9 15.5 13.2M8.2 11.4V18M15.5 13.2 17.8 18M2.5 18h19"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+    <button class="ex-btn" type="button" data-kind="squat" aria-label="深蹲" title="深蹲">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.2" cy="4.6" r="1.8"/><path d="M12.5 6.6 10 11M10 11h4.6M14.6 11 14 18M11.6 8.2 15.2 9.6M3 18h18"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+    <button class="ex-btn" type="button" data-kind="highknee" aria-label="高抬腿" title="高抬腿">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.3" r="1.8"/><path d="M12 6.3v5.5M12 11.8 11 18M12 11.8h3.6l-.5 3.4M12 8.4 9.2 10.2M12 8.4l2.6-1.6M3.5 18h17"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+  </div>
+  <span id="exHint" class="ex-hint">今天动一下，1 个就算</span>
+  <button id="exStripDone" class="ex-strip-done" type="button" hidden>✓ <b id="exStripDoneText"></b><span id="exStripStreak"></span></button>
 </div>
 
 <div id="healthNudge" class="today" hidden>
@@ -583,8 +754,12 @@ body{background:var(--bg)}
 
 <main id="chat" class="chat">
   <div id="empty" class="empty">
+    <svg class="brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
+      <path d="M115 47A50 50 0 1 0 139 99" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
+      <circle cx="135" cy="69" r="10" fill="currentColor"/>
+    </svg>
     <p class="t">欢迎回来，你的云端大脑已就绪。</p>
-    <button id="emptyGuide" class="link" type="button">第一次用？看怎么用 →</button>
+    <button id="emptyGuide" class="link" type="button">第一次用？看使用说明 →</button>
   </div>
 </main>
 
@@ -602,10 +777,44 @@ body{background:var(--bg)}
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
-    <textarea id="input" rows="1" maxlength="2000" placeholder="说点什么，或问个问题…" enterkeyhint="send"></textarea>
-    <button id="send" class="send" type="button" aria-label="发送">↑</button>
+    <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
+    <button id="send" class="send" type="button" aria-label="发送">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
+    </button>
   </div>
 </div>
+</div><!-- /main-col：内容列，外屏时保持 16:9 -->
+<div class="rail">
+  <div id="exPanel" class="ex-panel" hidden>
+    <button class="ex-btn" type="button" data-kind="pushup" aria-label="俯卧撑" title="俯卧撑">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="10" r="1.8"/><path d="M6.6 10.9 15.5 13.2M8.2 11.4V18M15.5 13.2 17.8 18M2.5 18h19"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+    <button class="ex-btn" type="button" data-kind="squat" aria-label="深蹲" title="深蹲">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.2" cy="4.6" r="1.8"/><path d="M12.5 6.6 10 11M10 11h4.6M14.6 11 14 18M11.6 8.2 15.2 9.6M3 18h18"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+    <button class="ex-btn" type="button" data-kind="highknee" aria-label="高抬腿" title="高抬腿">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.3" r="1.8"/><path d="M12 6.3v5.5M12 11.8 11 18M12 11.8h3.6l-.5 3.4M12 8.4 9.2 10.2M12 8.4l2.6-1.6M3.5 18h17"/></svg>
+      <span class="ex-n" hidden></span>
+    </button>
+  </div>
+  <button id="btnExercise" class="rail-btn" type="button" aria-label="运动">
+    <svg class="ex-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
+    <span class="ex-done" id="exDone" hidden>✓<i id="exDoneN">0</i></span>
+  </button>
+  <button id="btnHealth" class="rail-btn" type="button" aria-label="健康日报">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.7C7.2 17.3 3.5 13.9 3.5 9.9 3.5 7 5.7 5 8.2 5c1.5 0 2.9.7 3.8 1.9C12.9 5.7 14.3 5 15.8 5c2.5 0 4.7 2 4.7 4.9 0 4-3.7 7.4-8.5 10.8z"/></svg>
+  </button>
+  <button id="btnSettings" class="icon" type="button" aria-label="设置">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9h16M4 15h16"/></svg>
+  </button>
+  <svg class="rail-brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
+    <path d="M115 47A50 50 0 1 0 139 99" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="135" cy="69" r="10" fill="currentColor"/>
+  </svg>
+</div>
+</div><!-- /app：推入式抽屉时整体平移的主体 -->
 
 <div id="scrim" class="scrim"></div>
 
@@ -741,17 +950,8 @@ body{background:var(--bg)}
   <div class="drawer-body">
     <div class="set-group">常用</div>
     <div class="fold" id="guideFold">
-      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>怎么用</span><span class="ext" aria-hidden="true">↗</span></button>
+      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>使用说明</span><span class="ext" aria-hidden="true">↗</span></button>
       <div class="fold-body"><div class="fold-inner"><div id="guideBody" class="md"><p class="subtle">加载中…</p></div></div>
-      </div>
-    </div>
-
-    <div class="fold" id="logFold">
-      <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog">
-        <span data-latest="__LIFEOS_LOG_DATE__">升级记录<i id="logDot" class="ndot" hidden></i></span>
-        <span class="ext" aria-hidden="true">↗</span>
-      </button>
-      <div class="fold-body"><div class="fold-inner"><p class="subtle">每次改了什么，用大白话按天记在这儿。</p></div>
       </div>
     </div>
 
@@ -761,19 +961,8 @@ body{background:var(--bg)}
         <span class="caret" aria-hidden="true"></span>
       </button>
       <div class="fold-body"><div class="fold-inner">
-        <div id="quotaList"><p class="quiet">加载中…</p></div>
-      </div>
-      </div>
-    </div>
-
-    <div class="fold" id="freeQuotaFold">
-      <button class="fold-h" type="button" aria-expanded="false">
-        <span>免费额度表</span>
-        <span class="caret" aria-hidden="true"></span>
-      </button>
-      <div class="fold-body"><div class="fold-inner">
-        <p class="subtle">按刷新时间、每日额度和实测角色排班；只统计经过 LifeOS 的调用。</p>
-        <div id="freeQuotaBox"><p class="quiet">加载中…</p></div>
+        <div id="costBox"><p class="quiet">加载中…</p></div>
+        <div id="quotaList" style="margin-top:4px"><p class="quiet">加载中…</p></div>
       </div>
       </div>
     </div>
@@ -787,17 +976,6 @@ body{background:var(--bg)}
         <p class="subtle">每天同步昨天 + 昨晚睡眠；只做趋势、相关性和提醒，不做诊断。</p>
         <button id="healthUpload2" class="mini-btn on" type="button">上传昨天数据</button>
         <div id="healthBox"><p class="quiet">加载中…</p></div>
-      </div>
-      </div>
-    </div>
-
-    <div class="fold" id="costFold">
-      <button class="fold-h" type="button" aria-expanded="false">
-        <span>今日成本</span>
-        <span class="caret" aria-hidden="true"></span>
-      </button>
-      <div class="fold-body"><div class="fold-inner">
-        <div id="costBox"><p class="quiet">加载中…</p></div>
       </div>
       </div>
     </div>
@@ -889,7 +1067,9 @@ body{background:var(--bg)}
       <div class="fold-body"><div class="fold-inner">
         <input id="key" type="password" placeholder="粘贴访问密钥" autocomplete="current-password" autocapitalize="none" spellcheck="false">
         <button id="keySave" class="btn" type="button">保存并连接</button>
+        <button id="keyCopy" class="link" type="button">复制当前手机密钥</button>
         <button id="keyClear" class="link" type="button">清除本机密钥</button>
+        <div id="keyCopyStatus" class="subtle"></div>
       </div>
       </div>
     </div>
@@ -945,6 +1125,10 @@ body{background:var(--bg)}
   var chat = $('chat'), empty = $('empty'), input = $('input'), sendBtn = $('send');
   var taskList = $('taskList'), scrim = $('scrim');
   var taskDrawer = $('taskDrawer'), setDrawer = $('setDrawer');
+  // 底部面板遮罩与当前面板：提前到 DOM 引用区初始化。首屏若直接是内屏宽栏，
+  // applyPosture() 会先调 closeDrawers()→closeSheets()，那时 sheetScrim 若尚未赋值
+  // 会抛 TypeError 并中断整个主初始化（聊天/运动/面板全失效）。2026-11-12 修复。
+  var sheetScrim = $('sheetScrim'), openSheet = null;
 
   var activeKey = '';
   var modelPref = 'auto';
@@ -1044,22 +1228,169 @@ body{background:var(--bg)}
   }
 
   // ---------- 抽屉 ----------
+  function clearDragStyles() {
+    var app = $('app');
+    app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
+    setDrawer.style.transform = '';
+    scrim.style.opacity = ''; scrim.style.pointerEvents = '';
+  }
   function openDrawer(d) {
+    clearDragStyles();
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
+    if (posture() === 'wide') return;   // 内屏横屏：常驻侧栏，无遮罩无推入
     scrim.classList.add('on');
+    if (d === setDrawer) document.body.classList.add('set-open');
   }
   function closeDrawers() {
+    clearDragStyles();
     [taskDrawer, setDrawer].forEach(function (d) {
       d.classList.remove('on');
       d.setAttribute('aria-hidden', 'true');
     });
     scrim.classList.remove('on');
+    document.body.classList.remove('set-open');
     closeSheets();
   }
   scrim.addEventListener('click', closeDrawers);
   $('taskClose').addEventListener('click', closeDrawers);
   $('setClose').addEventListener('click', closeDrawers);
+
+  // ---------- 姿态：narrow 窄屏 / cover 外屏 / wide 内屏横屏 ----------
+  // Apple HIG（iPhone Duo）：折叠态工具栏置侧边、内容保 16:9；展开横屏用常驻侧栏。
+  // 只认视口几何，不嗅探机型；姿态切换只换 class，不重建 DOM（连续性）。
+  // 姿态判定：不依赖 matchMedia 的 aspect-ratio。
+  // iOS Safari 的 media 宽高与 innerWidth 不一致，会把 373×580 的外屏算成窄屏
+  // （2026-11-12 真机反馈后改）。这里直接用 innerWidth + screen 长宽比在 JS 里判，
+  // 和 diag 读到的数一致；MQ_WIDE/MQ_COVER 仅留给诊断浮层做对照，不参与判定。
+  var MQ_WIDE = mql('(min-width:700px)');
+  var MQ_COVER = mql('(orientation:portrait) and (min-width:360px) and (max-width:599px) and (min-aspect-ratio:3/5)');
+  function mql(q) {
+    if (window.matchMedia) return window.matchMedia(q);
+    return { matches: false, addEventListener: function () {}, addListener: function () {} };
+  }
+  function screenAspect() {
+    var sw = (window.screen && window.screen.width) || 0;
+    var sh = (window.screen && window.screen.height) || 0;
+    if (sw > 0 && sh > 0) return sw / sh;
+    return (window.innerWidth || 1) / (window.innerHeight || 1);
+  }
+  function posture() {
+    var w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    if (w >= 700) return 'wide';                                        // 内屏横屏 / 大窗
+    if (w >= 360 && w <= 599 && screenAspect() >= 0.6) return 'cover';  // 折叠外屏（整屏或 Safari 挤窄）
+    return 'narrow';
+  }
+  // 外屏挤窄提示：折叠态且视口明显窄于整屏（Safari 右侧控件占位）时，给一条可永久关闭的全屏指引。
+  // 真机实测：整屏 screen.width=457，Safari 挤窄 innerWidth=373；全屏 PWA/扩展时两者相等 → 不提示。
+  var duoHint = $('duoHint');
+  var duoHintX = $('duoHintX');
+  if (duoHintX) duoHintX.addEventListener('click', function () {
+    try { localStorage.setItem('lifeos_duohint_x', '1'); } catch (e) {}
+    if (duoHint) duoHint.classList.remove('on');
+  });
+  function duoHintUpdate() {
+    if (!duoHint) return;
+    var show = false;
+    try {
+      var sw = (window.screen && window.screen.width) || 0;
+      var dismissed = localStorage.getItem('lifeos_duohint_x') === '1';
+      show = posture() === 'cover' && !dismissed && sw > 0 && window.innerWidth < sw - 40;
+    } catch (e) { show = false; }
+    duoHint.classList.toggle('on', show);
+  }
+  var lastPosture = '';
+  function applyPosture() {
+    var p = posture();
+    lastPosture = p;
+    document.body.classList.toggle('posture-cover', p === 'cover');
+    document.body.classList.toggle('posture-wide', p === 'wide');
+    if (p === 'wide') { closeDrawers(); setDrawer.setAttribute('aria-hidden', 'false'); }
+    else if (!setDrawer.classList.contains('on')) setDrawer.setAttribute('aria-hidden', 'true');
+    exRender();
+    duoHintUpdate();
+  }
+  // 姿态只在窗口尺寸真正变化时重算：iOS 工具栏收放 / 旋转 / 分屏 / 缩放。
+  // matchMedia 的 change 在外屏上不会因 Safari 控件出现而触发，所以不再用它驱动。
+  function reflowPosture() {
+    var p = posture();
+    if (p !== lastPosture) applyPosture();
+    else duoHintUpdate();
+  }
+  window.addEventListener('resize', reflowPosture);
+  window.addEventListener('orientationchange', function () { setTimeout(applyPosture, 260); });
+  if (window.visualViewport && window.visualViewport.addEventListener) {
+    try { window.visualViewport.addEventListener('resize', reflowPosture); } catch (e) {}
+  }
+  applyPosture();
+
+  // ---------- 滑动手势：抽屉从触发钮所在边滑入（空间一致性） ----------
+  // 窄屏/内屏竖：钮在左 → 右滑开、左滑关；外屏：钮在右 → 左滑开、右滑关；
+  // 宽屏常驻侧栏：手势退场。跟手 + 速度吸附不变。
+  (function () {
+    var app = $('app');
+    var sx = 0, sy = 0, lx = 0, lt = 0, vel = 0, mode = null, p = 0;
+    function width() { return Math.min(window.innerWidth * 0.78, 300); }
+    function sign() { return posture() === 'cover' ? -1 : 1; }
+    function blocked() {
+      return busy || posture() === 'wide' ||
+        document.querySelector('.modal.on') || document.querySelector('.sheet.on');
+    }
+    function interactive(t) {
+      return t && t.closest && t.closest('input,textarea,select,button,a,.fold-h');
+    }
+    function paint(prog) {
+      var w = width(), s = sign(), base = s === -1 ? 102 : -102;
+      app.style.transform = 'translateX(' + (s * prog * w).toFixed(1) + 'px) scale(' + (1 - 0.08 * prog).toFixed(4) + ')';
+      app.style.borderRadius = (22 * prog).toFixed(1) + 'px';
+      app.style.boxShadow = prog > 0.02 ? '0 16px 48px rgba(15,18,28,' + (0.22 * prog).toFixed(3) + ')' : 'none';
+      setDrawer.style.transform = 'translateX(' + (base * (1 - prog)).toFixed(2) + '%)';
+      scrim.style.opacity = prog.toFixed(3);
+      scrim.style.pointerEvents = 'none';
+    }
+    document.addEventListener('touchstart', function (e) {
+      if (blocked() || e.touches.length !== 1) { mode = null; return; }
+      var t = e.touches[0];
+      sx = lx = t.clientX; sy = t.clientY; lt = Date.now(); vel = 0; p = 0;
+      mode = 'maybe';
+    }, { passive: true });
+    document.addEventListener('touchmove', function (e) {
+      if (mode === null || mode === 'no' || e.touches.length !== 1) return;
+      var t = e.touches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+      if (mode === 'maybe') {
+        if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.25) {
+          if (Math.abs(dy) > 14) mode = 'no';   // 先竖滑 = 滚动，不接管
+          return;
+        }
+        var open = document.body.classList.contains('set-open'), s = sign();
+        if (!open && dx * s > 0 && !interactive(e.target)) mode = 'open';
+        else if (open && dx * s < 0) mode = 'close';
+        else mode = 'no';
+        if (mode === 'no') return;
+        document.body.classList.add('dragging');
+      }
+      if (e.cancelable) e.preventDefault();
+      var now = Date.now(), dt = now - lt;
+      if (dt > 0) vel = 0.8 * vel + 0.2 * ((t.clientX - lx) / dt);
+      lx = t.clientX; lt = now;
+      var w = width(), s2 = sign();
+      p = mode === 'open' ? Math.max(0, Math.min(1, dx * s2 / w))
+                          : Math.max(0, Math.min(1, 1 + dx * s2 / w));
+      paint(p);
+    }, { passive: false });
+    function finish() {
+      if (mode !== 'open' && mode !== 'close') { mode = null; return; }
+      document.body.classList.remove('dragging');
+      // 位置阈值 + 速度阈值：快扫即使幅度小也吸附到位
+      var s = sign();
+      var goOpen = mode === 'open' ? (p > 0.35 || vel * s > 0.4) : (p > 0.65 && vel * s > -0.4);
+      clearDragStyles();
+      if (goOpen) openDrawer(setDrawer); else closeDrawers();
+      mode = null;
+    }
+    document.addEventListener('touchend', finish, { passive: true });
+    document.addEventListener('touchcancel', finish, { passive: true });
+  })();
 
   // ---------- AI 模式：一枚胶囊开一个面板（模型 + 角色两节） ----------
   // Owner 2026-11-05：五枚等权按钮「抓不住主要矛盾」。
@@ -1099,8 +1430,7 @@ body{background:var(--bg)}
   }
 
   // ---------- 底部面板（AI 模式 / ＋ 共用一套开合） ----------
-  var sheetScrim = $('sheetScrim');
-  var openSheet = null;
+  // sheetScrim / openSheet 已在顶部 DOM 引用区初始化，此处只定义开合逻辑。
   function closeSheets() {
     if (openSheet) { openSheet.classList.remove('on'); openSheet.setAttribute('aria-hidden', 'true'); }
     openSheet = null;
@@ -1394,9 +1724,10 @@ body{background:var(--bg)}
   }
 
   // ---------- 发送 ----------
+  function syncSend() { sendBtn.disabled = busy || !(input.value || '').trim(); }
   function setBusy(on) {
     busy = !!on;
-    sendBtn.disabled = !!on;
+    syncSend();
   }
 
   // 发送：textOverride 用来支持「改判后重发同一句」。
@@ -1413,6 +1744,7 @@ body{background:var(--bg)}
     if (typeof textOverride !== 'string') {
       input.value = '';
       input.style.height = 'auto';
+      syncSend();
       addUser(text);
       pendingOp = 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     }
@@ -1470,7 +1802,9 @@ body{background:var(--bg)}
   input.addEventListener('input', function () {
     this.style.height = 'auto';
     this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+    syncSend();
   });
+  syncSend();
 
   // ---------- 任务抽屉 ----------
   // ---------- 知识层：统一走 /m/api/kit/* ----------
@@ -2514,8 +2848,9 @@ body{background:var(--bg)}
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
-    quotaFold: loadQuota, freeQuotaFold: loadFreeQuotaPlan, healthFold: loadHealthReport, archiveFold: loadArchive,
-    bigFold: loadBigTasks, insightFold: loadInsights, costFold: loadCost,
+    quotaFold: function () { loadCost(); loadQuota(); loadFreeQuotaPlan(); },
+    healthFold: loadHealthReport, archiveFold: loadArchive,
+    bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
   };
@@ -2523,9 +2858,8 @@ body{background:var(--bg)}
     var head = fold.querySelector('.fold-h');
     if (!head) return;
     head.addEventListener('click', function () {
-      // 「怎么用」和「一页小抄」不在抽屉里展开——内容长，直接弹独立窗口
+      // 「使用说明」和「一页小抄」不在抽屉里展开——内容长，直接弹独立窗口
       if (fold.id === 'guideFold') { openGuide(); return; }
-      if (fold.id === 'logFold') { openChangelog(); return; }
       if (fold.id === 'factFold') { openFactsModal(); return; }
       var open = !fold.classList.contains('open');
       fold.classList.toggle('open', open);
@@ -2613,6 +2947,7 @@ body{background:var(--bg)}
     var cache = quotaCacheAll();
 
     QUOTA_PROVIDERS.forEach(function (p) {
+      var item = el('div', 'q-item');
       var row = el('div', 'q-row');
 
       var ico = el('span', 'q-icon');
@@ -2629,9 +2964,12 @@ body{background:var(--bg)}
 
       row.appendChild(dot);
       row.appendChild(state);
-      quotaList.appendChild(row);
+      var sub = el('div', 'q-sub');
+      item.appendChild(row);
+      item.appendChild(sub);
+      quotaList.appendChild(item);
 
-      quotaRows[p.key] = { row: row, dot: dot, state: state };
+      quotaRows[p.key] = { row: row, dot: dot, state: state, sub: sub };
     });
   }
 
@@ -2656,49 +2994,52 @@ body{background:var(--bg)}
     });
   }
 
-  // 免费额度表：每个模型一行，带刷新时间、已用/上限、角色建议与分时段安排。
+  function shortReset(s) {
+    s = String(s || '');
+    var m = s.match(/北京\s*([0-9]{2}:[0-9]{2})/);
+    if (m) return m[1] + ' 重置';
+    m = s.match(/([0-9]{2}:[0-9]{2})/);
+    if (m) return m[1] + ' 重置';
+    return s.replace(/^每日\s*/, '');
+  }
+  function freeQuotaText(m) {
+    var bits = [];
+    if (m.quota_kind === 'calls' && m.limit) bits.push(m.used + '/' + m.limit + ' 次');
+    else if (m.quota_kind === 'neurons' && m.limit) bits.push(m.used + '/' + m.limit + ' neurons');
+    else if (m.quota_kind === 'usage' && m.limit) bits.push(m.used + '/' + m.limit + ' points');
+    else bits.push('已用 ' + m.used + ' 次');
+    if (m.quota_kind === 'calls' || m.quota_kind === 'neurons') {
+      var r = shortReset(m.reset_text);
+      if (r) bits.push(r);
+    } else if (m.state_text && m.state_text !== '可用') {
+      bits.push(m.state_text);
+    }
+    return bits.join(' · ');
+  }
+  // 免费额度不再单独一张表：并进每个模型行的第二行，只留“已用/上限/重置”三项。
   function loadFreeQuotaPlan() {
-    var box = $('freeQuotaBox');
-    box.textContent = '';
-    if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
-    box.appendChild(el('p', 'quiet', '加载中…'));
+    if (!activeKey) return;
     api('/m/api/quota').then(function (d) {
-      box.textContent = '';
       var p = d.free_quota;
-      if (!p) { box.appendChild(el('p', 'subtle', '额度计划暂不可用。')); return; }
-      box.appendChild(el('p', 'subtle', (p.beijing_time || '') + ' · ' + (p.summary || '')));
+      if (!p) return;
+      var by = {};
       (p.models || []).forEach(function (m) {
-        var row = el('div', 'q-row');
-        row.appendChild(el('span', 'q-dot' + (m.state === 'exhausted' || m.state === 'low' ? ' bad' : '')));
-        row.appendChild(el('span', 'q-name', m.display));
-        var amount = m.quota_kind === 'calls' ? (m.used + '/' + m.limit + ' 次')
-          : m.quota_kind === 'neurons' ? (m.used + '/' + m.limit + ' neurons')
-          : m.quota_kind === 'usage' ? (m.used + ' points')
-          : (m.used + ' 次');
-        row.appendChild(el('span', 'q-state', m.state_text + ' · ' + amount));
-        box.appendChild(row);
-        var bits = [m.archive ? '可读档案' : '不读档案', m.reset_text];
-        if (m.rpm) bits.push(m.rpm + ' RPM');
-        if (m.roles && m.roles.length) bits.push('角色：' + m.roles.join('/'));
-        box.appendChild(el('p', 'subtle', bits.join(' · ')));
+        var k = m.provider;
+        if (!k) return;
+        (by[k] = by[k] || []).push(m);
       });
-      if ((p.recommendations || []).length) {
-        box.appendChild(el('p', 'subtle', '建议：'));
-        p.recommendations.forEach(function (r) {
-          box.appendChild(el('p', 'subtle', '· ' + r.task + ' → ' + r.model + '：' + r.reason));
+      Object.keys(quotaRows).forEach(function (k) {
+        var sub = quotaRows[k].sub;
+        if (!sub) return;
+        var ms = by[k] || [];
+        var parts = [];
+        ms.forEach(function (m) {
+          var t = freeQuotaText(m);
+          if (t && parts.indexOf(t) < 0) parts.push(t);
         });
-      }
-      if ((p.time_slots || []).length) {
-        box.appendChild(el('p', 'subtle', '分时段：'));
-        p.time_slots.forEach(function (s) {
-          box.appendChild(el('p', 'subtle', '· ' + s.time + '：' + s.action));
-        });
-      }
-      if (p.archive_policy) box.appendChild(el('p', 'subtle', p.archive_policy));
-    }).catch(function () {
-      box.textContent = '';
-      box.appendChild(el('p', 'subtle', '读取失败，稍后再试。'));
-    });
+        sub.textContent = parts.join(' · ');
+      });
+    }).catch(function () {});
   }
 
   // ---------- 健康：昨日同步提醒、一键上传、日报 ----------
@@ -2782,6 +3123,10 @@ body{background:var(--bg)}
             ' · 睡眠 ' + sleep + ' · 静息心率 ' + (r.resting_hr == null ? '—' : r.resting_hr)));
         });
       }
+      var exLine = el('p', 'subtle', '');
+      exLine.id = 'healthExLine';
+      box.appendChild(exLine);
+      exRender();
     }).catch(function () {
       box.textContent = '';
       box.appendChild(el('p', 'subtle', '健康日报读取失败。'));
@@ -2791,73 +3136,175 @@ body{background:var(--bg)}
   $('healthUpload2').addEventListener('click', openHealthShortcut);
   $('healthLaterBtn').addEventListener('click', function () { $('healthNudge').hidden = true; });
 
-  // ---------- 今日成本 + 分段索引 ----------
-  // 付费预算是 Owner 定的硬口径（每天五毛），所以同时给已花 / 上限 / 剩余 / 近 7 天。
+  // ---------- 运动微习惯：点一下计 1 次，停 3 秒自动存一组（2026-11-12） ----------
+  // 微习惯原则：1 个就算当天达标；达标后按钮变 ✓，可继续点着加练；
+  // 断一天不清零历史、不责备。只存组（北京日期 + 动作 + 次数）。
+  /* EX_SRC_BEGIN */
+  var EX_KINDS = { pushup: '俯卧撑', squat: '深蹲', highknee: '高抬腿' };
+  function exNewState() {
+    return { date: '', done: false, totals: {}, streak: 0, loaded: false, pendingKind: '', pendingReps: 0 };
+  }
+  function exTotal(st) {
+    var t = 0;
+    for (var k in EX_KINDS) t += Number(st.totals[k] || 0);
+    return t + (st.pendingKind ? st.pendingReps : 0);
+  }
+  // 点一下：同动作累加；换动作时把上一组立即交出去存。返回要存的组或 null。
+  function exTapState(st, kind) {
+    var flush = null;
+    if (st.pendingKind && st.pendingKind !== kind && st.pendingReps > 0) {
+      flush = { kind: st.pendingKind, reps: st.pendingReps };
+      st.pendingKind = kind; st.pendingReps = 1;
+    } else if (st.pendingKind === kind) {
+      st.pendingReps += 1;
+    } else {
+      st.pendingKind = kind; st.pendingReps = 1;
+    }
+    return flush;
+  }
+  function exSaved(st, d) {
+    st.date = d.date || st.date;
+    st.done = !!d.done;
+    st.totals = d.totals || {};
+    st.streak = Number(d.streak || 0);
+    st.loaded = true;
+    // 注意：绝不清 pending——存上一组的同时用户可能已开始新一组，
+    // 响应回来把新组清掉就是丢计数（实测真视口验收抓到过这个竞态）。
+    return st;
+  }
+  function exSummaryText(st) {
+    var parts = [];
+    for (var k in EX_KINDS) if (Number(st.totals[k] || 0) > 0) parts.push(EX_KINDS[k] + '×' + st.totals[k]);
+    return parts.join(' · ');
+  }
+  /* EX_SRC_END */
+  var exSt = exNewState();
+  var exTimer = 0, exRetry = 0, exStripOpen = false;
+
+  function exRender() {
+    if (!exSt) return; // applyPosture 首次调用时状态还没初始化
+    var total = exTotal(exSt);
+    var ico = document.querySelector('#btnExercise .ex-ico');
+    if (ico) ico.style.display = exSt.done ? 'none' : '';
+    $('exDone').hidden = !exSt.done;
+    $('exDoneN').textContent = String(total);
+    Array.prototype.forEach.call(document.querySelectorAll('.ex-btn'), function (b) {
+      var k = b.getAttribute('data-kind');
+      var n = Number(exSt.totals[k] || 0) + (exSt.pendingKind === k ? exSt.pendingReps : 0);
+      var badge = b.querySelector('.ex-n');
+      if (badge) { badge.textContent = n > 0 ? String(n) : ''; badge.hidden = n <= 0; }
+    });
+    // 今天区图标行：只在非外屏姿态出现；达标后收成 ✓ 一行，点它可展开加练
+    $('exStrip').hidden = !activeKey || posture() === 'cover';
+    $('exStripBtns').hidden = exSt.done && !exStripOpen;
+    $('exHint').hidden = exSt.done;
+    $('exStripDone').hidden = !exSt.done;
+    if (exSt.done) {
+      $('exStripDoneText').textContent = exSummaryText(exSt) || ('共 ' + total + ' 次');
+      $('exStripStreak').textContent = exSt.streak > 0 ? (' · 连续 ' + exSt.streak + ' 天') : '';
+    }
+    var hl = $('healthExLine');
+    if (hl) hl.textContent = '运动：' + (exSt.done
+      ? (exSummaryText(exSt) + ' · 连续 ' + exSt.streak + ' 天')
+      : '今天还没有练，1 个就算达标');
+  }
+  function exSend(set) {
+    kit('exercise/log', { method: 'POST', body: JSON.stringify({ kind: set.kind, reps: set.reps }) }).then(function (d) {
+      if (d && d.ok) {
+        var firstToday = !exSt.done;
+        exSaved(exSt, d);
+        exRender();
+        if (firstToday && exSt.done) {
+          var btn = $('btnExercise');
+          btn.classList.remove('celebrate');
+          void btn.offsetWidth;
+          btn.classList.add('celebrate');
+          setConn('今天已达标：' + (EX_KINDS[set.kind] || '运动') + '×' + set.reps +
+            (exSt.streak > 1 ? ' · 连续 ' + exSt.streak + ' 天' : ''));
+        }
+      } else {
+        exQueueRetry(set);
+      }
+    }).catch(function () { exQueueRetry(set); });
+  }
+  function exQueueRetry(set) {
+    // 存失败：次数放回待存，5 秒后自动重试，计数不丢
+    if (!exSt.pendingKind) { exSt.pendingKind = set.kind; exSt.pendingReps = set.reps; }
+    else if (exSt.pendingKind === set.kind) { exSt.pendingReps += set.reps; }
+    else { exSt.totals[set.kind] = Number(exSt.totals[set.kind] || 0) + set.reps; }
+    exRender();
+    setConn('运动记录还没存上，自动重试中');
+    clearTimeout(exRetry);
+    exRetry = setTimeout(function () { if (exSt.pendingKind) exFlushPending(); }, 5000);
+  }
+  function exFlushPending() {
+    clearTimeout(exTimer); exTimer = 0;
+    if (!exSt.pendingKind || exSt.pendingReps <= 0) return;
+    var set = { kind: exSt.pendingKind, reps: exSt.pendingReps };
+    exSt.pendingKind = ''; exSt.pendingReps = 0;
+    exRender();
+    exSend(set);
+  }
+  function exTap(kind, btn) {
+    if (!activeKey) { setConn('请先在设置里填访问密钥'); openDrawer(setDrawer); return; }
+    // 跨天保护：页面一直开着到了第二天，状态归零重新来
+    var bjNow = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+    if (exSt.loaded && exSt.date && exSt.date !== bjNow) { exSt = exNewState(); exLoad(); }
+    var flush = exTapState(exSt, kind);
+    if (flush) exSend(flush);
+    clearTimeout(exTimer);
+    exTimer = setTimeout(exFlushPending, 3000);
+    if (btn) { btn.classList.remove('pop'); void btn.offsetWidth; btn.classList.add('pop'); }
+    exRender();
+  }
+  function exLoad() {
+    if (!activeKey) return;
+    kit('exercise/today').then(function (d) {
+      if (d && d.ok) { exSaved(exSt, d); exRender(); }
+    }).catch(function () { /* 表还没建好时不打扰 */ });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.ex-btn'), function (b) {
+    b.addEventListener('click', function () { exTap(b.getAttribute('data-kind'), b); });
+  });
+  $('btnExercise').addEventListener('click', function () {
+    var p = $('exPanel');
+    p.hidden = !p.hidden;
+  });
+  $('exStripDone').addEventListener('click', function () {
+    exStripOpen = !exStripOpen;
+    exRender();
+  });
+  // 健康钮：直接打开设置抽屉里的健康日报（设置里的入口不动）
+  $('btnHealth').addEventListener('click', function () {
+    $('key').value = activeKey;
+    var fold = $('healthFold');
+    if (!fold.classList.contains('open')) {
+      fold.classList.add('open');
+      var h = fold.querySelector('.fold-h');
+      if (h) h.setAttribute('aria-expanded', 'true');
+      loadHealthReport();
+    }
+    openDrawer(setDrawer);
+    setTimeout(function () {
+      if (fold.scrollIntoView) fold.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 460);
+  });
+
+  // ---------- 今日成本：只留一行，和模型额度同一个面板 ----------
   function loadCost() {
     var box = $('costBox'); box.textContent = '';
     if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
     api('/m/api/cost').then(function (c) {
+      box.textContent = '';
       var spent = Number(c.spent_today_rmb || 0), limit = Number(c.budget_rmb || 0.5);
       var head = el('div', 'krow');
-      head.appendChild(el('div', 'kmain', '今日付费 ' + spent.toFixed(2) + ' 元 / 上限 ' + limit.toFixed(2) + ' 元'));
-      head.appendChild(el('div', 'knum', Math.round((c.used_ratio || 0) * 100) + '%'));
+      head.appendChild(el('div', 'kmain', '今日 ¥' + spent.toFixed(2) + ' / ¥' + limit.toFixed(2)));
+      head.appendChild(el('div', 'knum', (c.calls_today || 0) + ' 次'));
       box.appendChild(head);
-      box.appendChild(el('p', 'subtle', '剩 ' + Number(c.remaining_rmb || 0).toFixed(2) +
-        ' 元 · 今天调用 ' + (c.calls_today || 0) + ' 次（成功 ' + (c.ok_today || 0) + '）' +
-        (c.paid_allowed ? '' : ' · 已到上限，只走免费模型')));
-      var t = (c.trend7 || []).map(function (x) {
-        return String(x.date).slice(5) + ' ' + Number(x.spent).toFixed(2);
-      });
-      if (t.length) box.appendChild(el('p', 'subtle', '近 7 天：' + t.join(' · ')));
-      if ((c.by_provider || []).length) {
-        box.appendChild(el('p', 'subtle', '按家：' + c.by_provider.map(function (b) {
-          return b.provider + ' ' + b.n + ' 次';
-        }).join(' · ')));
-      }
-      var q = c.d1 || null;
-      if (q) {
-        box.appendChild(el('p', 'subtle', 'D1 额度（北京 ' + q.day + '）：批量写入 ' +
-          q.bulk_rows_written + ' / ' + q.bulk_rows_cap + ' 行，剩 ' + q.bulk_rows_left +
-          ' 行；免费档硬上限 写 ' + (q.d1_free_caps.rows_written_per_day / 10000) + ' 万行、读 ' +
-          (q.d1_free_caps.rows_read_per_day / 10000) + ' 万行/天'));
-      }
-      if (c.d1) {
-        var d = c.d1;
-        box.appendChild(el('p', 'subtle', 'D1 额度（北京 ' + d.day + '）：批量写入 ' +
-          d.bulk_rows_written + ' / ' + d.bulk_rows_cap + ' 行，还剩 ' + d.bulk_rows_left +
-          ' 行。免费档硬上限：写 10 万行/天、读 500 万行/天。'));
-      }
-      box.appendChild(el('p', 'subtle', c.note || ''));
-    }).catch(function (e) { box.appendChild(el('p', 'subtle', '成本读不到：' + (e && e.message))); });
-
-    kit('index/status').then(function (st) {
-      if (st && st.enabled === false) {
-        // 分段索引默认关着：检索靠关键词密度 + 已读正文里的分段定位，不再占 D1 额度
-        box.appendChild(el('p', 'subtle', st.note || '分段索引未启用（默认）。'));
-        return;
-      }
-      if (st && st.error === 'read_unavailable') {
-        box.appendChild(el('p', 'subtle', '分段索引状态今天读不出来（多半是数据库当日额度用尽），索引本身没有丢。'));
-        return;
-      }
-      var row = el('div', 'krow');
-      row.appendChild(el('div', 'kmain', '分段索引 ' + (st.coverage || 0) + '%（' +
-        (st.indexed_docs || 0) + '/' + (st.total_docs || 0) + ' 篇 · ' + (st.chunks || 0) + ' 段）'));
-      box.appendChild(row);
-      if ((st.pending_docs || 0) > 0) {
-        var btn = el('button', 'mini-btn', '再建一批');
-        btn.type = 'button';
-        btn.addEventListener('click', function () {
-          btn.disabled = true; btn.textContent = '建索引中…';
-          post('index/build', { max_chunks: 400 }).then(function (d) {
-            btn.disabled = false;
-            btn.textContent = (d && d.done) ? '已建完' : '继续建';
-            loadCost();
-          }).catch(function () { btn.disabled = false; btn.textContent = '再建一批'; loadCost(); });
-        });
-        box.appendChild(btn);
-      }
-    }).catch(function () {});
+    }).catch(function () {
+      box.textContent = '';
+      box.appendChild(el('p', 'quiet', '成本读不到'));
+    });
   }
 
   $('btnSettings').addEventListener('click', function () {
@@ -2881,6 +3328,24 @@ body{background:var(--bg)}
     try { localStorage.setItem(KEY_STORE, v); } catch (e) {}
     connect();
     loadQuota();
+    loadHealthStatus();
+    exLoad();
+  });
+
+  $('keyCopy').addEventListener('click', function () {
+    var k = activeKey || '';
+    try { k = localStorage.getItem(KEY_STORE) || k; } catch (e) {}
+    if (!k) { $('keyCopyStatus').textContent = '本机还没有密钥，请先输入并保存。'; return; }
+    var done = function () {
+      $('keyCopyStatus').textContent = '已复制。粘贴到快捷指令的 Authorization 里，前面保留 Bearer 和一个空格。';
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(k).then(done).catch(function () {
+        $('keyCopyStatus').textContent = '复制失败，请长按密钥输入框手动复制。';
+      });
+    } else {
+      $('keyCopyStatus').textContent = '复制失败，请长按密钥输入框手动复制。';
+    }
   });
 
   $('keyClear').addEventListener('click', function () {
@@ -3065,8 +3530,9 @@ body{background:var(--bg)}
 
   // ---------- 界面编排：顺序与显示存在云端，改样子不用部署 ----------
   var PANEL_DEFS = [
-    ['guideFold', '怎么用'], ['logFold', '升级记录'], ['quotaFold', '模型额度'], ['freeQuotaFold', '免费额度表'], ['healthFold', '健康日报'], ['archiveFold', '档案库'], ['uploadFold', '数据增补'],
-    ['bigFold', '后台任务'], ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
+    ['guideFold', '使用说明'], ['quotaFold', '模型额度'], ['healthFold', '健康日报'],
+    ['archiveFold', '档案库'], ['uploadFold', '数据增补'], ['bigFold', '后台任务'],
+    ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
     ['timelineFold', '时间线'], ['exportFold', '带走我的数据'], ['moduleFold', '模块开关'],
     ['uiFold', '界面编排'], ['keyFold', '访问密钥']
   ];
@@ -3076,7 +3542,7 @@ body{background:var(--bg)}
   // 结果三个分组标题被挤到前面连成一串、条目全平铺在后面（Owner 截图圈出的那块）。
   var GROUP_NODES = Array.prototype.slice.call($('setDrawer').querySelectorAll('.set-group'));
   var PANEL_GROUPS = [
-    ['常用', ['guideFold', 'logFold', 'quotaFold', 'freeQuotaFold', 'healthFold', 'costFold']],
+    ['常用', ['guideFold', 'quotaFold', 'healthFold']],
     ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
     ['事实与洞察', ['factFold', 'insightFold', 'timelineFold', 'exportFold']],
     ['界面与接入', ['moduleFold', 'uiFold', 'keyFold']]
@@ -3155,9 +3621,18 @@ body{background:var(--bg)}
   }
   function loadUiConfig() {
     kit('ui-config').then(function (d) {
-      var cfg = d.config && d.config.panels;
-      panelCfg = cfg && cfg.length ? cfg : PANEL_DEFS.map(function (x) {
-        return { id: x[0], name: x[1], visible: true, open: false };
+      var defs = {};
+      PANEL_DEFS.forEach(function (x) { defs[x[0]] = x[1]; });
+      var cfg = (d.config && d.config.panels) || [];
+      var seen = {};
+      // 云端旧编排里可能还有已合并/删除的条目（升级记录、免费额度表、今日成本）；
+      // 这里只保留当前真实存在的 fold，名字以当前定义为准。
+      panelCfg = cfg.filter(function (p) { return p && defs[p.id]; }).map(function (p) {
+        seen[p.id] = true;
+        return { id: p.id, name: defs[p.id], visible: p.visible !== false, open: p.open === true };
+      });
+      PANEL_DEFS.forEach(function (x) {
+        if (!seen[x[0]]) panelCfg.push({ id: x[0], name: x[1], visible: true, open: false });
       });
       applyPanels(); renderUiPanels();
     }).catch(function () {});
@@ -3165,7 +3640,7 @@ body{background:var(--bg)}
 
   // 使用指南：云端优先，取不到就用页面自带兜底（没填密钥也能看）
   var GUIDE_FALLBACK = [
-    '# 怎么用（精简版）',
+    '# 使用说明（精简版）',
     '',
     '完整手册存在云端，数据库当天额度用完了读不出来，先给你一份不联网也能看的。',
     '',
@@ -3180,7 +3655,7 @@ body{background:var(--bg)}
     '3. **改判**：每条回答上面那行「我理解成…」，点一下能改成查档案 / 记一笔 / 聊观点 / 派任务。',
     '',
     '## 设置里（左上角 ☰）',
-    '- **常用**：怎么用、升级记录、模型额度、今日成本（含 D1 今天还剩多少行额度）。',
+    '- **常用**：使用说明、模型额度（含今日成本与免费额度）、健康日报。',
     '- **档案与数据**：档案库、数据增补、后台任务。',
     '- **事实与洞察**：一页小抄（可回滚旧版本）、模型洞察、时间线、带走我的数据。',
     '- **界面与接入**：模块开关、界面编排、访问密钥。',
@@ -3295,11 +3770,155 @@ body{background:var(--bg)}
     }, 2500);
   }
 
+  // ---------- 诊断浮层（?diag=1 门控；正常访问完全不加载、零副作用）----------
+  // 用途：在 iPhone Duo 外屏真机上量真实视口 / safe-area / display-mode / 姿态 / 分段，
+  // 不再靠猜宽度定姿态。自包含 IIFE + 独立注入样式，不动正常 UI；可复制/刷新/关闭。
+  (function () {
+    var loc = window.location || {};
+    var q = loc.search || '', h = loc.hash || '';
+    if (q.indexOf('diag=1') < 0 && h.indexOf('diag') < 0) return;
+
+    var st = document.createElement('style');
+    st.textContent = '#diagBox{position:fixed;left:8px;bottom:8px;z-index:99999;width:min(92vw,380px);max-height:64vh;display:flex;flex-direction:column;background:#14161C;color:#E8EAF0;border:1px solid #2A2E3A;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.45);font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}'
+      + '#diagBox .dh{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #2A2E3A;background:#1B1E27}'
+      + '#diagBox .dh b{flex:1;font-size:12px;color:#7C93FF;letter-spacing:.3px}'
+      + '#diagBox .dh button{border:1px solid #33384A;background:#232734;color:#E8EAF0;border-radius:7px;padding:3px 9px;font:inherit;cursor:pointer}'
+      + '#diagBox .dh button:active{background:#2E3342}'
+      + '#diagBox .db{flex:1;overflow:auto;padding:8px 10px}'
+      + '#diagBox .db div{margin:1px 0}'
+      + '#diagBox .db::-webkit-scrollbar{width:8px}'
+      + '#diagBox .db::-webkit-scrollbar-track{background:#1B1E27}'
+      + '#diagBox .db::-webkit-scrollbar-thumb{background:#3A4152;border-radius:4px}'
+      + '#diagBox .db::-webkit-scrollbar-thumb:hover{background:#4D6BFE}'
+      + '#diagBox .k{color:#8A93A6}#diagBox .v{color:#E8EAF0;word-break:break-word}#diagBox .hi{color:#7C93FF;font-weight:600}'
+      + '#diagToast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:100000;background:#22A06B;color:#fff;padding:6px 14px;border-radius:8px;font:12px var(--ui);opacity:0;transition:opacity .2s;pointer-events:none}';
+    document.head.appendChild(st);
+
+    function mq(q) { try { return (window.matchMedia && matchMedia(q).matches) ? 'Y' : 'N'; } catch (e) { return '?'; } }
+    function probeSafe() {
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left)';
+      document.body.appendChild(d);
+      var c = getComputedStyle(d);
+      var r = [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft];
+      document.body.removeChild(d);
+      return r;
+    }
+    function dm() {
+      var modes = ['standalone', 'fullscreen', 'minimal-ui', 'browser'];
+      for (var i = 0; i < modes.length; i++) if (mq('(display-mode: ' + modes[i] + ')') === 'Y') return modes[i];
+      if (navigator.standalone) return 'standalone(navigator)';
+      return 'browser?';
+    }
+    function segs() {
+      var s = (window.visualViewport && window.visualViewport.segments) || (window.viewport && window.viewport.segments);
+      if (!s) return 'unsupported';
+      try {
+        var out = [];
+        for (var i = 0; i < s.length; i++) out.push(Math.round(s[i].width) + 'x' + Math.round(s[i].height) + '@' + Math.round(s[i].left) + ',' + Math.round(s[i].top));
+        return s.length + ' [' + out.join(' | ') + ']';
+      } catch (e) { return 'err'; }
+    }
+    function dp() {
+      var d = navigator.devicePosture;
+      if (!d) return 'unsupported';
+      try { return (d.type || '?') + (d.angle != null ? ' ' + d.angle + 'deg' : ''); } catch (e) { return 'err'; }
+    }
+    function postureInfo() {
+      var p = (typeof posture === 'function') ? posture() : '?';
+      var w = (typeof MQ_WIDE !== 'undefined' && MQ_WIDE.matches) ? 'Y' : 'N';
+      var c = (typeof MQ_COVER !== 'undefined' && MQ_COVER.matches) ? 'Y' : 'N';
+      var ar = (typeof screenAspect === 'function') ? screenAspect().toFixed(3) : '?';
+      return p + '  (JS: inW' + (window.innerWidth || 0) + ' sAR' + ar + ' · MQ wide:' + w + ' cover:' + c + ')';
+    }
+    function snap() {
+      var vv = window.visualViewport || {};
+      var so = screen.orientation || {};
+      var sa = probeSafe();
+      var bm = document.querySelector('meta[name=lifeos-build]');
+      var orient = so.type || (mq('(orientation:portrait)') === 'Y' ? 'portrait' : 'landscape');
+      return [
+        ['build', bm ? bm.content : '?'],
+        ['time', new Date().toISOString()],
+        ['display-mode', dm()],
+        ['innerW×H', innerWidth + ' × ' + innerHeight],
+        ['aspect', (innerWidth / Math.max(1, innerHeight)).toFixed(3)],
+        ['outerW×H', outerWidth + ' × ' + outerHeight],
+        ['clientW×H', document.documentElement.clientWidth + ' × ' + document.documentElement.clientHeight],
+        ['screen', screen.width + ' × ' + screen.height + '  avail ' + screen.availWidth + '×' + screen.availHeight],
+        ['DPR', String(devicePixelRatio)],
+        ['orientation', orient + (so.angle != null ? ' ' + so.angle + 'deg' : '')],
+        ['visualViewport', Math.round(vv.width || 0) + '×' + Math.round(vv.height || 0) + '  scale=' + (vv.scale || 1) + '  off=' + Math.round(vv.offsetLeft || 0) + ',' + Math.round(vv.offsetTop || 0)],
+        ['safe T/R/B/L', sa.join(' / ')],
+        ['posture()', postureInfo()],
+        ['devicePosture', dp()],
+        ['segments', segs()],
+        ['horiz-seg:2', mq('(horizontal-viewport-segments: 2)')],
+        ['vert-seg:2', mq('(vertical-viewport-segments: 2)')],
+        ['posture:folded', mq('(device-posture: folded)')],
+        ['UA', navigator.userAgent]
+      ];
+    }
+    function text() {
+      var a = snap(), out = '';
+      for (var i = 0; i < a.length; i++) out += a[i][0] + ': ' + a[i][1] + '\n';
+      return out;
+    }
+
+    var box = document.createElement('div'); box.id = 'diagBox';
+    var dh = document.createElement('div'); dh.className = 'dh';
+    var title = document.createElement('b'); title.textContent = 'LifeOS 诊断';
+    var bCopy = document.createElement('button'); bCopy.textContent = '复制';
+    var bRef = document.createElement('button'); bRef.textContent = '刷新';
+    var bClose = document.createElement('button'); bClose.textContent = '关闭';
+    dh.appendChild(title); dh.appendChild(bCopy); dh.appendChild(bRef); dh.appendChild(bClose);
+    var db = document.createElement('div'); db.className = 'db';
+    box.appendChild(dh); box.appendChild(db); document.body.appendChild(box);
+
+    function render() {
+      var a = snap(); db.textContent = '';
+      for (var i = 0; i < a.length; i++) {
+        var line = document.createElement('div');
+        var k = document.createElement('span'); k.className = 'k'; k.textContent = a[i][0] + ': ';
+        var hot = (a[i][0] === 'posture()' || a[i][0] === 'innerW×H' || a[i][0] === 'display-mode' || a[i][0] === 'safe T/R/B/L');
+        var v = document.createElement('span'); v.className = hot ? 'v hi' : 'v'; v.textContent = a[i][1];
+        line.appendChild(k); line.appendChild(v); db.appendChild(line);
+      }
+    }
+    function toast(msg) {
+      var t = document.createElement('div'); t.id = 'diagToast'; t.textContent = msg; document.body.appendChild(t);
+      requestAnimationFrame(function () { t.style.opacity = '1'; });
+      setTimeout(function () { t.style.opacity = '0'; setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 250); }, 1200);
+    }
+    bCopy.addEventListener('click', function () {
+      var s = text();
+      function fb() {
+        var ta = document.createElement('textarea'); ta.value = s; ta.style.cssText = 'position:fixed;opacity:0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); toast('已复制，粘贴给我'); } catch (e) { toast('复制失败，请截图'); }
+        document.body.removeChild(ta);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).then(function () { toast('已复制，粘贴给我'); }, fb); else fb();
+    });
+    bRef.addEventListener('click', render);
+    bClose.addEventListener('click', function () {
+      if (box.parentNode) box.parentNode.removeChild(box);
+      if (st.parentNode) st.parentNode.removeChild(st);
+      window.removeEventListener('resize', render);
+      if (window.visualViewport) visualViewport.removeEventListener('resize', render);
+    });
+    window.addEventListener('resize', render);
+    window.addEventListener('orientationchange', function () { setTimeout(render, 220); });
+    if (window.visualViewport) visualViewport.addEventListener('resize', render);
+    render();
+  })();
+
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
     loadToday();
     loadHealthStatus();
+    exLoad();
     setTimeout(pullSession, 1200);
   } else {
     setConn('未连接，请先输入访问密钥');

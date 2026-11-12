@@ -222,6 +222,14 @@ t("Workers AI neurons 按官方费率估算", () => {
   assert.equal(llama.state, "exhausted");
 });
 
+t("健康入库会把数组值求和后再校验", () => {
+  const { metrics } = clampHealthMetrics({ steps: [13, 15, 233], active_energy_kcal: [12, 9, 8] });
+  assert.equal(metrics.steps, 261);
+  assert.equal(metrics.active_energy_kcal, 29);
+  const empty = clampHealthMetrics({ steps: [] });
+  assert.equal(empty.metrics.steps, undefined);
+});
+
 t("健康入库会丢掉越界值并保留合法值", () => {
   const { metrics, dropped } = clampHealthMetrics({
     steps: -5,

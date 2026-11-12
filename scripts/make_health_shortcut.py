@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-# Generate LifeOS健康上传.shortcut (v2: today's steps + active calories).
-# The output is a binary plist. Import on iPhone, then replace the mobile key.
-
+# Generate LifeOS健康上传.shortcut (v3: send value lists, server sums).
 import plistlib
 from pathlib import Path
 
-DATE = "D1111111-1111-4111-8111-111111111111"
-FDATE = "D3333333-3333-4333-8333-333333333333"
 FSTEP = "S1111111-1111-4111-8111-111111111111"
-ASTEP = "S3333333-3333-4333-8333-333333333333"
+DSTEP = "S2222222-2222-4222-8222-222222222222"
 FCAL = "C1111111-1111-4111-8111-111111111111"
-ACAL = "C3333333-3333-4333-8333-333333333333"
+DCAL = "C2222222-2222-4222-8222-222222222222"
 HTTP = "U1111111-1111-4111-8111-111111111111"
-RESULT = "R1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
     return {"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params}
@@ -25,10 +20,7 @@ def attachment(uuid, name):
 
 def token_string(uuid, name):
     return {
-        "Value": {
-            "string": "\ufffc",
-            "attachmentsByRange": {"{0, 1}": output(uuid, name)},
-        },
+        "Value": {"string": "\ufffc", "attachmentsByRange": {"{0, 1}": output(uuid, name)}},
         "WFSerializationType": "WFTextTokenString",
     }
 
@@ -43,82 +35,55 @@ def health_filter(kind):
                     "Operator": 4,
                     "Property": "Type",
                     "Removable": False,
-                    "Values": {
-                        "Enumeration": {
-                            "Value": kind,
-                            "WFSerializationType": "WFStringSubstitutableState",
-                        }
-                    },
+                    "Values": {"Enumeration": {"Value": kind, "WFSerializationType": "WFStringSubstitutableState"}},
                 },
                 {
                     "Bounded": True,
-                    "Operator": 1002,
+                    "Operator": 1001,
                     "Property": "Start Date",
                     "Removable": False,
+                    "Values": {"Number": 1, "Unit": 16},
                 },
             ],
         },
         "WFSerializationType": "WFContentPredicateTableTemplate",
     }
 
-def find_health(uuid, kind):
+def find(uuid, kind):
     return action("is.workflow.actions.filter.health.quantity", {
         "UUID": uuid,
         "WFContentItemFilter": health_filter(kind),
     })
 
-def stats(uuid, source_uuid, op):
-    return action("is.workflow.actions.statistics", {
+def details(uuid, source):
+    return action("is.workflow.actions.properties.health.quantity", {
         "UUID": uuid,
-        "WFInput": attachment(source_uuid, "Health Samples"),
-        "WFStatisticsOperation": op,
+        "WFContentItemPropertyName": "Value",
+        "WFInput": attachment(source, "Health Samples"),
     })
 
 def json_item(key, uuid, name):
     return {
         "WFItemType": 0,
-        "WFKey": {
-            "Value": {"string": key},
-            "WFSerializationType": "WFTextTokenString",
-        },
+        "WFKey": {"Value": {"string": key}, "WFSerializationType": "WFTextTokenString"},
         "WFValue": token_string(uuid, name),
     }
 
 def header_item(key, value):
     return {
         "WFItemType": 0,
-        "WFKey": {
-            "Value": {"string": key},
-            "WFSerializationType": "WFTextTokenString",
-        },
-        "WFValue": {
-            "Value": {"string": value},
-            "WFSerializationType": "WFTextTokenString",
-        },
+        "WFKey": {"Value": {"string": key}, "WFSerializationType": "WFTextTokenString"},
+        "WFValue": {"Value": {"string": value}, "WFSerializationType": "WFTextTokenString"},
     }
 
 def header_dict(items):
-    return {
-        "Value": {"WFDictionaryFieldValueItems": items},
-        "WFSerializationType": "WFDictionaryFieldValue",
-    }
+    return {"Value": {"WFDictionaryFieldValueItems": items}, "WFSerializationType": "WFDictionaryFieldValue"}
 
 actions = [
-    action("is.workflow.actions.date", {
-        "UUID": DATE,
-        "WFDateActionMode": "Current Date",
-    }),
-    action("is.workflow.actions.format.date", {
-        "UUID": FDATE,
-        "WFDate": attachment(DATE, "Date"),
-        "WFDateFormatStyle": "Custom",
-        "WFDateFormat": "Custom",
-        "WFDateFormatString": "yyyy-MM-dd",
-    }),
-    find_health(FSTEP, "Steps"),
-    stats(ASTEP, FSTEP, "Sum"),
-    find_health(FCAL, "Active Calories"),
-    stats(ACAL, FCAL, "Sum"),
+    find(FSTEP, "Steps"),
+    details(DSTEP, FSTEP),
+    find(FCAL, "Active Calories"),
+    details(DCAL, FCAL),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": "https://lifeos-mvp.wanglei-lifeos.workers.dev/m/api/health/ingest",
@@ -131,17 +96,14 @@ actions = [
         "WFJSONValues": {
             "Value": {
                 "WFDictionaryFieldValueItems": [
-                    json_item("date", FDATE, "Formatted Date"),
-                    json_item("steps", ASTEP, "Statistics"),
-                    json_item("active_energy_kcal", ACAL, "Statistics"),
+                    json_item("steps", DSTEP, "Details of Health Samples"),
+                    json_item("active_energy_kcal", DCAL, "Details of Health Samples"),
                 ]
             },
             "WFSerializationType": "WFDictionaryFieldValue",
         },
     }),
-    action("is.workflow.actions.showresult", {
-        "Text": token_string(HTTP, "Contents of URL"),
-    }),
+    action("is.workflow.actions.showresult", {"Text": token_string(HTTP, "Contents of URL")}),
 ]
 
 root = {
@@ -150,10 +112,7 @@ root = {
     "WFWorkflowClientRelease": "26A0000a",
     "WFWorkflowMinimumClientVersion": 900,
     "WFWorkflowMinimumClientVersionString": "900",
-    "WFWorkflowIcon": {
-        "WFWorkflowIconGlyphNumber": 61440,
-        "WFWorkflowIconStartColor": 4282601983,
-    },
+    "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 4282601983},
     "WFWorkflowName": "LifeOS健康上传",
     "WFWorkflowImportQuestions": [],
     "WFWorkflowTypes": [],

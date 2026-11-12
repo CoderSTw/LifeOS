@@ -41,7 +41,12 @@ export function clampHealthMetrics(input) {
   const dropped = [];
   for (const key of Object.keys(RANGES)) {
     if (src[key] === undefined || src[key] === null || src[key] === "") continue;
-    const n = Number(src[key]);
+    let raw = src[key];
+    if (Array.isArray(raw)) {
+      if (!raw.length) continue;
+      raw = raw.reduce((a, x) => a + (Number(x) || 0), 0);
+    }
+    const n = Number(raw);
     const [lo, hi] = RANGES[key];
     if (!Number.isFinite(n) || n < lo || n > hi) { dropped.push(key); continue; }
     metrics[key] = Math.round(n * 100) / 100;

@@ -164,6 +164,54 @@ export function sampleDate(v) {
   return m[1] + "-" + p(Number(m[2])) + "-" + p(Number(m[3]));
 }
 
+export function sampleMs(v) {
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === "number" && Number.isFinite(v)) return v > 1e12 ? v : v * 1000;
+  const s = String(v || "").trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const ts = Date.parse(s);
+    if (Number.isFinite(ts)) return ts;
+  }
+  const m = s.match(/^(\d{4})[-/年、](\d{1,2})[-/月、](\d{1,2})(?:[ T日]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+  const h = Number(m[4] || 0), mi = Number(m[5] || 0), se = Number(m[6] || 0);
+  // 无时区的样本按北京时间解析
+  return Date.UTC(y, mo, d, h - 8, mi, se);
+}
+
+// 双来源去重：按 1 分钟桶，同一分钟只取一个值（取较大者）。
+// 重叠的 iPhone/Watch 步数不会相加；只有一方覆盖的分钟仍会保留。
+export function dedupeSamplesByDate(values, starts, ends) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const es = asArray(ends);
+  const n = Math.min(vs.length, ss.length);
+  const buckets = {};
+  for (let i = 0; i < n; i++) {
+    const start = sampleMs(ss[i]);
+    const value = Number(vs[i]);
+    if (start === null || !Number.isFinite(value)) continue;
+    const end = es[i] !== undefined ? sampleMs(es[i]) : null;
+    const duration = end !== null && end > start ? end - start : 60000;
+    const minutes = Math.max(1, Math.min(60, Math.ceil(duration / 60000)));
+    const per = value / minutes;
+    for (let k = 0; k < minutes; k++) {
+      const t = start + k * 60000;
+      const date = beijingDate(t);
+      const key = date + ":" + Math.floor(t / 60000);
+      if (!buckets[key] || per > buckets[key].value) buckets[key] = { date, value: per };
+    }
+  }
+  const out = {};
+  for (const key of Object.keys(buckets)) {
+    const b = buckets[key];
+    out[b.date] = (out[b.date] || 0) + b.value;
+  }
+  return out;
+}
+
 export function groupSamplesByDate(values, dates) {
   const vs = asArray(values);
   const ds = asArray(dates);
@@ -181,8 +229,12 @@ export function groupSamplesByDate(values, dates) {
 export async function healthIngestSamples(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const v = input && typeof input === "object" ? input : {};
-  const steps = groupSamplesByDate(v.steps_values, v.steps_dates);
-  const cal = groupSamplesByDate(v.active_values, v.active_dates);
+  const steps = v.steps_starts
+    ? dedupeSamplesByDate(v.steps_values, v.steps_starts, v.steps_ends)
+    : groupSamplesByDate(v.steps_values, v.steps_dates);
+  const cal = v.active_starts
+    ? dedupeSamplesByDate(v.active_values, v.active_starts, v.active_ends)
+    : groupSamplesByDate(v.active_values, v.active_dates);
   const dates = Array.from(new Set(Object.keys(steps).concat(Object.keys(cal)))).sort();
   if (!dates.length) {
     return {

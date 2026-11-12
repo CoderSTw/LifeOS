@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generate LifeOS健康上传.shortcut (v7: raw values + dates; server groups by day).
+# Generate LifeOS健康上传.shortcut (v9: both sources, 1-minute dedup on server).
 import plistlib
 import os
 from pathlib import Path
@@ -11,10 +11,12 @@ UPLOAD_URL = "https://lifeos-mvp.wanglei-lifeos.workers.dev/health/ingest/" + TO
 
 FSTEP = "S1111111-1111-4111-8111-111111111111"
 VSTEP = "S2222222-2222-4222-8222-222222222222"
-DSTEP = "S3333333-3333-4333-8333-333333333333"
+SSTEP = "S3333333-3333-4333-8333-333333333333"
+ESTEP = "S4444444-4444-4444-8444-444444444444"
 FCAL = "C1111111-1111-4111-8111-111111111111"
 VCAL = "C2222222-2222-4222-8222-222222222222"
-DCAL = "C3333333-3333-4333-8333-333333333333"
+SCAL = "C3333333-3333-4333-8333-333333333333"
+ECAL = "C4444444-4444-4444-8444-444444444444"
 HTTP = "U1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
@@ -44,13 +46,6 @@ def health_filter(kind):
                     "Property": "Type",
                     "Removable": False,
                     "Values": {"Enumeration": {"Value": kind, "WFSerializationType": "WFStringSubstitutableState"}},
-                },
-                {
-                    "Bounded": True,
-                    "Operator": 4,
-                    "Property": "Source",
-                    "Removable": False,
-                    "Values": {"Enumeration": {"Value": "Apple Watch", "WFSerializationType": "WFStringSubstitutableState"}},
                 },
                 {
                     "Bounded": True,
@@ -97,10 +92,12 @@ def header_dict(items):
 actions = [
     find(FSTEP, "Steps"),
     details(VSTEP, FSTEP, "Value"),
-    details(DSTEP, FSTEP, "Start Date"),
+    details(SSTEP, FSTEP, "Start Date"),
+    details(ESTEP, FSTEP, "End Date"),
     find(FCAL, "Active Calories"),
     details(VCAL, FCAL, "Value"),
-    details(DCAL, FCAL, "Start Date"),
+    details(SCAL, FCAL, "Start Date"),
+    details(ECAL, FCAL, "End Date"),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": UPLOAD_URL,
@@ -111,9 +108,11 @@ actions = [
             "Value": {
                 "WFDictionaryFieldValueItems": [
                     json_item("steps_values", VSTEP, "Details of Health Samples"),
-                    json_item("steps_dates", DSTEP, "Details of Health Samples"),
+                    json_item("steps_starts", SSTEP, "Details of Health Samples"),
+                    json_item("steps_ends", ESTEP, "Details of Health Samples"),
                     json_item("active_values", VCAL, "Details of Health Samples"),
-                    json_item("active_dates", DCAL, "Details of Health Samples"),
+                    json_item("active_starts", SCAL, "Details of Health Samples"),
+                    json_item("active_ends", ECAL, "Details of Health Samples"),
                 ]
             },
             "WFSerializationType": "WFDictionaryFieldValue",

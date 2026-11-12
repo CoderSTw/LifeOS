@@ -6188,9 +6188,33 @@ async function handleRequest(request, env, requestId) {
       return mobileIcon();
     }
     if (path === "/favicon.ico") return new Response(null, { status: 204 });
+    // 健康上传：URL 自带私有令牌，Shortcut 不需要再填 Authorization。
+    if (path.startsWith("/health/ingest/") && method === "POST") {
+      const token = path.slice("/health/ingest/".length);
+      const expected = String(env.HEALTH_INGEST_TOKEN || "");
+      if (!expected || token !== expected) return json({ ok: false, code: "invalid_token" }, 401);
+      const rl = await mobileRateLimit(env, request, "health_ingest", 60);
+      if (!rl.allowed) return json({ ok: false, code: "rate_limited" }, 429);
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      const v = b.value || {};
+      console.log("health_ingest_shape", JSON.stringify({
+        keys: Object.keys(v).slice(0, 12),
+        date: v.date || null,
+        steps_type: typeof v.steps,
+        steps_len: v.steps == null ? 0 : String(v.steps).length,
+        cal_type: typeof v.active_energy_kcal,
+        cal_len: v.active_energy_kcal == null ? 0 : String(v.active_energy_kcal).length
+      }));
+      const r = await healthIngest(env, v);
+      console.log("health_ingest_result", JSON.stringify({ ok: !!r.ok, code: r.code || null, saved: r.metrics_saved || 0 }));
+      return json(r);
+    }
     // 预装快捷指令：iPhone Safari 打开即下载，点文件导入。
     if (path === "/shortcuts/lifeos-health.shortcut" && method === "GET") {
-      const bin = Uint8Array.from(atob(HEALTH_SHORTCUT_B64), (c) => c.charCodeAt(0));
+      let b64 = null;
+      try { b64 = await env.KV.get("shortcut:health:v4"); } catch { /* 回退到内置版本 */ }
+      const bin = Uint8Array.from(atob(b64 || HEALTH_SHORTCUT_B64), (c) => c.charCodeAt(0));
       return new Response(bin, {
         status: 200,
         headers: {

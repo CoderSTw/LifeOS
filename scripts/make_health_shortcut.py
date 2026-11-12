@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # Generate LifeOS健康上传.shortcut (v3: send value lists, server sums).
 import plistlib
+import os
 from pathlib import Path
+
+TOKEN = os.environ.get("HEALTH_INGEST_TOKEN", "").strip()
+if not TOKEN:
+    raise SystemExit("missing HEALTH_INGEST_TOKEN")
+UPLOAD_URL = "https://lifeos-mvp.wanglei-lifeos.workers.dev/health/ingest/" + TOKEN
 
 FSTEP = "S1111111-1111-4111-8111-111111111111"
 DSTEP = "S2222222-2222-4222-8222-222222222222"
@@ -86,12 +92,11 @@ actions = [
     details(DCAL, FCAL),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
-        "WFURL": "https://lifeos-mvp.wanglei-lifeos.workers.dev/m/api/health/ingest",
+        "WFURL": UPLOAD_URL,
         "WFHTTPMethod": "POST",
         "WFHTTPBodyType": "JSON",
         "WFHTTPHeaders": header_dict([
             header_item("Content-Type", "application/json"),
-            header_item("Authorization", "Bearer PASTE_MOBILE_KEY_HERE"),
         ]),
         "WFJSONValues": {
             "Value": {

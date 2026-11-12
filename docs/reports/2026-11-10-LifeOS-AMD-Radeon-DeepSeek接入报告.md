@@ -258,3 +258,13 @@
 - 生产 dry-run 已验证：步数 8234、睡眠 372 分钟、深睡 65、静息心率 58、血氧 0.97→97。
 - Health Webhook 也能填 URL，但完整后台同步要 Pro（$6.99/月或 $39.99 终身）；其 payload 尚未映射，需要先发一次样本再适配。
 
+### 9.9 预装 Shortcut（v1）
+
+- 下载地址：`https://lifeos-mvp.wanglei-lifeos.workers.dev/shortcuts/lifeos-health.shortcut`
+- 文件已通过 HubSign（RoutineHub 社区服务）签名，`AEA1` magic，23,324 字节；iPhone 打开后可直接导入。
+- v1 只取：步数（Sum）、活动能量（Sum）；日期为昨天，窗口为最近 1 天。
+- 导入后只需把 `Authorization` 头里的 `PASTE_MOBILE_KEY_HERE` 换成手机访问密钥。
+- 生成脚本：`scripts/make_health_shortcut.py`；签名用 `shortcut-signer` 的 HubSign 通道。
+- 已知限制：睡眠/静息心率还没加；日期窗口是最近 24 小时，不是严格日历昨天；健康动作的日期过滤可能需要按真机报错调一次。
+- 下一步：真机导入、跑一次、看 `/api/health/latest`；成功后再加睡眠/HR。
+

@@ -48,7 +48,7 @@ def health_filter(kind):
                     "Operator": 1001,
                     "Property": "Start Date",
                     "Removable": False,
-                    "Values": {"Number": 1, "Unit": 16},
+                    "Values": {"Number": 1, "Unit": 16384},
                 },
             ],
         },

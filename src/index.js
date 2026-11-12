@@ -6219,7 +6219,7 @@ async function handleRequest(request, env, requestId) {
         status: 200,
         headers: {
           "content-type": "application/octet-stream",
-          "content-disposition": 'attachment; filename="LifeOS-health.shortcut"',
+          "content-disposition": 'attachment; filename="LifeOS-health.shortcut"; filename*=UTF-8\'\'LifeOS%E5%81%A5%E5%BA%B7%E4%B8%8A%E4%BC%A0.shortcut',
           "cache-control": "no-store"
         }
       });

@@ -8,7 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
-import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight } from "../src/health.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -230,6 +230,18 @@ t("缺失的睡眠/心率不能冒充 0", () => {
   assert.ok(f.bullets.some((x) => x.indexOf("活动热量") >= 0));
 });
 
+t("中文睡眠阶段与空来源也能归并", () => {
+  const s = groupSleepByNight(
+    ["1:00:00", "2:00:00", "30:00", "5:00"],
+    ["2026-11-11T23:00:00+08:00", "2026-11-12T01:00:00+08:00", "2026-11-12T03:00:00+08:00", "2026-11-12T07:00:00+08:00"],
+    [],
+    ["深度睡眠", "核心睡眠", "清醒", "卧床"]
+  );
+  assert.equal(s["2026-11-11"].total_min, 180);
+  assert.equal(s["2026-11-11"].deep_min, 60);
+  assert.equal(s["2026-11-11"].core_min, 120);
+});
+
 t("静息心率只取 Watch 并按天平均", () => {
   const h = averageBySourceDate(
     [58, 60, 70],
@@ -359,4 +371,19 @@ t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
   assert.equal(m.metrics.unknown_metric, undefined);
 });
 
-console.log("ai-resources: " + n + " tests passed");
+(async () => {
+  // 回归：Shortcuts 不返回 sleep_sources 键时，睡眠仍必须入库（之前整段被丢弃）
+  const r = await healthIngestSamples({ DB: {} }, {
+    dry_run: true,
+    sleep_durations: ["2:00:00"],
+    sleep_starts: ["2026-11-12T01:00:00+08:00"],
+    sleep_categories: ["核心睡眠"]
+  });
+  assert.equal(r.ok, true, "缺少 sleep_sources 不应导致 no_dated_samples");
+  assert.equal(r.sleep["2026-11-11"].total_min, 120);
+  n++;
+  console.log("ai-resources: " + n + " tests passed");
+})().catch((e) => {
+  console.log("  FAIL - 缺 sleep_sources 时睡眠仍归并\n    " + e.message);
+  process.exitCode = 1;
+});

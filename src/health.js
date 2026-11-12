@@ -237,8 +237,28 @@ function parseDurationSec(v) {
     if (parts.length === 2) return parts[0] * 60 + parts[1];
     return null;
   }
+  if (/小时|分钟|分|秒/.test(s)) {
+    let sec = 0;
+    const h = s.match(/(\d+)\s*小时/);
+    const m = s.match(/(\d+)\s*(?:分钟|分)/);
+    const x = s.match(/(\d+)\s*秒/);
+    if (h) sec += Number(h[1]) * 3600;
+    if (m) sec += Number(m[1]) * 60;
+    if (x) sec += Number(x[1]);
+    return sec > 0 ? sec : null;
+  }
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
+}
+
+function sleepStage(category) {
+  const c = String(category || "").toLowerCase();
+  if (/清醒|awake|wake/.test(c)) return "awake";
+  if (/卧床|在床|in\s*bed|inbed/.test(c)) return "inbed";
+  if (/深度|deep/.test(c)) return "deep";
+  if (/快速眼动|rem/.test(c)) return "rem";
+  if (/核心|core/.test(c)) return "core";
+  return "generic";
 }
 
 function sleepNightDate(ms) {
@@ -254,18 +274,19 @@ export function groupSleepByNight(durations, starts, sources, categories) {
   const cs = asArray(categories);
   const n = Math.min(ds.length, ss.length);
   const nights = {};
+  const hasSources = sr.length > 0;
   for (let i = 0; i < n; i++) {
-    if (!/watch/i.test(String(sr[i] || ""))) continue;
+    if (hasSources && !/watch/i.test(String(sr[i] || ""))) continue;
     const start = sampleMs(ss[i]);
     const sec = parseDurationSec(ds[i]);
     if (start === null || sec === null || sec <= 0) continue;
-    const category = String(cs[i] || "");
-    if (/awake|in\s*bed|inbed/i.test(category)) continue;
+    const stage = sleepStage(cs[i]);
+    if (stage === "awake" || stage === "inbed") continue;
     const date = sleepNightDate(start);
     const b = nights[date] || { generic: 0, deep: 0, rem: 0, core: 0 };
-    if (/deep/i.test(category)) b.deep += sec;
-    else if (/rem/i.test(category)) b.rem += sec;
-    else if (/core/i.test(category)) b.core += sec;
+    if (stage === "deep") b.deep += sec;
+    else if (stage === "rem") b.rem += sec;
+    else if (stage === "core") b.core += sec;
     else b.generic += sec;
     nights[date] = b;
   }
@@ -417,7 +438,13 @@ export async function healthIngestSamples(env, input) {
       categories: sleepCategories.length,
       first_duration_type: sleepDurations.length ? typeof sleepDurations[0] : null,
       first_source: sleepSources.length ? String(sleepSources[0] || "").slice(0, 80) : null,
-      first_category: sleepCategories.length ? String(sleepCategories[0] || "").slice(0, 80) : null
+      first_category: sleepCategories.length ? String(sleepCategories[0] || "").slice(0, 80) : null,
+      // 排障用：只带第一条的时长/开始时间/解析结果，不含其他健康内容
+      first_duration: sleepDurations.length ? String(sleepDurations[0]).slice(0, 40) : null,
+      first_start: sleepStarts.length ? String(sleepStarts[0]).slice(0, 40) : null,
+      first_start_ms: sleepStarts.length ? sampleMs(sleepStarts[0]) : null,
+      first_parsed_sec: sleepDurations.length ? parseDurationSec(sleepDurations[0]) : null,
+      first_stage: sleepCategories.length ? sleepStage(sleepCategories[0]) : null
     }
   };
   const steps = v.steps_sources
@@ -436,8 +463,10 @@ export async function healthIngestSamples(env, input) {
   const hr = v.hr_sources
     ? averageBySourceDate(v.hr_values, v.hr_starts, v.hr_sources, /watch/i)
     : {};
-  const sleep = v.sleep_sources
-    ? groupSleepByNight(v.sleep_durations, v.sleep_starts, v.sleep_sources, v.sleep_categories)
+  // 睡眠不抖机灵：只要拿到了时长就归并，Source 缺失/为空由 groupSleepByNight 自己处理。
+  // 之前用 v.sleep_sources 做开关，Shortcuts 一旦不返回 Source 键，整段睡眠就被丢掉。
+  const sleep = sleepDurations.length
+    ? groupSleepByNight(sleepDurations, sleepStarts, sleepSources, sleepCategories)
     : {};
   const dates = Array.from(new Set(
     Object.keys(steps).concat(Object.keys(cal)).concat(Object.keys(hr)).concat(Object.keys(sleep))

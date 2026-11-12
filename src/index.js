@@ -28,6 +28,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport } from "./health.js";
+import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
@@ -6185,6 +6186,18 @@ async function handleRequest(request, env, requestId) {
       return mobileIcon();
     }
     if (path === "/favicon.ico") return new Response(null, { status: 204 });
+    // 预装快捷指令：iPhone Safari 打开即下载，点文件导入。
+    if (path === "/shortcuts/lifeos-health.shortcut" && method === "GET") {
+      const bin = Uint8Array.from(atob(HEALTH_SHORTCUT_B64), (c) => c.charCodeAt(0));
+      return new Response(bin, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="LifeOS-health.shortcut"',
+          "cache-control": "no-store"
+        }
+      });
+    }
     if (path.startsWith("/m/api/")) {
       const ma = await mobileAuthorize(env, request);
       if (!ma.ok) {

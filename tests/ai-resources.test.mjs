@@ -349,6 +349,27 @@ t("模型不可用时的健康日报仍有数字和提醒", () => {
   assert.ok(f.evidence.some((x) => x.metric === "sleep_total_min"));
 });
 
+t("分指标基线：有效天数不足 7 天就不写 28 天均值", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 255, resting_hr: 77, steps: 9297 },
+    { n: 7, sleep_n: 6, hr_n: 5, steps_n: 5, sleep_total_min: 315, resting_hr: 76, steps: 8050 },
+    null
+  );
+  assert.ok(!f.bullets.some((x) => /28\s*日均值/.test(x)), "有效天数不足却写了均值：" + f.bullets.join(" | "));
+  assert.ok(f.bullets.some((x) => x.indexOf("历史基线不足") >= 0));
+  assert.equal(f.flag, "", "基线不足时不应触发睡眠不足提醒");
+});
+
+t("单个指标够 7 天时只给这个指标算均值", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 255, resting_hr: 77, steps: 9297 },
+    { n: 7, sleep_n: 7, hr_n: 5, steps_n: 5, sleep_total_min: 315, resting_hr: 76, steps: 8050 },
+    null
+  );
+  assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0 && x.indexOf("28 日均值") >= 0), "睡眠够 7 天却没有均值对比");
+  assert.ok(!f.bullets.some((x) => x.indexOf("步数") >= 0 && x.indexOf("28 日均值") >= 0), "步数不够 7 天却算了均值");
+});
+
 t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
   const m = mapAutoExportMetrics({
     data: {

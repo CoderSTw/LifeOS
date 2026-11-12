@@ -689,8 +689,14 @@ export async function healthAnalyze(env, input) {
   const day = await env.DB.prepare("SELECT * FROM health_daily WHERE date=?1").bind(date).first();
   if (!day) return { ok: false, code: "no_data", date };
 
+  // 基线按指标分别计有效天数：只有睡眠的日期不能证明步数基线，43 步的半同步日也不能进均值。
   const baseline = await env.DB.prepare(
-    "SELECT COUNT(*) AS n, AVG(steps) AS steps, AVG(sleep_total_min) AS sleep_total_min, AVG(resting_hr) AS resting_hr, " +
+    "SELECT COUNT(*) AS n, " +
+    "SUM(CASE WHEN steps >= 1000 THEN 1 ELSE 0 END) AS steps_n, " +
+    "SUM(CASE WHEN sleep_total_min IS NOT NULL THEN 1 ELSE 0 END) AS sleep_n, " +
+    "SUM(CASE WHEN resting_hr IS NOT NULL THEN 1 ELSE 0 END) AS hr_n, " +
+    "AVG(CASE WHEN steps >= 1000 THEN steps END) AS steps, " +
+    "AVG(sleep_total_min) AS sleep_total_min, AVG(resting_hr) AS resting_hr, " +
     "AVG(hrv_ms) AS hrv_ms, AVG(exercise_minutes) AS exercise_minutes, AVG(weight_kg) AS weight_kg " +
     "FROM health_daily WHERE date < ?1 AND date >= date(?1, '-28 days')"
   ).bind(date).first();
@@ -732,16 +738,32 @@ export async function healthAnalyze(env, input) {
 
 function buildAnalysisPrompt(day, baseline, week, weather) {
   const pick = (o, keys) => keys.reduce((a, k) => { if (o && o[k] !== null && o[k] !== undefined) a[k] = o[k]; return a; }, {});
-  const hasBaseline = Number(baseline.n) >= 7;
+  const MIN_DAYS = 7;
+  const hasBaseline = Number(baseline.n) >= MIN_DAYS;
+  // 每个指标单独看有效天数：只有睡眠的日期不能当步数基线，半同步日（<1000 步）直接不进均值。
+  const base = {};
+  if (Number(baseline.steps_n) >= MIN_DAYS) base.steps = baseline.steps;
+  if (Number(baseline.sleep_n) >= MIN_DAYS) base.sleep_total_min = baseline.sleep_total_min;
+  if (Number(baseline.hr_n) >= MIN_DAYS) base.resting_hr = baseline.resting_hr;
+  const usable = Object.keys(base).length > 0;
   const payload = {
     date: day.date,
     metrics: pick(day, ["steps", "distance_km", "active_energy_kcal", "exercise_minutes", "stand_hours", "sleep_total_min",
       "sleep_deep_min", "sleep_rem_min", "sleep_core_min", "resting_hr", "hrv_ms", "respiratory_rate", "spo2", "weight_kg"]),
-    baseline_28d: pick(baseline, ["n", "steps", "sleep_total_min", "resting_hr", "hrv_ms", "exercise_minutes", "weight_kg"]),
-    baseline_note: hasBaseline ? "baseline_28d 可用" : "历史基线不足（少于 7 天）：不要写平均值、均值、达标、目标、近 7 天平均",
+    baseline_28d: usable ? base : {},
+    baseline_note: usable
+      ? "baseline_28d 只包含有效天数≥7 的指标；没出现的指标就是历史基线不足，不要写它的平均值/均值/28 天对比"
+      : "历史基线不足（各指标有效天数少于 7 天）：不要写平均值、均值、达标、目标、近 7 天平均",
+    data_quality: "steps 小于 1000 的日期视为同步不完整，不要解释为活动量下降；某字段缺失就是没有数据，不要推断。",
     weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null
   };
-  if (hasBaseline) payload.last_7_days = week || [];
+  if (hasBaseline) {
+    payload.last_7_days = (week || []).map((d) => {
+      const r = Object.assign({}, d);
+      if (r.steps !== null && r.steps !== undefined && Number(r.steps) < 1000) r.steps = null;
+      return r;
+    });
+  }
   return [
     "下面是个人健康日聚合数据（不含姓名、电话、身份证）。",
     JSON.stringify(payload),
@@ -783,10 +805,17 @@ function fmt(n, unit) {
 export function fallbackInsight(day, baseline, weather) {
   const bullets = [];
   const evidence = [];
-  const hasBaseline = Number(baseline.n) >= 7;
+  // 老调用方只传 n 没传分指标天数时，按 n 处理；新查询一律按指标自己的有效天数。
+  const baseDays = (key) => {
+    const v = baseline && baseline[key + "_n"];
+    return v === null || v === undefined ? Number(baseline && baseline.n) || 0 : Number(v) || 0;
+  };
+  const hasSleepBase = baseDays("sleep") >= 7;
+  const hasHrBase = baseDays("hr") >= 7;
+  const hasStepsBase = baseDays("steps") >= 7;
   const sleep = num(day.sleep_total_min), bSleep = num(baseline.sleep_total_min);
   if (sleep !== null) {
-    if (hasBaseline && bSleep) {
+    if (hasSleepBase && bSleep) {
       const diff = Math.round(sleep - bSleep);
       bullets.push("睡眠 " + fmt(sleep / 60, "h") + "，比 28 日均值" + (diff >= 0 ? "多 " : "少 ") + Math.abs(diff) + " 分钟。");
       evidence.push({ metric: "sleep_total_min", value: sleep, baseline: Math.round(bSleep) });
@@ -796,7 +825,7 @@ export function fallbackInsight(day, baseline, weather) {
   }
   const hr = num(day.resting_hr), bHr = num(baseline.resting_hr);
   if (hr !== null) {
-    if (hasBaseline && bHr) {
+    if (hasHrBase && bHr) {
       const diff = Math.round((hr - bHr) * 10) / 10;
       bullets.push("静息心率 " + fmt(hr) + "，比基线" + (diff >= 0 ? "高 " : "低 ") + Math.abs(diff) + "。");
       evidence.push({ metric: "resting_hr", value: hr, baseline: Math.round(bHr * 10) / 10 });
@@ -806,7 +835,7 @@ export function fallbackInsight(day, baseline, weather) {
   }
   const steps = num(day.steps), bSteps = num(baseline.steps);
   if (steps !== null) {
-    if (hasBaseline && bSteps) {
+    if (hasStepsBase && bSteps) {
       const pct = Math.round((steps / bSteps - 1) * 100);
       bullets.push("步数 " + Math.round(steps) + "，比 28 日均值" + (pct >= 0 ? "高 " : "低 ") + Math.abs(pct) + "%。");
       evidence.push({ metric: "steps", value: steps, baseline: Math.round(bSteps) });
@@ -820,9 +849,9 @@ export function fallbackInsight(day, baseline, weather) {
     bullets.push("天气：降水 " + fmt(weather.precipitation_mm, "mm") + "，只作相关性参考。");
   }
   const flags = [];
-  if (hasBaseline && sleep !== null && sleep < 360) flags.push("睡眠不足 6 小时");
-  if (hasBaseline && hr !== null && bHr && hr - bHr >= 10) flags.push("静息心率比基线高 10 以上");
-  if (hasBaseline && steps !== null && bSteps && steps < bSteps * 0.6) flags.push("步数明显低于基线");
+  if (hasSleepBase && sleep !== null && sleep < 360) flags.push("睡眠不足 6 小时");
+  if (hasHrBase && hr !== null && bHr && hr - bHr >= 10) flags.push("静息心率比基线高 10 以上");
+  if (hasStepsBase && steps !== null && bSteps && steps < bSteps * 0.6) flags.push("步数明显低于基线");
   return {
     summary: "这是按规则生成的健康日报；模型不可用时仍保留关键数字。",
     bullets: bullets.slice(0, 3),
@@ -839,23 +868,37 @@ function normalizeInsight(parsed, day, baseline, weather) {
   const banned = hasBaseline
     ? /(达标|超标|目标)/
     : /(达标|超标|目标|平均|均值|28\s*天|近\s*7\s*天|基线)/;
+  // 某个指标有效天数不足 7 天，就不许把它和“平均/均值/28 天/基线”放同一句。
+  const days = (key) => {
+    const v = baseline && baseline[key + "_n"];
+    return v === null || v === undefined ? Number(baseline && baseline.n) || 0 : Number(v) || 0;
+  };
+  const noBase = [];
+  if (days("steps") < 7) noBase.push(/步/);
+  if (days("sleep") < 7) noBase.push(/睡眠/);
+  if (days("hr") < 7) noBase.push(/心率/);
+  const avgClaim = (s) => /(平均|均值|28\s*天|基线)/.test(s) && noBase.some((re) => re.test(s));
   const missing = [];
   if (day.sleep_total_min === null || day.sleep_total_min === undefined) missing.push(/睡眠/);
   if (day.resting_hr === null || day.resting_hr === undefined) missing.push(/心率|HRV/);
   if (day.weight_kg === null || day.weight_kg === undefined) missing.push(/体重/);
+  // 睡眠分期也按“缺了就别说”处理，避免模型拿 0 当没有 REM。
+  if (day.sleep_deep_min === null || day.sleep_deep_min === undefined) missing.push(/深睡|深度睡眠/);
+  if (day.sleep_rem_min === null || day.sleep_rem_min === undefined) missing.push(/快速眼动|\bREM\b/i);
+  if (day.sleep_core_min === null || day.sleep_core_min === undefined) missing.push(/核心睡眠/);
   const mentionsMissing = (s) => missing.some((re) => re.test(s));
   const rawBullets = Array.isArray(p.bullets)
     ? p.bullets.filter((x) => typeof x === "string" && x.trim()).slice(0, 3)
     : [];
-  const clean = rawBullets.filter((x) => !banned.test(x) && !mentionsMissing(x));
+  const clean = rawBullets.filter((x) => !banned.test(x) && !mentionsMissing(x) && !avgClaim(x));
   const hadBanned = clean.length !== rawBullets.length;
   let bullets = hadBanned ? fallback.bullets.concat(clean) : clean;
   bullets = Array.from(new Set(bullets)).slice(0, 3);
   if (!bullets.length) bullets = fallback.bullets;
   let summary = String(p.summary || "").trim();
-  if (!summary || banned.test(summary) || mentionsMissing(summary)) summary = bullets[0] || fallback.summary;
+  if (!summary || banned.test(summary) || mentionsMissing(summary) || avgClaim(summary)) summary = bullets[0] || fallback.summary;
   let flag = String(p.flag || "").trim();
-  if (banned.test(flag) || mentionsMissing(flag)) flag = fallback.flag;
+  if (banned.test(flag) || mentionsMissing(flag) || avgClaim(flag)) flag = fallback.flag;
   const evidence = Array.isArray(p.evidence) ? p.evidence.slice(0, 6) : fallback.evidence;
   return {
     summary: summary.slice(0, 160),

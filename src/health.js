@@ -400,6 +400,26 @@ export function groupSamplesByDate(values, dates) {
 export async function healthIngestSamples(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const v = input && typeof input === "object" ? input : {};
+  const sleepDurations = asArray(v.sleep_durations);
+  const sleepStarts = asArray(v.sleep_starts);
+  const sleepSources = asArray(v.sleep_sources);
+  const sleepCategories = asArray(v.sleep_categories);
+  const diagnostics = {
+    hr: {
+      values: asArray(v.hr_values).length,
+      starts: asArray(v.hr_starts).length,
+      sources: asArray(v.hr_sources).length
+    },
+    sleep: {
+      durations: sleepDurations.length,
+      starts: sleepStarts.length,
+      sources: sleepSources.length,
+      categories: sleepCategories.length,
+      first_duration_type: sleepDurations.length ? typeof sleepDurations[0] : null,
+      first_source: sleepSources.length ? String(sleepSources[0] || "").slice(0, 80) : null,
+      first_category: sleepCategories.length ? String(sleepCategories[0] || "").slice(0, 80) : null
+    }
+  };
   const steps = v.steps_sources
     ? dedupeBySourceOverlap(v.steps_values, v.steps_starts, v.steps_ends, v.steps_sources)
     : v.steps_starts
@@ -426,6 +446,7 @@ export async function healthIngestSamples(env, input) {
     return {
       ok: false,
       code: "no_dated_samples",
+      diagnostics,
       counts: {
         steps_values: asArray(v.steps_values).length,
         steps_dates: asArray(v.steps_dates).length,
@@ -435,7 +456,7 @@ export async function healthIngestSamples(env, input) {
     };
   }
   if (v.dry_run === true) {
-    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal, resting_hr: hr, sleep };
+    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal, resting_hr: hr, sleep, diagnostics };
   }
   const results = [];
   for (const date of dates) {
@@ -453,7 +474,7 @@ export async function healthIngestSamples(env, input) {
     const r = await healthIngest(env, { date, source: "shortcuts-samples", metrics });
     results.push({ date, ok: !!r.ok, code: r.code || null });
   }
-  return { ok: true, dates, days: results.length, results };
+  return { ok: true, dates, days: results.length, results, diagnostics };
 }
 
 // ---- Health Auto Export 兼容层 ----

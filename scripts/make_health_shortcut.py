@@ -47,6 +47,13 @@ def health_filter(kind):
                 },
                 {
                     "Bounded": True,
+                    "Operator": 4,
+                    "Property": "Source",
+                    "Removable": False,
+                    "Values": {"Enumeration": {"Value": "Apple Watch", "WFSerializationType": "WFStringSubstitutableState"}},
+                },
+                {
+                    "Bounded": True,
                     "Operator": 1001,
                     "Property": "Start Date",
                     "Removable": False,

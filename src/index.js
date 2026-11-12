@@ -29,6 +29,8 @@ import {
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport } from "./health.js";
 import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
+import { HEALTH_DIAG_B64 } from "./health-diag-shortcut.js";
+import { HEALTH_DIAG2_B64 } from "./health-diag2-shortcut.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
@@ -6194,6 +6196,28 @@ async function handleRequest(request, env, requestId) {
         headers: {
           "content-type": "application/octet-stream",
           "content-disposition": 'attachment; filename="LifeOS-health.shortcut"',
+          "cache-control": "no-store"
+        }
+      });
+    }
+    if (path === "/shortcuts/lifeos-health-diag.shortcut" && method === "GET") {
+      const bin = Uint8Array.from(atob(HEALTH_DIAG_B64), (c) => c.charCodeAt(0));
+      return new Response(bin, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="LifeOS-health-diag.shortcut"',
+          "cache-control": "no-store"
+        }
+      });
+    }
+    if (path === "/shortcuts/lifeos-health-diag2.shortcut" && method === "GET") {
+      const bin = Uint8Array.from(atob(HEALTH_DIAG2_B64), (c) => c.charCodeAt(0));
+      return new Response(bin, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="LifeOS-health-diag2.shortcut"',
           "cache-control": "no-store"
         }
       });

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generate LifeOS健康上传.shortcut (v3: send value lists, server sums).
+# Generate LifeOS健康上传.shortcut (v6: strict yesterday 00:00-23:59 for non-sleep metrics).
 import plistlib
 import os
 from pathlib import Path
@@ -9,6 +9,10 @@ if not TOKEN:
     raise SystemExit("missing HEALTH_INGEST_TOKEN")
 UPLOAD_URL = "https://lifeos-mvp.wanglei-lifeos.workers.dev/health/ingest/" + TOKEN
 
+DATE = "D1111111-1111-4111-8111-111111111111"
+YDAY = "D2222222-2222-4222-8222-222222222222"
+YSTART = "D3333333-3333-4333-8333-333333333333"
+TSTART = "D4444444-4444-4444-8444-444444444444"
 FSTEP = "S1111111-1111-4111-8111-111111111111"
 DSTEP = "S2222222-2222-4222-8222-222222222222"
 FCAL = "C1111111-1111-4111-8111-111111111111"
@@ -30,7 +34,7 @@ def token_string(uuid, name):
         "WFSerializationType": "WFTextTokenString",
     }
 
-def health_filter(kind):
+def health_filter(kind, start_uuid, end_uuid):
     return {
         "Value": {
             "WFActionParameterFilterPrefix": 1,
@@ -45,20 +49,23 @@ def health_filter(kind):
                 },
                 {
                     "Bounded": True,
-                    "Operator": 1001,
+                    "Operator": 1003,
                     "Property": "Start Date",
                     "Removable": False,
-                    "Values": {"Number": 1, "Unit": 16384},
+                    "Values": {
+                        "Date": attachment(start_uuid, "Start of Day"),
+                        "AnotherDate": attachment(end_uuid, "Start of Day"),
+                    },
                 },
             ],
         },
         "WFSerializationType": "WFContentPredicateTableTemplate",
     }
 
-def find(uuid, kind):
+def find(uuid, kind, start_uuid, end_uuid):
     return action("is.workflow.actions.filter.health.quantity", {
         "UUID": uuid,
-        "WFContentItemFilter": health_filter(kind),
+        "WFContentItemFilter": health_filter(kind, start_uuid, end_uuid),
     })
 
 def details(uuid, source):
@@ -85,19 +92,34 @@ def header_item(key, value):
 def header_dict(items):
     return {"Value": {"WFDictionaryFieldValueItems": items}, "WFSerializationType": "WFDictionaryFieldValue"}
 
+def adjust(uuid, source_uuid, op, days=None):
+    params = {
+        "UUID": uuid,
+        "WFDate": attachment(source_uuid, "Date"),
+        "WFAdjustOperation": op,
+    }
+    if days is not None:
+        params["WFDuration"] = {
+            "Value": {"Magnitude": 1.0, "Unit": "days"},
+            "WFSerializationType": "WFQuantityFieldValue",
+        }
+    return action("is.workflow.actions.adjustdate", params)
+
 actions = [
-    find(FSTEP, "Steps"),
+    action("is.workflow.actions.date", {"UUID": DATE, "WFDateActionMode": "Current Date"}),
+    adjust(YDAY, DATE, "Subtract", days=1),
+    adjust(YSTART, YDAY, "Get Start of Day"),
+    adjust(TSTART, DATE, "Get Start of Day"),
+    find(FSTEP, "Steps", YSTART, TSTART),
     details(DSTEP, FSTEP),
-    find(FCAL, "Active Calories"),
+    find(FCAL, "Active Calories", YSTART, TSTART),
     details(DCAL, FCAL),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": UPLOAD_URL,
         "WFHTTPMethod": "POST",
         "WFHTTPBodyType": "JSON",
-        "WFHTTPHeaders": header_dict([
-            header_item("Content-Type", "application/json"),
-        ]),
+        "WFHTTPHeaders": header_dict([header_item("Content-Type", "application/json")]),
         "WFJSONValues": {
             "Value": {
                 "WFDictionaryFieldValueItems": [

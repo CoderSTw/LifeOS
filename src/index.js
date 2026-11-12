@@ -6198,7 +6198,7 @@ async function handleRequest(request, env, requestId) {
       const b = await readJsonBody(request);
       if (!b.ok) return err("invalid_json", 400);
       const v = b.value || {};
-      if (v.steps_values !== undefined || v.active_values !== undefined) {
+      if (v.steps_values !== undefined || v.active_values !== undefined || v.hr_values !== undefined || v.sleep_durations !== undefined) {
         const r = await healthIngestSamples(env, v);
         console.log("health_samples_result", JSON.stringify({ ok: !!r.ok, code: r.code || null, dates: (r.dates || []).length, days: r.days || 0, counts: r.counts || null }));
         return json(r);

@@ -247,3 +247,14 @@
 2. 根据真实睡眠样本调整 Shortcut 的睡眠过滤。
 3. 再做 3 个档案候选任务：标签/摘要、实体/别名、时间线缺口/冲突。
 
+### 9.8 App 直连（Health Auto Export）
+
+为减少手工搭 Shortcut，新增兼容端点：
+
+- `POST /m/api/health/ingest/auto-export`
+- Header：`Authorization: Bearer <手机访问密钥>`、`Content-Type: application/json`
+- 兼容 Health Auto Export 的 `{"data":{"metrics":[{"name":"step_count","data":[...]}],"workouts":[]}}` 结构。
+- 映射：`step_count→steps`、`resting_heart_rate→resting_hr`、`heart_rate_variability→hrv_ms`、`sleep_analysis→sleep_total_min/deep/rem/core`、`oxygen_saturation→spo2`、`weight_body_mass→weight_kg`、`active_energy→active_energy_kcal`、`apple_exercise_time→exercise_minutes`、`apple_stand_hour→stand_hours`、`walking_running_distance→distance_km`。
+- 生产 dry-run 已验证：步数 8234、睡眠 372 分钟、深睡 65、静息心率 58、血氧 0.97→97。
+- Health Webhook 也能填 URL，但完整后台同步要 Pro（$6.99/月或 $39.99 终身）；其 payload 尚未映射，需要先发一次样本再适配。
+

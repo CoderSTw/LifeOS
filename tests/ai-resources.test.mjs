@@ -8,7 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
-import { clampHealthMetrics, fallbackInsight, beijingDate } from "../src/health.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -254,6 +254,28 @@ t("模型不可用时的健康日报仍有数字和提醒", () => {
   assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0));
   assert.ok(f.flag.indexOf("睡眠不足") >= 0);
   assert.ok(f.evidence.some((x) => x.metric === "sleep_total_min"));
+});
+
+t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
+  const m = mapAutoExportMetrics({
+    data: {
+      metrics: [
+        { name: "step_count", units: "count", data: [{ date: "2026-11-09", qty: 8234 }] },
+        { name: "resting_heart_rate", units: "bpm", data: [{ date: "2026-11-09", avg: 58 }] },
+        { name: "sleep_analysis", units: "min", data: [{ date: "2026-11-09", asleep: 372, deep: 65, rem: 88, core: 219 }] },
+        { name: "oxygen_saturation", units: "%", data: [{ date: "2026-11-09", avg: 0.97 }] },
+        { name: "unknown_metric", data: [{ date: "2026-11-09", qty: 1 }] }
+      ],
+      workouts: []
+    }
+  });
+  assert.equal(m.date, "2026-11-09");
+  assert.equal(m.metrics.steps, 8234);
+  assert.equal(m.metrics.resting_hr, 58);
+  assert.equal(m.metrics.sleep_total_min, 372);
+  assert.equal(m.metrics.sleep_deep_min, 65);
+  assert.equal(m.metrics.spo2, 97);
+  assert.equal(m.metrics.unknown_metric, undefined);
 });
 
 console.log("ai-resources: " + n + " tests passed");

@@ -124,6 +124,123 @@ export async function healthIngest(env, input) {
   return { ok: true, date, metrics_saved: Object.keys(metrics).length, workouts_saved: workouts.length, dropped, analysis_pending: true };
 }
 
+// ---- Health Auto Export 兼容层 ----
+// Health Auto Export 的 REST 自动化发送：
+// {"data":{"metrics":[{"name":"heart_rate","units":"bpm","data":[{"date":"...","avg":72}]}],"workouts":[]}}
+// 这里把常见指标名映射到 LifeOS 的日聚合字段；只取最新一天，避免多天混在一起。
+const AUTO_EXPORT_ALIASES = {
+  step_count: "steps", steps: "steps",
+  walking_running_distance: "distance_km", distance: "distance_km",
+  active_energy: "active_energy_kcal", active_energy_burned: "active_energy_kcal",
+  apple_exercise_time: "exercise_minutes", exercise_time: "exercise_minutes",
+  apple_stand_hour: "stand_hours", stand_hours: "stand_hours",
+  sleep_analysis: "sleep_total_min", sleep: "sleep_total_min",
+  resting_heart_rate: "resting_hr", resting_hr: "resting_hr",
+  heart_rate_variability: "hrv_ms", hrv: "hrv_ms",
+  respiratory_rate: "respiratory_rate",
+  oxygen_saturation: "spo2", spo2: "spo2",
+  weight_body_mass: "weight_kg", weight: "weight_kg"
+};
+
+function autoNum(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
+function autoPointDate(p, fallback) {
+  const s = String((p && (p.date || p.startDate || p.start)) || "");
+  const m = s.match(/^\d{4}-\d{2}-\d{2}/);
+  return m ? m[0] : fallback;
+}
+function autoPointValue(p) {
+  if (!p || typeof p !== "object") return null;
+  for (const k of ["qty", "sum", "avg", "value", "amount", "total"]) {
+    const n = autoNum(p[k]);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+export function mapAutoExportMetrics(input) {
+  const data = (input && input.data) || input || {};
+  const metrics = Array.isArray(data.metrics) ? data.metrics : [];
+  const dates = [];
+  for (const m of metrics) {
+    const points = Array.isArray(m.data) ? m.data : [];
+    for (const p of points) { const d = autoPointDate(p, null); if (d) dates.push(d); }
+  }
+  const date = String((data.date || input.date || "")).slice(0, 10) ||
+    dates.sort().slice(-1)[0] || beijingDate(Date.now() - 86400000);
+  const sums = {}, avgs = {}, counts = {};
+  const addSum = (k, v) => { if (v !== null) sums[k] = (sums[k] || 0) + v; };
+  const addAvg = (k, v) => { if (v !== null) { avgs[k] = (avgs[k] || 0) + v; counts[k] = (counts[k] || 0) + 1; } };
+
+  for (const m of metrics) {
+    const name = String(m.name || "").toLowerCase();
+    const key = AUTO_EXPORT_ALIASES[name];
+    if (!key) continue;
+    const units = String(m.units || "").toLowerCase();
+    const points = (Array.isArray(m.data) ? m.data : []).filter((p) => autoPointDate(p, date) === date);
+    for (const p of points) {
+      if (key === "sleep_total_min") {
+        const factor = (units.indexOf("hour") >= 0 || units === "h") ? 60 : 1;
+        const total = autoNum(p.asleep) ?? autoNum(p.totalSleep) ?? autoNum(p.qty) ?? autoNum(p.value);
+        if (total !== null) addSum("sleep_total_min", total * factor);
+        const deep = autoNum(p.deep) ?? autoNum(p.deepSleep);
+        const rem = autoNum(p.rem) ?? autoNum(p.remSleep);
+        const core = autoNum(p.core) ?? autoNum(p.coreSleep);
+        if (deep !== null) addSum("sleep_deep_min", deep * factor);
+        if (rem !== null) addSum("sleep_rem_min", rem * factor);
+        if (core !== null) addSum("sleep_core_min", core * factor);
+        continue;
+      }
+      const v = autoPointValue(p);
+      if (v === null) continue;
+      if (key === "steps" || key === "distance_km" || key === "active_energy_kcal" || key === "exercise_minutes" || key === "stand_hours") {
+        addSum(key, v);
+      } else {
+        addAvg(key, v);
+      }
+    }
+  }
+  const out = {};
+  for (const k of Object.keys(sums)) out[k] = Math.round(sums[k] * 100) / 100;
+  for (const k of Object.keys(avgs)) out[k] = Math.round((avgs[k] / counts[k]) * 100) / 100;
+  if (out.spo2 && out.spo2 <= 1) out.spo2 = Math.round(out.spo2 * 1000) / 10;
+  return { date, metrics: out };
+}
+
+function mapAutoExportWorkouts(input) {
+  const arr = Array.isArray(input) ? input : [];
+  return arr.map((w) => {
+    let duration = autoNum(w.duration) ?? autoNum(w.duration_min) ?? autoNum(w.elapsedTime);
+    if (duration !== null && duration > 1440) duration = duration / 60; // 秒转分钟
+    return {
+      type: String(w.name || w.activityType || w.type || "workout").slice(0, 40),
+      start_at: w.start || w.startDate || w.date || null,
+      duration_min: duration === null ? null : Math.round(duration),
+      avg_hr: autoNum(w.avgHeartRate) ?? autoNum(w.avg_hr) ?? autoNum(w.averageHeartRate),
+      max_hr: autoNum(w.maxHeartRate) ?? autoNum(w.max_hr),
+      energy_kcal: autoNum(w.energy) ?? autoNum(w.activeEnergy) ?? autoNum(w.totalEnergy)
+    };
+  }).filter((w) => w.type);
+}
+
+export async function healthIngestAutoExport(env, input) {
+  const body = input && typeof input === "object" ? input : {};
+  const data = body.data || body;
+  const mapped = mapAutoExportMetrics(body);
+  const workouts = mapAutoExportWorkouts(data.workouts || body.workouts);
+  if (!Object.keys(mapped.metrics).length && !workouts.length) {
+    const names = (Array.isArray(data.metrics) ? data.metrics : []).map((m) => m && m.name).filter(Boolean).slice(0, 30);
+    return { ok: false, code: "unsupported_payload", metric_names: names, top_keys: Object.keys(data).slice(0, 20) };
+  }
+  const r = await healthIngest(env, {
+    date: mapped.date,
+    source: "health_auto_export",
+    metrics: mapped.metrics,
+    workouts,
+    dry_run: body.dry_run === true
+  });
+  return Object.assign({ mapped_date: mapped.date, mapped_metrics: mapped.metrics }, r);
+}
+
 export async function healthStatus(env, url) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const target = (url && url.searchParams && url.searchParams.get("date")) || beijingDate(Date.now() - 86400000);

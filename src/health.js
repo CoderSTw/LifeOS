@@ -437,14 +437,16 @@ export async function healthAnalyze(env, input) {
 
 function buildAnalysisPrompt(day, baseline, week, weather) {
   const pick = (o, keys) => keys.reduce((a, k) => { if (o && o[k] !== null && o[k] !== undefined) a[k] = o[k]; return a; }, {});
+  const hasBaseline = Number(baseline.n) >= 7;
   const payload = {
     date: day.date,
     metrics: pick(day, ["steps", "distance_km", "active_energy_kcal", "exercise_minutes", "stand_hours", "sleep_total_min",
       "sleep_deep_min", "sleep_rem_min", "sleep_core_min", "resting_hr", "hrv_ms", "respiratory_rate", "spo2", "weight_kg"]),
     baseline_28d: pick(baseline, ["n", "steps", "sleep_total_min", "resting_hr", "hrv_ms", "exercise_minutes", "weight_kg"]),
-    last_7_days: week || [],
+    baseline_note: hasBaseline ? "baseline_28d 可用" : "历史基线不足（少于 7 天）：不要写平均值、均值、达标、目标、近 7 天平均",
     weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null
   };
+  if (hasBaseline) payload.last_7_days = week || [];
   return [
     "下面是个人健康日聚合数据（不含姓名、电话、身份证）。",
     JSON.stringify(payload),
@@ -537,20 +539,28 @@ export function fallbackInsight(day, baseline, weather) {
 function normalizeInsight(parsed, day, baseline, weather) {
   const p = parsed && typeof parsed === "object" ? parsed : {};
   const fallback = fallbackInsight(day, baseline || {}, weather);
-  // 基线不足时，弱模型很容易编“达标/目标/超 28 天均值”；这些句子直接丢弃。
-  const banned = /(达标|超标|目标|28\s*天(平均|均值)|超过?\s*28\s*天)/;
+  const hasBaseline = Number(baseline && baseline.n) >= 7;
+  // 基线不足时，弱模型很容易编“达标/目标/平均/近 7 天/基线”；这些句子直接丢弃。
+  const banned = hasBaseline
+    ? /(达标|超标|目标)/
+    : /(达标|超标|目标|平均|均值|28\s*天|近\s*7\s*天|基线)/;
+  const missing = [];
+  if (day.sleep_total_min === null || day.sleep_total_min === undefined) missing.push(/睡眠/);
+  if (day.resting_hr === null || day.resting_hr === undefined) missing.push(/心率|HRV/);
+  if (day.weight_kg === null || day.weight_kg === undefined) missing.push(/体重/);
+  const mentionsMissing = (s) => missing.some((re) => re.test(s));
   const rawBullets = Array.isArray(p.bullets)
     ? p.bullets.filter((x) => typeof x === "string" && x.trim()).slice(0, 3)
     : [];
-  const clean = rawBullets.filter((x) => !banned.test(x));
+  const clean = rawBullets.filter((x) => !banned.test(x) && !mentionsMissing(x));
   const hadBanned = clean.length !== rawBullets.length;
   let bullets = hadBanned ? fallback.bullets.concat(clean) : clean;
   bullets = Array.from(new Set(bullets)).slice(0, 3);
   if (!bullets.length) bullets = fallback.bullets;
   let summary = String(p.summary || "").trim();
-  if (!summary || banned.test(summary)) summary = bullets[0] || fallback.summary;
+  if (!summary || banned.test(summary) || mentionsMissing(summary)) summary = bullets[0] || fallback.summary;
   let flag = String(p.flag || "").trim();
-  if (banned.test(flag)) flag = fallback.flag;
+  if (banned.test(flag) || mentionsMissing(flag)) flag = fallback.flag;
   const evidence = Array.isArray(p.evidence) ? p.evidence.slice(0, 6) : fallback.evidence;
   return {
     summary: summary.slice(0, 160),

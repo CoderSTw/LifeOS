@@ -19,6 +19,15 @@ VCAL = "C2222222-2222-4222-8222-222222222222"
 SCAL = "C3333333-3333-4333-8333-333333333333"
 ECAL = "C4444444-4444-4444-8444-444444444444"
 SRCCAL = "C5555555-5555-4555-8555-555555555555"
+HRFIND = "H1111111-1111-4111-8111-111111111111"
+HRVAL = "H2222222-2222-4222-8222-222222222222"
+HRSTART = "H3333333-3333-4333-8333-333333333333"
+HRSOURCE = "H4444444-4444-4444-8444-444444444444"
+SLEEPFIND = "L1111111-1111-4111-8111-111111111111"
+SLEEPDUR = "L2222222-2222-4222-8222-222222222222"
+SLEEPSTART = "L3333333-3333-4333-8333-333333333333"
+SLEEPSOURCE = "L4444444-4444-4444-8444-444444444444"
+SLEEPCAT = "L5555555-5555-4555-8555-555555555555"
 HTTP = "U1111111-1111-4111-8111-111111111111"
 
 def action(identifier, params):
@@ -102,6 +111,15 @@ actions = [
     details(SCAL, FCAL, "Start Date"),
     details(ECAL, FCAL, "End Date"),
     details(SRCCAL, FCAL, "Source"),
+    find(HRFIND, "Resting Heart Rate"),
+    details(HRVAL, HRFIND, "Value"),
+    details(HRSTART, HRFIND, "Start Date"),
+    details(HRSOURCE, HRFIND, "Source"),
+    find(SLEEPFIND, "Sleep"),
+    details(SLEEPDUR, SLEEPFIND, "Duration"),
+    details(SLEEPSTART, SLEEPFIND, "Start Date"),
+    details(SLEEPSOURCE, SLEEPFIND, "Source"),
+    details(SLEEPCAT, SLEEPFIND, "Value"),
     action("is.workflow.actions.downloadurl", {
         "UUID": HTTP,
         "WFURL": UPLOAD_URL,
@@ -119,6 +137,13 @@ actions = [
                     json_item("active_starts", SCAL, "Details of Health Samples"),
                     json_item("active_ends", ECAL, "Details of Health Samples"),
                     json_item("active_sources", SRCCAL, "Details of Health Samples"),
+                    json_item("hr_values", HRVAL, "Details of Health Samples"),
+                    json_item("hr_starts", HRSTART, "Details of Health Samples"),
+                    json_item("hr_sources", HRSOURCE, "Details of Health Samples"),
+                    json_item("sleep_durations", SLEEPDUR, "Details of Health Samples"),
+                    json_item("sleep_starts", SLEEPSTART, "Details of Health Samples"),
+                    json_item("sleep_sources", SLEEPSOURCE, "Details of Health Samples"),
+                    json_item("sleep_categories", SLEEPCAT, "Details of Health Samples"),
                 ]
             },
             "WFSerializationType": "WFDictionaryFieldValue",

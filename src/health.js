@@ -204,6 +204,87 @@ export function sumWatchOnlyByDate(values, starts, sources) {
   return out;
 }
 
+export function averageBySourceDate(values, starts, sources, re) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const sr = asArray(sources);
+  const n = Math.min(vs.length, ss.length);
+  const sums = {}, counts = {};
+  const match = re || /watch/i;
+  for (let i = 0; i < n; i++) {
+    if (!match.test(String(sr[i] || ""))) continue;
+    const date = sampleDate(ss[i]);
+    const value = Number(vs[i]);
+    if (!date || !Number.isFinite(value)) continue;
+    sums[date] = (sums[date] || 0) + value;
+    counts[date] = (counts[date] || 0) + 1;
+  }
+  const out = {};
+  for (const date of Object.keys(sums)) {
+    out[date] = Math.round((sums[date] / counts[date]) * 10) / 10;
+  }
+  return out;
+}
+
+function parseDurationSec(v) {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  const s = String(v || "").trim();
+  if (!s) return null;
+  if (s.indexOf(":") >= 0) {
+    const parts = s.split(":").map(Number);
+    if (parts.some((x) => !Number.isFinite(x))) return null;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function sleepNightDate(ms) {
+  const bj = new Date(ms + BJ_MS);
+  const hour = bj.getUTCHours();
+  return hour < 12 ? beijingDate(ms - 86400000) : beijingDate(ms);
+}
+
+export function groupSleepByNight(durations, starts, sources, categories) {
+  const ds = asArray(durations);
+  const ss = asArray(starts);
+  const sr = asArray(sources);
+  const cs = asArray(categories);
+  const n = Math.min(ds.length, ss.length);
+  const nights = {};
+  for (let i = 0; i < n; i++) {
+    if (!/watch/i.test(String(sr[i] || ""))) continue;
+    const start = sampleMs(ss[i]);
+    const sec = parseDurationSec(ds[i]);
+    if (start === null || sec === null || sec <= 0) continue;
+    const category = String(cs[i] || "");
+    if (/awake|in\s*bed|inbed/i.test(category)) continue;
+    const date = sleepNightDate(start);
+    const b = nights[date] || { generic: 0, deep: 0, rem: 0, core: 0 };
+    if (/deep/i.test(category)) b.deep += sec;
+    else if (/rem/i.test(category)) b.rem += sec;
+    else if (/core/i.test(category)) b.core += sec;
+    else b.generic += sec;
+    nights[date] = b;
+  }
+  const out = {};
+  for (const date of Object.keys(nights)) {
+    const b = nights[date];
+    const stages = b.deep + b.rem + b.core;
+    const total = stages > 0 ? stages : b.generic;
+    if (total <= 0) continue;
+    out[date] = {
+      total_min: Math.round(total / 60),
+      deep_min: Math.round(b.deep / 60),
+      rem_min: Math.round(b.rem / 60),
+      core_min: Math.round(b.core / 60)
+    };
+  }
+  return out;
+}
+
 // Watch 优先、iPhone 只补空档：同一分钟有 Watch 就只用 Watch，没有 Watch 才用 iPhone。
 export function dedupeSamplesBySource(values, starts, ends, sources) {
   const vs = asArray(values);
@@ -332,7 +413,15 @@ export async function healthIngestSamples(env, input) {
     : v.active_starts
       ? dedupeSamplesByDate(v.active_values, v.active_starts, v.active_ends)
       : groupSamplesByDate(v.active_values, v.active_dates);
-  const dates = Array.from(new Set(Object.keys(steps).concat(Object.keys(cal)))).sort();
+  const hr = v.hr_sources
+    ? averageBySourceDate(v.hr_values, v.hr_starts, v.hr_sources, /watch/i)
+    : {};
+  const sleep = v.sleep_sources
+    ? groupSleepByNight(v.sleep_durations, v.sleep_starts, v.sleep_sources, v.sleep_categories)
+    : {};
+  const dates = Array.from(new Set(
+    Object.keys(steps).concat(Object.keys(cal)).concat(Object.keys(hr)).concat(Object.keys(sleep))
+  )).sort();
   if (!dates.length) {
     return {
       ok: false,
@@ -346,13 +435,20 @@ export async function healthIngestSamples(env, input) {
     };
   }
   if (v.dry_run === true) {
-    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal };
+    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal, resting_hr: hr, sleep };
   }
   const results = [];
   for (const date of dates) {
     const metrics = {};
     if (steps[date] !== undefined) metrics.steps = steps[date];
     if (cal[date] !== undefined) metrics.active_energy_kcal = cal[date];
+    if (hr[date] !== undefined) metrics.resting_hr = hr[date];
+    if (sleep[date]) {
+      metrics.sleep_total_min = sleep[date].total_min;
+      if (sleep[date].deep_min) metrics.sleep_deep_min = sleep[date].deep_min;
+      if (sleep[date].rem_min) metrics.sleep_rem_min = sleep[date].rem_min;
+      if (sleep[date].core_min) metrics.sleep_core_min = sleep[date].core_min;
+    }
     if (!Object.keys(metrics).length) continue;
     const r = await healthIngest(env, { date, source: "shortcuts-samples", metrics });
     results.push({ date, ok: !!r.ok, code: r.code || null });

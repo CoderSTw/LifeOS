@@ -11,7 +11,13 @@ import {
   deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL
 } from "./document-meta.js";
 import { bjDateTime } from "./time.js";
-import { exerciseToday, exerciseLog } from "./exercise.js";
+import { beijingDate, healthTodaySummary } from "./health.js";
+import { exerciseToday, exerciseLog, exerciseYesterday } from "./exercise.js";
+import {
+  todayReminders, completeReminder, undoReminder, cancelReminderByTitle,
+  createReminder, parseReminder
+} from "./reminders.js";
+import { quoteOfDay } from "./quotes.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
@@ -1842,6 +1848,45 @@ export async function factConflicts(env) {
   return { ok: true, count: out.length, conflicts: out.slice(0, 20) };
 }
 
+// 今天页的唯一聚合接口：一次拿齐今日一句、健康、待办、待确认、昨天运动、后台状态。
+// 全部只读；健康分析用确定性规则，不在打开页面时调模型。
+export async function todaySummary(env, date) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) ? String(date) : beijingDate(Date.now());
+  let quote = { ok: false }, health = { ok: false }, exercise = { ok: false };
+  let reminders = { ok: false, todos: [], total: 0 };
+  let cards = { ok: false, cards: [], counts: [] };
+  let cron = null;
+  const jobs = [
+    quoteOfDay(env, d).then((x) => { quote = x; }).catch(() => {}),
+    healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
+    exerciseYesterday(env).then((x) => { exercise = x; }).catch(() => {}),
+    todayReminders(env, d).then((x) => { reminders = x; }).catch(() => {}),
+    confirmList(env, "pending").then((x) => { cards = x; }).catch(() => {}),
+    one(env, "SELECT scheduled_for, ok, inbox_done, error FROM lifeos_cron_run WHERE cron='*/10 * * * *' ORDER BY scheduled_for DESC LIMIT 1")
+      .then((x) => { cron = x || null; }).catch(() => {})
+  ];
+  await Promise.all(jobs);
+  const cardRows = (cards && cards.cards || []).slice(0, 5);
+  const pendingCount = (cards && cards.counts || []).filter((x) => x.status === "pending")[0];
+  return {
+    ok: true,
+    date: d,
+    quote: (quote && quote.quote) || { text: "少抽一根，也是赢。", source: "自订", tags: "戒烟" },
+    health,
+    todos: (reminders && reminders.todos) || [],
+    todo_total: Number((reminders && reminders.total) || 0),
+    cards: cardRows,
+    card_total: Number((pendingCount && pendingCount.n) || cardRows.length),
+    exercise,
+    cron: cron ? {
+      at: cron.scheduled_for || null,
+      ok: !!cron.ok,
+      inbox_done: Number(cron.inbox_done || 0),
+      error: cron.error || null
+    } : null
+  };
+}
+
 export async function handleKit(request, env, url) {  const raw = url.pathname.replace(/^\/m/, "");
   const seg = raw.replace(/^\/api\/kit\/?/, "").split("/").filter(Boolean);
   const action = seg.join("/") || "";
@@ -1851,6 +1896,20 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
 
   try {
     if (action === "today" && method === "GET") return ok(await todayLine(env));
+    if (action === "today/summary" && method === "GET") return ok(await todaySummary(env, q("date")));
+    if (action === "reminders/today" && method === "GET") return ok(await todayReminders(env, q("date")));
+    if (action === "reminders/done" && method === "POST") return ok(await completeReminder(env, body.id));
+    if (action === "reminders/undo" && method === "POST") return ok(await undoReminder(env, body.id));
+    if (action === "reminders/cancel" && method === "POST") return ok(await cancelReminderByTitle(env, body.title || body.text));
+    if (action === "reminders/create" && method === "POST") {
+      const rem = parseReminder(String(body.text || ""));
+      if (!rem.matched) return fail("not_a_reminder", 400);
+      if (rem.needsDate || rem.ambiguous || rem.past) return ok({ ok: false, need: "date", ask: rem.ask });
+      return ok(await createReminder(env, {
+        title: rem.title, dueDate: rem.dueDate, dueTime: rem.dueTime, rawText: body.text
+      }));
+    }
+    if (action === "quotes/today" && method === "GET") return ok(await quoteOfDay(env, q("date")));
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
     if (action === "doc" && method === "GET") return ok(await archiveDoc(env, q("id")));

@@ -330,15 +330,16 @@ export function groupSleepByNight(durations, starts, sources, categories) {
   const out = {};
   for (const date of Object.keys(nights)) {
     const b = nights[date];
-    const stages = b.deep + b.rem + b.core;
-    const total = stages > 0 ? stages : b.generic;
+    const deep = Math.round(b.deep / 60);
+    const rem = Math.round(b.rem / 60);
+    const core = Math.round(b.core / 60);
+    const generic = Math.round(b.generic / 60);
+    const stages = deep + rem + core;
+    // 总时长直接等于三个已取整阶段之和，保证报告里“总 = 深 + REM + 核心”不再差 1 分钟。
+    // 原始秒数仍然逐段累加，这里只是取整口径统一。
+    const total = stages > 0 ? stages : generic;
     if (total <= 0) continue;
-    out[date] = {
-      total_min: Math.round(total / 60),
-      deep_min: Math.round(b.deep / 60),
-      rem_min: Math.round(b.rem / 60),
-      core_min: Math.round(b.core / 60)
-    };
+    out[date] = { total_min: total, deep_min: deep, rem_min: rem, core_min: core };
   }
   return out;
 }
@@ -764,6 +765,89 @@ export async function healthLatest(env, url) {
   };
 }
 
+// 今天页用的健康摘要：只读、不调模型、不写库。
+// 睡眠看今天这行（昨晚睡到今天早上），步数/静息心率看昨天这行。
+export async function healthTodaySummary(env, nowMs = Date.now()) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const today = beijingDate(nowMs);
+  const yesterday = new Date(Date.parse(today + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+  let tRow = null, yRow = null, base = null;
+  try {
+    const [a, b, c] = await Promise.all([
+      env.DB.prepare("SELECT date, sleep_total_min, updated_at FROM health_daily WHERE date=?1").bind(today).first(),
+      env.DB.prepare("SELECT date, steps, resting_hr, hrv_ms, updated_at FROM health_daily WHERE date=?1").bind(yesterday).first(),
+      env.DB.prepare(
+        "SELECT COUNT(*) AS n, " +
+        "SUM(CASE WHEN sleep_total_min IS NOT NULL THEN 1 ELSE 0 END) AS sleep_n, " +
+        "SUM(CASE WHEN resting_hr IS NOT NULL THEN 1 ELSE 0 END) AS hr_n, " +
+        "SUM(CASE WHEN hrv_ms IS NOT NULL THEN 1 ELSE 0 END) AS hrv_n, " +
+        "AVG(sleep_total_min) AS sleep_avg, AVG(resting_hr) AS hr_avg, AVG(hrv_ms) AS hrv_avg " +
+        "FROM health_daily WHERE date < ?1 AND date >= date(?1, '-28 days')"
+      ).bind(today).first()
+    ]);
+    tRow = a; yRow = b; base = c;
+  } catch (e) {
+    return { ok: false, code: "read_failed", detail: String(e).slice(0, 160), date: today, yesterday };
+  }
+
+  const sleep = tRow && tRow.sleep_total_min != null ? Number(tRow.sleep_total_min) : null;
+  const steps = yRow && yRow.steps != null ? Number(yRow.steps) : null;
+  const rhr = yRow && yRow.resting_hr != null ? Number(yRow.resting_hr) : null;
+  const hrv = yRow && yRow.hrv_ms != null ? Number(yRow.hrv_ms) : null;
+  const sleepN = Number((base && base.sleep_n) || 0);
+  const hrN = Number((base && base.hr_n) || 0);
+  const hrvN = Number((base && base.hrv_n) || 0);
+  const sleepAvg = base && base.sleep_avg != null ? Number(base.sleep_avg) : null;
+  const hrAvg = base && base.hr_avg != null ? Number(base.hr_avg) : null;
+  const hrvAvg = base && base.hrv_avg != null ? Number(base.hrv_avg) : null;
+
+  let tier = "unknown", label = "数据不全", analysis = "";
+  if (sleep == null) {
+    analysis = "昨晚睡眠还没同步，先补上再判断。";
+  } else if (sleepN < 7 && hrN < 7) {
+    tier = "plain"; label = "基线不足";
+    analysis = "数据还不够 7 天，今天只报数字，不判断就绪。";
+  } else {
+    let score = 0;
+    if (sleep >= 420) score++;
+    else if (sleep < 360) score--;
+    if (hrN >= 7 && rhr != null && hrAvg != null) {
+      if (rhr <= hrAvg - 1) score++;
+      else if (rhr >= hrAvg + 4) score--;
+    }
+    if (hrvN >= 7 && hrv != null && hrvAvg != null) {
+      if (hrv >= hrvAvg * 1.05) score++;
+      else if (hrv <= hrvAvg * 0.9) score--;
+    }
+    if (score >= 2) {
+      tier = "good"; label = "恢复不错";
+      analysis = "睡眠够、静息心率低于基线，今天适合安排一件需要专注的事。";
+    } else if (score <= -1) {
+      tier = "low"; label = "偏低";
+      analysis = "睡眠偏少或静息心率偏高，今天先做轻量的，别硬撑。";
+    } else {
+      tier = "mid"; label = "一般";
+      analysis = "睡眠和心率都在常规范围，今天按自己的节奏来。";
+    }
+  }
+
+  return {
+    ok: true,
+    date: today,
+    yesterday,
+    sleep_min: sleep,
+    steps,
+    resting_hr: rhr,
+    hrv_ms: hrv,
+    sleep_missing: sleep == null,
+    steps_missing: steps == null,
+    hr_missing: rhr == null,
+    tier, label, analysis,
+    as_of: "睡眠 " + today.slice(5) + " · 步数/心率 " + yesterday.slice(5),
+    baseline_days: { sleep: sleepN, hr: hrN, hrv: hrvN }
+  };
+}
+
 function normalizeStoredInsight(row) {
   let bullets = [];
   try { bullets = JSON.parse(row.bullets_json || "[]"); } catch { bullets = []; }
@@ -979,11 +1063,14 @@ function normalizeInsight(parsed, day, baseline, weather) {
   const avgClaim = (s) => /(平均|均值|28\s*天|基线)/.test(s) && noBase.some((re) => re.test(s));
   const missing = [];
   if (day.sleep_total_min === null || day.sleep_total_min === undefined) missing.push(/睡眠/);
-  if (day.resting_hr === null || day.resting_hr === undefined) missing.push(/心率|HRV/);
+  // 静息心率与 HRV 分开判：只有心率有数时不能因此放行 HRV，也不能因为心率缺失误删有效 HRV。
+  if (day.resting_hr === null || day.resting_hr === undefined) missing.push(/静息心率|心率(?!变异)/);
+  if (day.hrv_ms === null || day.hrv_ms === undefined) missing.push(/HRV|心率变异/i);
   if (day.weight_kg === null || day.weight_kg === undefined) missing.push(/体重/);
   // 睡眠分期也按“缺了就别说”处理，避免模型拿 0 当没有 REM。
   if (day.sleep_deep_min === null || day.sleep_deep_min === undefined) missing.push(/深睡|深度睡眠/);
-  if (day.sleep_rem_min === null || day.sleep_rem_min === undefined) missing.push(/快速眼动|\bREM\b/i);
+  // 手表实际写的是「快速动眼睡眠」（动眼），不是「快速眼动」（眼动），两种字序都要拦。
+  if (day.sleep_rem_min === null || day.sleep_rem_min === undefined) missing.push(/快速眼动|快速动眼|\bREM\b/i);
   if (day.sleep_core_min === null || day.sleep_core_min === undefined) missing.push(/核心睡眠/);
   const mentionsMissing = (s) => missing.some((re) => re.test(s));
   const rawBullets = Array.isArray(p.bullets)

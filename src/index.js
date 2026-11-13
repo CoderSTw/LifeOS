@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
@@ -28,6 +28,10 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples } from "./health.js";
+import {
+  parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
+  cancelReminderByTitle, todayReminders, completeReminder, undoReminder
+} from "./reminders.js";
 import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
 import { HEALTH_DIAG_B64 } from "./health-diag-shortcut.js";
 import { HEALTH_DIAG2_B64 } from "./health-diag2-shortcut.js";
@@ -5378,6 +5382,46 @@ async function retrieveForChat(env, question, extraTerms) {
   };
 }
 
+// 提醒：明确的“取消/删掉 + 标题”先查库；找不到就继续走普通对话，不吞消息。
+async function tryCancelReminder(env, content) {
+  const c = parseCancelCandidate(content);
+  if (!c) return null;
+  const r = await cancelReminderByTitle(env, c.title);
+  if (!r.ok) return null;
+  return {
+    ok: true, type: "remind", intent: "remind",
+    answer: "已取消：" + r.reminder.title + "（" + r.reminder.due_date + "）。"
+  };
+}
+
+// 提醒：日期/动作不明确时只问一句；明确才写库。
+async function handleReminder(env, cls, content, understanding) {
+  const rem = cls.reminder || parseReminder(content);
+  if (!rem.matched) {
+    return { ok: false, type: "remind", intent: "remind", understanding, error: "not_a_reminder",
+      answer: "这句我没找到明确的提醒内容，可以说“提醒我明天洗衣服”。" };
+  }
+  if (rem.needsTitle || rem.needsDate || rem.ambiguous || rem.past) {
+    return { ok: true, type: "remind", intent: "remind", understanding,
+      need: rem.needsTitle ? "title" : "date", ask: rem.ask, answer: rem.ask };
+  }
+  const r = await createReminder(env, {
+    title: rem.title, dueDate: rem.dueDate, dueTime: rem.dueTime, rawText: content
+  });
+  if (!r.ok) {
+    return { ok: false, type: "remind", intent: "remind", understanding, error: r.code,
+      answer: "待办没存上，再发一次试试。" };
+  }
+  const when = formatReminderWhen(r.reminder.due_date, r.reminder.due_time, rem.today);
+  return {
+    ok: true, type: "remind", intent: "remind", understanding,
+    duplicate: !!r.duplicate, reminder: r.reminder,
+    answer: r.duplicate
+      ? "已经有一条同样的待办：" + when + " · " + r.reminder.title
+      : "已记下：" + when + " · " + r.reminder.title + "。要改就说“取消" + r.reminder.title + "”再重记。"
+  };
+}
+
 // 流式对话：不引入 Durable Objects。Worker 等待上游网络 I/O 时不消耗 CPU，
 // 所以 10ms CPU 预算不影响逐字输出；少一个组件、少一份配置、少一类故障。
 async function aiChatStream(request, env) {
@@ -5401,6 +5445,9 @@ async function aiChatStream(request, env) {
   const quick = (o) => new Response(new ReadableStream({
     start(c) { c.enqueue(sse({ ...o, done: true })); c.close(); }
   }), { status: 200, headers: SSE_HEADERS });
+
+  const cancelHit = await tryCancelReminder(env, content);
+  if (cancelHit) return quick(cancelHit);
 
   // 快速路径：事实 / 建议直读，一个事件就结束，0 token
   // 门禁正则收敛到 lifeos-kit.js 的 looksLikeFactQuestion，
@@ -5427,6 +5474,11 @@ async function aiChatStream(request, env) {
   const forced = String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
   const understanding = understandingLine(cls, content);
+
+  if (cls.intent === "remind") {
+    const rr = await handleReminder(env, cls, content, understanding);
+    return quick(rr);
+  }
 
   if (cls.intent === "record") {
     // Phase 1 写入流水线：原话 + 幂等键一次性落 inbox（L0），
@@ -5643,6 +5695,9 @@ async function aiChatRouter(request, env) {
   const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
   if (!content.trim()) return err("content_required", 400);
 
+  const cancelHit = await tryCancelReminder(env, content);
+  if (cancelHit) return json(cancelHit);
+
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
@@ -5677,6 +5732,10 @@ async function aiChatRouter(request, env) {
   const forced = String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
   const understanding = understandingLine(cls, content);
+
+  if (cls.intent === "remind") {
+    return json(await handleReminder(env, cls, content, understanding));
+  }
 
   // ---------- 2) RECORD：走写入流水线（幂等 + L0 先落地）----------
   if (cls.intent === "record") {
@@ -6229,6 +6288,21 @@ async function handleRequest(request, env, requestId) {
         }
       });
     }
+    // 手动强制版：没有每日守卫，首页“一键上传”用它；自动化仍用上面的守卫版。
+    if (path === "/shortcuts/lifeos-health-force.shortcut" && method === "GET") {
+      let b64 = null;
+      try { b64 = await env.KV.get("shortcut:health:force"); } catch { /* 未上传时 404 */ }
+      if (!b64) return json({ error: "not_found" }, 404);
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      return new Response(bin, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="LifeOS-health-force.shortcut"',
+          "cache-control": "no-store"
+        }
+      });
+    }
     if (path === "/shortcuts/lifeos-health-diag.shortcut" && method === "GET") {
       const bin = Uint8Array.from(atob(HEALTH_DIAG_B64), (c) => c.charCodeAt(0));
       return new Response(bin, {
@@ -6358,7 +6432,16 @@ async function handleRequest(request, env, requestId) {
         if (!b.ok) return err("invalid_json", 400);
         return json(await healthIngestAutoExport(env, b.value));
       }
-      if (path === "/m/api/health/status" && method === "GET") return json(await healthStatus(env, url));
+      if (path === "/m/api/health/status" && method === "GET") {
+        const st = await healthStatus(env, url);
+        // 守卫排障：确认快捷指令的 GET 是否真的到达，以及服务端当时判的是 yes/no。
+        console.log("health_status_hit", JSON.stringify({
+          synced: st.today_synced_text || null,
+          ua: String(request.headers.get("user-agent") || "").slice(0, 80)
+        }));
+        // 不让 URLSession/中间层缓存上一次的 yes，否则守卫会拿着旧状态把当天锁死。
+        return json(st, 200, { "cache-control": "no-store" });
+      }
       if (path === "/m/api/health/analyze" && method === "POST") {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
@@ -6541,6 +6624,28 @@ async function handleRequest(request, env, requestId) {
       return json(await healthAnalyze(env, b.value));
     }
     if (path === "/api/health/latest" && method === "GET") return json(await healthLatest(env, url));
+    // 今天页聚合：桌面端验收与手机端共用同一份实现。
+    if (path === "/api/today/summary" && method === "GET") {
+      return json(await todaySummary(env, url.searchParams.get("date")));
+    }
+    if (path === "/api/reminders/today" && method === "GET") {
+      return json(await todayReminders(env, url.searchParams.get("date")));
+    }
+    if (path === "/api/reminders/done" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await completeReminder(env, b.value.id));
+    }
+    if (path === "/api/reminders/undo" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await undoReminder(env, b.value.id));
+    }
+    if (path === "/api/reminders/cancel" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await cancelReminderByTitle(env, b.value.title || b.value.text));
+    }
 
     // ================= 文档上传（D1 幂等写入） =================
     // 入参：{ path, category, source, time_range, content, sha256 }

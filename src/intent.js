@@ -18,14 +18,16 @@
 // ============================================================
 
 import { maskForRouter } from "./redact.js";
+import { parseReminder } from "./reminders.js";
 
-export const INTENTS = ["query", "record", "ask", "task"];
+export const INTENTS = ["query", "record", "ask", "task", "remind"];
 
 export const INTENT_LABELS = {
   query: "查档案",
   record: "记一笔",
   ask: "聊观点",
-  task: "派任务"
+  task: "派任务",
+  remind: "记提醒"
 };
 
 // ---------------- 规范化 ----------------
@@ -78,8 +80,14 @@ const RECORD_MARK_RE = [
 ];
 
 export function ruleClassify(text) {
+  const rawText = String(text || "");
+  // 明确说“提醒我/别忘了/记得要”的，先走待办；不要让“的事/那段”把它抢成查询。
+  const rem = parseReminder(rawText);
+  if (rem.matched) {
+    return { intent: "remind", confidence: 0.92, reminder: rem, why: { remind: true } };
+  }
   // 纯应答/笑声：不该落库、也不该叫模型（实测「哈哈哈」曾花 8 秒还存了一条）
-  const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(String(text||"").trim());
+  const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(rawText.trim());
   // 信息披露请求：不是"记一笔"，而是"要不要把某人的信息交出去"，要先确认
   // 「…的事 / …的经历 / 那段」是名词化的问句：他是在要我讲这段，不是要记一笔。
   const nounQuery = /(的事|的经历|的故事|的情况|的过程|的时候|那段|那次|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
@@ -133,13 +141,14 @@ export function ruleClassify(text) {
 const CLASSIFY_SYSTEM = [
   "你要做两件事：判断这句话的意图，并给出更好的检索词。",
   "只输出一个 JSON 对象，不要 markdown 代码块，不要解释。",
-  '格式：{"intent":"query|record|ask|task","keywords":["词1","词2"],"rewritten":"更完整的一句指令"}',
+  '格式：{"intent":"query|record|ask|task|remind","keywords":["词1","词2"],"rewritten":"更完整的一句指令"}',
   "",
   "intent 定义：",
   "query=用户要我从他的个人档案里找出既有事实（人名/时间/金额/地点/关系/经历）。",
   "record=用户在陈述自己的一天、想法、计划，不需要我查任何东西。",
   "ask=用户要我的看法、建议、情绪陪伴或通用知识，答案不在他的档案里。",
   "task=用户要我产出一个交付物（表格/报告/汇总/导出/脚本），需要电脑慢慢做。",
+  "remind=用户明确说“提醒我/别忘了/记得要”，要记一条带日期的一次性待办。",
   "",
   "keywords：3~5 个「档案原文里可能真的出现」的词，含同义词与人名书面写法。",
   "例：母亲叫什么 → 母亲 妈妈 张莉；哪年考公 → 考公 考编 省考 上岸",
@@ -277,8 +286,12 @@ export async function classifyIntent(env, text, opts = {}) {
 
 // 「我理解成…」这条理解文案：给用户一眼看得懂的复述，而不是英文标签。
 export function understandingLine(c, text) {
-  const label = INTENT_LABELS[c.intent] || c.intent;
   const kw = (c.keywords || []).slice(0, 4).join("、");
+  if (c.intent === "remind") {
+    const r = c.reminder || {};
+    const topic = r.whenLabel || r.title || r.ask || "";
+    return topic ? "记提醒 · " + topic : "记提醒";
+  }
   const topic = c.rewritten || (kw ? "关键词：" + kw : "");
   const head = c.intent === "query" ? "查档案"
     : c.intent === "record" ? "记下来"

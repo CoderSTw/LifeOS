@@ -54,6 +54,42 @@ export async function exerciseToday(env) {
   return { ok: true, date: today, done: total > 0, totals, sets, streak, total_reps: total };
 }
 
+const KIND_LABELS = { pushup: "俯卧撑", squat: "深蹲", highknee: "高抬腿" };
+
+// 指定北京日期的运动汇总：今天页用“昨天”，其他接口仍可用“今天”。
+export async function exerciseDate(env, date) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing", date: date || null };
+  const d = String(date || beijingDate(Date.now()));
+  let rows = [];
+  try {
+    const r = await env.DB.prepare(
+      "SELECT kind, SUM(reps) AS reps, COUNT(*) AS sets FROM exercise_log WHERE date=?1 GROUP BY kind"
+    ).bind(d).all();
+    rows = (r && r.results) || [];
+  } catch {
+    return { ok: false, code: "table_missing", date: d };
+  }
+  const items = [];
+  let totalReps = 0, totalSets = 0;
+  for (const k of KINDS) {
+    const row = rows.filter((x) => x.kind === k)[0];
+    if (!row) continue;
+    const reps = Number(row.reps || 0);
+    const sets = Number(row.sets || 0);
+    if (!reps) continue;
+    items.push({ kind: k, label: KIND_LABELS[k], reps, sets });
+    totalReps += reps;
+    totalSets += sets;
+  }
+  return { ok: true, date: d, done: items.length > 0, items, total_reps: totalReps, total_sets: totalSets };
+}
+
+export async function exerciseYesterday(env) {
+  const today = beijingDate(Date.now());
+  const y = new Date(Date.parse(today + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+  return exerciseDate(env, y);
+}
+
 export async function exerciseLog(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const body = input && typeof input === "object" ? input : {};

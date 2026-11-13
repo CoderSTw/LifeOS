@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-12T14:00Z";
+export const MOBILE_BUILD = "2026-11-13T17:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -733,6 +733,70 @@ body.posture-cover .ex-strip{display:none}
 .ex-hint{font-size:12px;color:var(--ink3)}
 .ex-hint[hidden]{display:none}
 
+/* ===== 今天页（2026-11-13，只增加，不改主页） ===== */
+#btnToday{display:none}
+body.posture-cover #btnToday{display:flex}
+#btnToday.on{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 14px rgba(77,107,254,.28)}
+#btnToday.on .dot-badge{display:none}
+#btnToday .dot-badge{position:absolute;top:9px;right:9px;width:5px;height:5px;border-radius:50%;background:var(--blue)}
+.main-col{position:relative;overflow:hidden}
+.tpage{
+  position:absolute;inset:0;background:var(--bg);z-index:14;display:flex;flex-direction:column;
+  transform:translateX(102%);visibility:hidden;
+  transition:transform .28s cubic-bezier(.22,.61,.36,1),visibility .28s;
+}
+.tpage.on{transform:translateX(0);visibility:visible}
+.tpage-top{height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;position:relative;z-index:2;background:var(--bg)}
+.tpage-back{border:0;background:none;color:var(--ink2);font-family:inherit;font-size:13.5px;padding:6px 0;cursor:pointer;display:flex;align-items:center;gap:4px}
+.tpage-back span{font-size:18px;line-height:1;color:var(--ink3)}
+.tpage-title{font-size:14px;font-weight:600;letter-spacing:.2px}
+.tpage-date{font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 20px calc(24px + var(--safe-b))}
+.tquote{padding:4px 0 14px;border-bottom:1px solid var(--line);font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}
+.tsec{padding:14px 0 15px;border-bottom:1px solid var(--line)}
+.tsec-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}
+.tlabel{font-size:11.5px;color:var(--ink3);font-weight:600;letter-spacing:.04em}
+.tmeta{font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.tstats{font-size:13.5px;color:var(--ink);line-height:1.6}
+.tanalysis{font-size:12.5px;color:var(--ink2);line-height:1.6;margin-top:4px}
+.ttier{font-weight:600}
+.ttier.good{color:var(--green)}
+.ttier.mid{color:var(--yellow)}
+.ttier.low{color:var(--red)}
+.ttier.plain{color:var(--ink3)}
+.tbadge{background:rgba(77,107,254,.10);color:var(--blue);font-size:11px;border-radius:999px;padding:2px 7px;font-weight:600}
+.todo{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
+.todo:last-child{border-bottom:0;padding-bottom:0}
+.todo[hidden]{display:none}
+.tcheck{flex:0 0 20px;width:20px;height:20px;border-radius:50%;border:1px solid #D5D9E2;background:#fff;margin-top:2px;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.tcheck:active{background:var(--soft)}
+.tcheck svg{width:12px;height:12px;color:#fff;opacity:0}
+.todo.done .tcheck{background:var(--blue);border-color:var(--blue)}
+.todo.done .tcheck svg{opacity:1}
+.todo.hide{display:none}
+.tbody{flex:1;min-width:0}
+.ttext{font-size:13.5px;color:var(--ink);line-height:1.5}
+.twhen{font-size:11px;color:var(--ink3);margin-top:2px}
+.tempty{font-size:12.5px;color:var(--ink3);padding:4px 0 2px}
+.tmore{border:0;background:none;color:var(--ink3);font-family:inherit;font-size:11.5px;padding:9px 0 0;cursor:pointer}
+.tcard{padding:9px 0;border-bottom:1px solid var(--line)}
+.tcard:last-child{border-bottom:0;padding-bottom:0}
+.tcard-q{font-size:13.5px;color:var(--ink);line-height:1.5}
+.tcard-w{font-size:11px;color:var(--ink3);margin-top:2px}
+.tcard-a{display:flex;gap:7px;margin-top:7px}
+.texercise{font-size:13.5px;color:var(--ink2);line-height:1.6}
+.tstatus{display:flex;align-items:center;gap:7px;color:var(--ink3);font-size:11.5px;padding:14px 0 4px}
+.tstatus .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
+.tstatus .dot.bad{background:var(--red)}
+.ltoast{
+  position:fixed;left:50%;bottom:calc(88px + var(--safe-b));transform:translate(-50%,10px);
+  background:rgba(20,22,28,.90);color:#fff;font-size:12.5px;padding:9px 14px;border-radius:999px;
+  opacity:0;pointer-events:none;transition:all .2s;z-index:80;white-space:nowrap;
+  display:flex;align-items:center;gap:10px;
+}
+.ltoast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.ltoast .undo-btn{border:0;background:none;color:#fff;font-family:inherit;font-size:12.5px;text-decoration:underline;padding:0;cursor:pointer}
+
 </style>
 </head>
 <body>
@@ -821,8 +885,45 @@ body.posture-cover .ex-strip{display:none}
     </button>
   </div>
 </div>
+
+<section id="tpage" class="tpage" aria-hidden="true">
+  <header class="tpage-top">
+    <button id="tpageBack" class="tpage-back" type="button"><span>‹</span> 对话</button>
+    <div class="tpage-title">今天</div>
+    <div id="tpageDate" class="tpage-date"></div>
+  </header>
+  <div class="tpage-scroll" id="tpageScroll">
+    <div class="tquote" id="tquote"></div>
+    <div class="tsec">
+      <div class="tsec-h"><span class="tlabel">健康</span><span class="tmeta" id="thealthMeta"></span></div>
+      <div class="tstats" id="thealthStats">加载中…</div>
+      <div class="tanalysis" id="thealthAnalysis"></div>
+    </div>
+    <div class="tsec">
+      <div class="tsec-h"><span class="tlabel">今日待办</span><span class="tbadge" id="ttodoBadge">0</span></div>
+      <div id="ttodoList"></div>
+      <div class="tempty" id="ttodoEmpty" hidden>今天没有待办，跟我说“提醒我…”</div>
+      <button class="tmore" id="ttodoMore" type="button" hidden></button>
+    </div>
+    <div class="tsec">
+      <div class="tsec-h"><span class="tlabel">请你确认</span><span class="tbadge" id="tcardBadge">0</span></div>
+      <div id="tcardList"></div>
+      <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
+      <button class="tmore" id="tcardMore" type="button" hidden></button>
+    </div>
+    <div class="tsec" id="texerciseSec">
+      <div class="tsec-h"><span class="tlabel">运动</span><span class="tmeta">昨天</span></div>
+      <div class="texercise" id="texercise"></div>
+    </div>
+    <div class="tstatus" id="tstatus"></div>
+  </div>
+</section>
 </div><!-- /main-col：内容列，外屏时保持 16:9 -->
 <div class="rail">
+  <button id="btnToday" class="rail-btn" type="button" aria-label="今天" title="今天">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/></svg>
+    <span class="dot-badge"></span>
+  </button>
   <button id="btnRefresh" class="rail-btn" type="button" aria-label="刷新" title="刷新页面">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v6h-6"/></svg>
   </button>
@@ -858,6 +959,7 @@ body.posture-cover .ex-strip{display:none}
 </div><!-- /app：推入式抽屉时整体平移的主体 -->
 
 <div id="scrim" class="scrim"></div>
+<div id="ltoast" class="ltoast" role="status" aria-live="polite"></div>
 
 <div id="resModal" class="modal" aria-hidden="true">
   <div class="modal-card">
@@ -3103,7 +3205,9 @@ body.posture-cover .ex-strip{display:none}
   }
 
   // ---------- 健康：昨日同步提醒、一键上传、日报 ----------
-  var HEALTH_SHORTCUT = 'LifeOS健康上传';
+  // 首页手动上传走“强制版”：忽略今天的每日守卫，失败/补传时能重试。
+  // 微信自动化仍执行守卫版「LifeOS健康上传」。
+  var HEALTH_SHORTCUT = 'LifeOS健康上传（强制）';
   var healthAnalyzing = false;
   function healthShortcutUrl() {
     return 'shortcuts://run-shortcut?name=' + encodeURIComponent(HEALTH_SHORTCUT);
@@ -4010,12 +4114,225 @@ body.posture-cover .ex-strip{display:none}
     render();
   })();
 
+  // ---------- 今天页（2026-11-13，只增加，不改主页） ----------
+  var tpage = $('tpage'), btnToday = $('btnToday'), tpageTimer = null;
+
+  function tFmtMin(m) {
+    var mm = Math.max(0, Math.round(Number(m) || 0));
+    var h = Math.floor(mm / 60), r = mm % 60;
+    return h + 'h' + (r ? r + 'm' : '');
+  }
+  function tBaseName(p) {
+    var v = String(p || '').split(/[\\/]/).pop();
+    return v.replace(/\.md$/i, '');
+  }
+  function tCountTodos() {
+    var n = 0;
+    Array.prototype.forEach.call($('ttodoList').querySelectorAll('.todo'), function (x) {
+      if (!x.classList.contains('hide')) n++;
+    });
+    $('ttodoBadge').textContent = String(n);
+  }
+  function tToast(text, undoId) {
+    var t = $('ltoast');
+    t.textContent = '';
+    var s = document.createElement('span');
+    s.textContent = text;
+    t.appendChild(s);
+    if (undoId) {
+      var u = document.createElement('button');
+      u.type = 'button'; u.className = 'undo-btn'; u.textContent = '撤销';
+      u.onclick = function () {
+        kit('reminders/undo', { method: 'POST', body: JSON.stringify({ id: undoId }) })
+          .then(function () { t.classList.remove('on'); tLoad(); })
+          .catch(function () { setConn('撤销失败，稍后再试'); });
+      };
+      t.appendChild(u);
+    }
+    t.classList.add('on');
+    clearTimeout(tpageTimer);
+    tpageTimer = setTimeout(function () { t.classList.remove('on'); }, 5000);
+  }
+  function tShow(open) {
+    if (open && !activeKey) {
+      setConn('未连接，请先输入访问密钥');
+      openDrawer(setDrawer);
+      return;
+    }
+    if (open) closeDrawers();
+    tpage.classList.toggle('on', !!open);
+    tpage.setAttribute('aria-hidden', open ? 'false' : 'true');
+    btnToday.classList.toggle('on', !!open);
+    if (open) tLoad();
+  }
+  function tLoad() {
+    if (!activeKey) return;
+    $('thealthStats').textContent = '加载中…';
+    $('thealthAnalysis').textContent = '';
+    kit('today/summary').then(tRender).catch(function (e) {
+      $('thealthStats').textContent = '读取失败，稍后再试。';
+      $('thealthAnalysis').textContent = (e && e.message) || '';
+    });
+  }
+  function tComplete(item, row) {
+    kit('reminders/done', { method: 'POST', body: JSON.stringify({ id: item.id }) })
+      .then(function (r) {
+        if (!r || !r.ok) { setConn('待办没完成，稍后再试'); return; }
+        row.classList.add('done');
+        setTimeout(function () {
+          row.classList.add('hide');
+          tCountTodos();
+          tToast('已完成', item.id);
+        }, 120);
+      })
+      .catch(function () { setConn('待办没完成，稍后再试'); });
+  }
+  function tDecideCard(id, action, row) {
+    post('cards', { id: id, action: action })
+      .then(function () {
+        if (row && row.parentNode) row.parentNode.removeChild(row);
+        var n = Math.max(0, Number($('tcardBadge').textContent || 0) - 1);
+        $('tcardBadge').textContent = String(n);
+      })
+      .catch(function (e) { setConn('操作失败：' + ((e && e.message) || '稍后再试')); });
+  }
+  function tOpenCards() {
+    openDrawer(taskDrawer);
+    setTaskTab('confirm');
+    loadTasks();
+  }
+  function tRender(d) {
+    d = d || {};
+    var h = d.health || {};
+    var date = String(d.date || '');
+    $('tpageDate').textContent = date ? date.slice(5).replace('-', '/') : '';
+    $('tquote').textContent = (d.quote && d.quote.text) || '';
+
+    var stats = [];
+    stats.push(h.sleep_min != null ? '昨晚 ' + tFmtMin(h.sleep_min) : '昨晚未同步');
+    stats.push(h.steps != null ? '昨天 ' + Number(h.steps).toLocaleString('zh-CN') + ' 步' : '昨天步数未同步');
+    stats.push(h.resting_hr != null ? '静息 ' + Math.round(h.resting_hr) : '静息未同步');
+    $('thealthStats').textContent = stats.join(' · ');
+    $('thealthMeta').textContent = h.as_of || '';
+    var a = $('thealthAnalysis');
+    a.textContent = '';
+    if (h.ok) {
+      var tier = h.tier === 'good' ? 'good' : h.tier === 'mid' ? 'mid' : h.tier === 'low' ? 'low' : 'plain';
+      a.appendChild(el('span', 'ttier ' + tier, '● ' + (h.label || '数据不全')));
+      a.appendChild(document.createTextNode(' ' + (h.analysis || '')));
+      if (h.sleep_missing) {
+        var up = el('button', 'mini-btn on', '一键上传');
+        up.type = 'button';
+        up.onclick = function () { openHealthShortcut(); };
+        a.appendChild(document.createTextNode(' '));
+        a.appendChild(up);
+      }
+    } else {
+      a.appendChild(el('span', 'ttier plain', '● 读取失败'));
+      a.appendChild(document.createTextNode(' 健康数据暂时读不到，稍后再试。'));
+    }
+
+    var list = d.todos || [];
+    var total = Number(d.todo_total || list.length);
+    $('ttodoBadge').textContent = String(total);
+    var box = $('ttodoList');
+    box.textContent = '';
+    list.forEach(function (it, idx) {
+      var row = el('div', 'todo' + (idx >= 3 ? ' extra' : ''));
+      if (idx >= 3) row.hidden = true;
+      var b = el('button', 'tcheck');
+      b.type = 'button';
+      b.setAttribute('aria-label', '完成');
+      b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+      var body = el('div', 'tbody');
+      body.appendChild(el('div', 'ttext', it.title || '待办'));
+      body.appendChild(el('div', 'twhen', it.due_time ? '今天 ' + it.due_time : '今天'));
+      row.appendChild(b);
+      row.appendChild(body);
+      box.appendChild(row);
+      b.onclick = function () { tComplete(it, row); };
+    });
+    $('ttodoEmpty').hidden = list.length > 0;
+    var more = $('ttodoMore');
+    var extras = Math.max(0, list.length - 3);
+    more.hidden = extras <= 0;
+    more.setAttribute('data-open', '0');
+    more.textContent = extras > 0 ? ('还有 ' + extras + ' 条 ›') : '';
+    more.onclick = function () {
+      var open = more.getAttribute('data-open') === '1';
+      Array.prototype.forEach.call(box.querySelectorAll('.todo.extra'), function (x) { x.hidden = open; });
+      more.setAttribute('data-open', open ? '0' : '1');
+      more.textContent = open ? ('还有 ' + extras + ' 条 ›') : '收起 ‹';
+    };
+
+    var cards = d.cards || [];
+    var cardTotal = Number(d.card_total || cards.length);
+    $('tcardBadge').textContent = String(cardTotal);
+    var cb = $('tcardList');
+    cb.textContent = '';
+    cards.slice(0, 3).forEach(function (c) {
+      var row = el('div', 'tcard');
+      row.appendChild(el('div', 'tcard-q', String(c.ai_claim || c.original_text || '待确认').slice(0, 90)));
+      var src = tBaseName(c.doc_path);
+      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src) : (c.kind === 'user_report' ? '你标记了不对' : '待确认')));
+      var aa = el('div', 'tcard-a');
+      var ok = el('button', 'mini-btn on', '确认'); ok.type = 'button';
+      ok.onclick = function () { tDecideCard(c.id, 'accept', row); };
+      var edit = el('button', 'mini-btn', '修改'); edit.type = 'button';
+      edit.onclick = tOpenCards;
+      var skip = el('button', 'mini-btn', '跳过'); skip.type = 'button';
+      skip.onclick = function () { tDecideCard(c.id, 'reject', row); };
+      aa.appendChild(ok); aa.appendChild(edit); aa.appendChild(skip);
+      row.appendChild(aa);
+      cb.appendChild(row);
+    });
+    $('tcardEmpty').hidden = cards.length > 0;
+    var cm = $('tcardMore');
+    if (cardTotal > 3) {
+      cm.hidden = false;
+      cm.textContent = '还有 ' + (cardTotal - 3) + ' 条 ›';
+      cm.onclick = tOpenCards;
+    } else {
+      cm.hidden = true;
+    }
+
+    var ex = d.exercise || {};
+    if (ex.ok && ex.done && (ex.items || []).length) {
+      $('texerciseSec').hidden = false;
+      $('texercise').textContent = (ex.total_sets || 0) + ' 组：' +
+        ex.items.map(function (x) { return x.label + ' ' + x.reps; }).join(' · ');
+    } else {
+      $('texerciseSec').hidden = true;
+    }
+
+    var st = $('tstatus');
+    st.textContent = '';
+    var dot = el('i', 'dot');
+    st.appendChild(dot);
+    if (d.cron && d.cron.ok) {
+      st.appendChild(document.createTextNode('后台 ' + bjText(d.cron.at, false) + ' 已跑 · 正常'));
+    } else if (d.cron) {
+      dot.className = 'dot bad';
+      st.appendChild(document.createTextNode('后台最近失败 · 稍后自动重试'));
+    } else {
+      st.appendChild(document.createTextNode('后台还没跑过'));
+    }
+
+    var need = total > 0 || cardTotal > 0 || !!h.sleep_missing;
+    var bd = btnToday.querySelector('.dot-badge');
+    if (bd) bd.hidden = !need;
+  }
+
+  btnToday.addEventListener('click', function () { tShow(!tpage.classList.contains('on')); });
+  $('tpageBack').addEventListener('click', function () { tShow(false); });
+
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
     loadToday();
     loadHealthStatus();
     exLoad();
+    tLoad();
     setTimeout(pullSession, 1200);
   } else {
     setConn('未连接，请先输入访问密钥');

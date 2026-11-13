@@ -1,0 +1,61 @@
+{
+  "version": "retrieval-eval-v1-20261110",
+  "description": "40 问冻结评测集。want 是标题/片段中可接受的来源特征词，命中任意一个即算该来源出现。",
+  "thresholds": {
+    "recall_at_3": 0.9,
+    "mrr_at_5": 0.8
+  },
+  "categories": {
+    "fact": "事实型",
+    "narrative": "叙事型",
+    "relationship": "关系型",
+    "statistics": "统计型",
+    "cross_source": "跨源型"
+  },
+  "cases": [
+    {"id": "F01", "category": "fact", "q": "我父亲叫什么名字？", "want": ["王天云", "父亲"]},
+    {"id": "F02", "category": "fact", "q": "我母亲叫什么名字？", "want": ["张莉", "母亲"]},
+    {"id": "F03", "category": "fact", "q": "我哪一年出生？", "want": ["1995", "出生"]},
+    {"id": "F04", "category": "fact", "q": "我身份证上的出生日期是哪天？", "want": ["1995-07-16", "身份证"]},
+    {"id": "F05", "category": "fact", "q": "我什么时候参加考编？", "want": ["2020-12-19", "考编", "考公"]},
+    {"id": "F06", "category": "fact", "q": "我在武汉买的房子叫什么？", "want": ["金色港湾", "武汉"]},
+    {"id": "F07", "category": "fact", "q": "我哪一年入职青岛市工人文化宫？", "want": ["2022", "文化宫", "入职"]},
+    {"id": "F08", "category": "fact", "q": "我在哪所大学读书？", "want": ["江汉大学", "江汉"]},
+
+    {"id": "N01", "category": "narrative", "q": "我小时候学竹笛的经历？", "want": ["竹笛", "十级"]},
+    {"id": "N02", "category": "narrative", "q": "我初三到高中阶段发生过什么？", "want": ["初三", "高中", "2009-2013"]},
+    {"id": "N03", "category": "narrative", "q": "我考公期间最难忘的事？", "want": ["考公", "考编", "面试"]},
+    {"id": "N04", "category": "narrative", "q": "我和庄一起经历过哪些重要的事？", "want": ["庄_分析报告", "庄谨瑜", "多维报告"]},
+    {"id": "N05", "category": "narrative", "q": "我和团团的关系是怎么变化的？", "want": ["团团_分析报告", "团团", "多维报告"]},
+    {"id": "N06", "category": "narrative", "q": "我 2024 年工作上的变化？", "want": ["2024", "工作", "文化宫"]},
+    {"id": "N07", "category": "narrative", "q": "我对青岛生活的感受？", "want": ["青岛", "生活", "便签"]},
+    {"id": "N08", "category": "narrative", "q": "我当主唱或唱歌的经历？", "want": ["主唱", "唱歌", "声乐"]},
+
+    {"id": "R01", "category": "relationship", "q": "庄谨瑜是谁？", "want": ["庄谨瑜", "庄_分析报告", "人物画像"]},
+    {"id": "R02", "category": "relationship", "q": "团团是谁？", "want": ["团团", "团团_分析报告", "人物画像"]},
+    {"id": "R03", "category": "relationship", "q": "我和赵鑫认识多久了？", "want": ["赵鑫"]},
+    {"id": "R04", "category": "relationship", "q": "我母亲和庄认识吗？", "want": ["母亲", "庄", "张莉"]},
+    {"id": "R05", "category": "relationship", "q": "我父亲喜欢什么乐器？", "want": ["唢呐", "板胡", "王天云"]},
+    {"id": "R06", "category": "relationship", "q": "大春是谁？", "want": ["大春", "袁春", "小红书"]},
+    {"id": "R07", "category": "relationship", "q": "我和庄是什么关系？", "want": ["庄", "关系", "多维报告"]},
+    {"id": "R08", "category": "relationship", "q": "我有没有同父异母的哥哥姐姐？", "want": ["同父异母", "哥哥", "姐姐"]},
+
+    {"id": "S01", "category": "statistics", "q": "我 2024 年吃饭花了多少钱？", "want": ["餐饮", "消费", "交易数据"]},
+    {"id": "S02", "category": "statistics", "q": "我微信支付一共多少笔？", "want": ["微信支付", "逐笔", "交易数据"]},
+    {"id": "S03", "category": "statistics", "q": "我去过哪些城市？", "want": ["足迹", "城市"]},
+    {"id": "S04", "category": "statistics", "q": "我 2025 年体检过吗？", "want": ["体检", "健康", "AppleHealth"]},
+    {"id": "S05", "category": "statistics", "q": "我读过哪些书？", "want": ["读书", "便签", "笔记"]},
+    {"id": "S06", "category": "statistics", "q": "我手机里有多少张照片？", "want": ["iCloud 照片", "照片"]},
+    {"id": "S07", "category": "statistics", "q": "我 2023 年的工作日程？", "want": ["2023", "工作日程", "多维报告"]},
+    {"id": "S08", "category": "statistics", "q": "我考编一共考了几次？", "want": ["15", "考编", "考公"]},
+
+    {"id": "X01", "category": "cross_source", "q": "我在青岛买过房吗？", "want": ["青岛", "误读纠正", "购房"]},
+    {"id": "X02", "category": "cross_source", "q": "2019 年买房和银行流水对得上吗？", "want": ["金色港湾", "交易数据", "农业银行"]},
+    {"id": "X03", "category": "cross_source", "q": "我的生日和身份证日期为什么不同？", "want": ["生日", "身份证", "1995"]},
+    {"id": "X04", "category": "cross_source", "q": "我考编期间住在哪里？", "want": ["考编", "住", "回忆录"]},
+    {"id": "X05", "category": "cross_source", "q": "我入职文化宫之前在做什么？", "want": ["入职", "文化宫", "工作"]},
+    {"id": "X06", "category": "cross_source", "q": "我的体检和就诊记录有哪些？", "want": ["体检", "健康", "就诊"]},
+    {"id": "X07", "category": "cross_source", "q": "团团的工作和我有什么关系？", "want": ["团团", "工作", "多维报告"]},
+    {"id": "X08", "category": "cross_source", "q": "我在性方面的经历有哪些？", "want": ["性", "多维报告", "回忆录"]}
+  ]
+}

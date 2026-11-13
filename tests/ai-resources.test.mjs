@@ -1,0 +1,422 @@
+// 单元测试：AI 资源目录的分层、额度来源、签到提醒与档案隔离。
+// 全部使用合成数据，不涉及真实凭据与个人档案。
+// 运行：node tests/ai-resources.test.mjs
+import assert from "node:assert/strict";
+import {
+  AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
+  quotaSourceLabel, canTouchArchive, withLocalUsage, ARCHIVE_POLICY
+} from "../src/ai-resources.js";
+import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
+import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples, syncedToday } from "../src/health.js";
+
+let n = 0;
+const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
+
+console.log("ai-resources");
+
+t("目录非空且每个条目都有稳定键与核实日期", () => {
+  assert.ok(AI_RESOURCE_CATALOG.length >= 5);
+  const keys = new Set();
+  for (const r of AI_RESOURCE_CATALOG) {
+    assert.ok(r.resource_key && !keys.has(r.resource_key), "resource_key 缺失或重复：" + r.resource_key);
+    keys.add(r.resource_key);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(r.last_verified_at), "缺少核实日期：" + r.resource_key);
+    assert.ok(RESOURCE_CLASS[r.cls], "未知分类：" + r.cls);
+  }
+});
+
+t("Workers AI 只关联第 1 步已有的提供商，不重复接入", () => {
+  const w = AI_RESOURCE_CATALOG.filter((r) => r.provider === "workersai");
+  assert.equal(w.length, 1);
+  assert.equal(w[0].needs_key, 0, "经绑定调用，不需要额外密钥");
+  assert.equal(w[0].quota_unit, "Neurons");
+  assert.equal(w[0].quota_source, "provider_api", "额度来自官方定价页，属供应商实际数据");
+});
+
+t("未核实的资源不写入具体额度数字", () => {
+  const unverified = AI_RESOURCE_CATALOG.filter((r) => r.status === "unverified");
+  assert.ok(unverified.length >= 1, "应存在待核实资源");
+  for (const r of unverified) {
+    if (r.quota_source === "unknown") {
+      assert.equal(r.quota_total ?? null, null, r.resource_key + " 待核实却填了额度");
+      assert.equal(r.quota_remaining ?? null, null, r.resource_key + " 待核实却填了剩余");
+    }
+  }
+});
+
+t("C/D 类与未核实资源一律拿不到档案权限", () => {
+  for (const r of AI_RESOURCE_CATALOG) {
+    const clean = sanitizeResource(r);
+    if (["C", "D"].includes(clean.cls)) {
+      assert.equal(clean.archive_allowed, 0, clean.resource_key + " C/D 类不得有档案权限");
+      assert.equal(clean.kv_context_allowed, 0);
+    }
+    if (clean.status === "unverified") {
+      assert.equal(clean.archive_allowed, 0, clean.resource_key + " 未核实不得有档案权限");
+    }
+  }
+});
+
+t("sanitizeResource 会拒绝未登记的分类并降级为情报类", () => {
+  const bad = sanitizeResource({ resource_key: "x", cls: "Z", archive_allowed: 1, kv_context_allowed: 1, quota_source: "magic" });
+  assert.equal(bad.cls, "D");
+  assert.equal(bad.archive_allowed, 0);
+  assert.equal(bad.quota_source, "unknown");
+});
+
+t("自动化领取一律关闭（当前没有任何一家满足条件）", () => {
+  for (const r of AI_RESOURCE_CATALOG) {
+    assert.equal(sanitizeResource(r).auto_claim_allowed, 0, r.resource_key + " 不应允许自动领取");
+  }
+});
+
+t("非供应商来源不得冒充精确剩余额度", () => {
+  const manual = sanitizeResource({ resource_key: "m", cls: "A", status: "available", archive_allowed: 0, quota_source: "manual", quota_total: 100, quota_remaining: 80 });
+  assert.equal(manual.quota_remaining, 80, "人工录入允许带剩余值");
+  const est = sanitizeResource({ resource_key: "e", cls: "A", status: "available", archive_allowed: 0, quota_source: "estimated", quota_total: 100, quota_remaining: 80 });
+  assert.equal(est.quota_remaining, null, "估算不得填剩余值");
+  const unk = sanitizeResource({ resource_key: "u", cls: "A", status: "available", archive_allowed: 0, quota_source: "unknown", quota_remaining: 42 });
+  assert.equal(unk.quota_remaining, null, "未知来源不得有剩余值");
+});
+
+t("额度来源标签五种都可区分", () => {
+  assert.equal(quotaSourceLabel("provider_api"), "供应商实际数据");
+  assert.equal(quotaSourceLabel("local_usage"), "LifeOS 本地统计");
+  assert.equal(quotaSourceLabel("manual"), "人工录入");
+  assert.equal(quotaSourceLabel("estimated"), "系统估算");
+  assert.equal(quotaSourceLabel("nonsense"), "未知/待核实");
+});
+
+t("本地用量只标注为本地统计并说明范围", () => {
+  const w = withLocalUsage({}, { calls: 3, prompt_tokens: 100, completion_tokens: 40, cost_cny: 0.01 });
+  assert.equal(w.local_calls, 3);
+  assert.equal(w.local_tokens, 140);
+  assert.match(w.local_scope_note, /仅统计经过 LifeOS Gateway/);
+});
+
+t("提醒能识别待签到、即将过期、待核实与额度不足", () => {
+  const now = Date.parse("2026-11-01T12:00:00Z");
+  const rows = [
+    { resource_key: "a", name: "签到项", checkin_supported: "yes", next_claim_at: "2026-11-01T00:00:00Z", status: "available", quota_source: "unknown" },
+    { resource_key: "b", name: "将过期", status: "available", expires_at: "2026-11-05T00:00:00Z", quota_source: "unknown" },
+    { resource_key: "c", name: "待核实", status: "unverified", quota_source: "unknown" },
+    { resource_key: "d", name: "额度低", status: "available", quota_source: "provider_api", quota_total: 100, quota_remaining: 10 }
+  ];
+  const kinds = computeReminders(rows, now).map((x) => x.type);
+  assert.ok(kinds.includes("checkin_due"));
+  assert.ok(kinds.includes("expiring"));
+  assert.ok(kinds.includes("unverified"));
+  assert.ok(kinds.includes("quota_low"));
+});
+
+t("周期待核实时不编造下次领取时间", () => {
+  const now = Date.parse("2026-11-01T12:00:00Z");
+  const rows = [{ resource_key: "x", name: "无周期", checkin_supported: "待核实", checkin_cycle: "待核实", next_claim_at: null, status: "available", quota_source: "unknown" }];
+  const out = computeReminders(rows, now);
+  assert.ok(!out.some((r) => r.type === "checkin_due"), "没有官方周期依据就不该产生可领取提醒");
+});
+
+t("档案政策：所有免费模型可读档案，Qwen 仍不进自动档案链", () => {
+  assert.equal(ARCHIVE_POLICY.allow_all_free, true);
+  assert.equal(providerArchiveGate("workersai"), true);
+  assert.equal(providerArchiveGate("deepseek"), true);
+  assert.equal(providerArchiveGate("groq"), true);
+  assert.equal(providerArchiveGate("openrouter"), true);
+  assert.equal(providerArchiveGate("radeon"), true);
+  assert.equal(providerArchiveGate("radeon_qwen"), true);
+  assert.equal(providerArchiveGate("not_in_catalog"), false, "目录缺项必须拒绝（fail closed）");
+
+  const pool = modelsForTask("light", { archiveContext: true, needJson: true });
+  assert.ok(pool.some((m) => m.provider === "zhipu"), "政策允许免费模型读档案");
+  assert.ok(pool.some((m) => m.provider === "groq"));
+  assert.ok(pool.some((m) => m.provider === "radeon"));
+  assert.ok(!pool.some((m) => m.provider === "radeon_qwen"), "Qwen 手动专用，不进自动档案链");
+  for (const m of pool) assert.ok(providerArchiveGate(m.provider), "模型池泄漏：" + m.provider);
+
+  const qwen = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
+  assert.equal(qwen.archiveAllowed, false);
+  assert.equal(qwen.archiveManualOnly, true);
+  const thirdParty = AI_MODEL_POOL.filter((m) => !["workersai", "deepseek", "radeon"].includes(m.provider));
+  assert.ok(thirdParty.length >= 6, "配置向导需要这些提供商在池子里可见");
+  assert.ok(thirdParty.every((m) => m.archiveAllowed === false), "模型条目的静态标记仍保留，运行时由政策放行");
+
+  const noCtx = modelsForTask("light", { archiveContext: false, needJson: false });
+  assert.ok(noCtx.some((m) => m.provider === "groq"));
+  assert.ok(noCtx.some((m) => m.provider === "radeon"));
+});
+
+t("免费额度目录覆盖 10 个模型，且每个都有来源与核实日期", () => {
+  assert.equal(FREE_MODEL_QUOTAS.length, 10);
+  const keys = new Set();
+  for (const q of FREE_MODEL_QUOTAS) {
+    assert.ok(q.key && !keys.has(q.key), "key 缺失或重复：" + q.key);
+    keys.add(q.key);
+    assert.ok(q.display && q.provider && q.model);
+    assert.ok(/^https:\/\//.test(q.source_url), "缺少官方来源：" + q.key);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(q.verified_at), "缺少核实日期：" + q.key);
+    assert.ok(["calls", "neurons", "usage", "rate_only"].includes(q.quota_kind));
+    assert.ok(Array.isArray(q.roles) && q.roles.length >= 1);
+  }
+});
+
+t("魔搭是 2000 次/天、北京时间重置，不是魔粒", () => {
+  const q = FREE_MODEL_QUOTAS.find((x) => x.key === "modelscope-free");
+  assert.equal(q.quota_kind, "calls");
+  assert.equal(q.daily_limit, 2000);
+  assert.equal(q.reset, "beijing");
+  assert.match(q.note, /魔粒/);
+});
+
+t("Workers AI 三个模型共享 10000 neurons，没有单模型日限", () => {
+  const w = FREE_MODEL_QUOTAS.filter((q) => q.provider === "workersai");
+  assert.equal(w.length, 3);
+  for (const q of w) {
+    assert.equal(q.quota_kind, "neurons");
+    assert.equal(q.daily_limit, 10000);
+    assert.equal(q.shared_group, "workersai");
+    assert.ok(q.rates.input > 0 && q.rates.output > 0);
+  }
+});
+
+t("额度刷新按各自时区计算", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z"); // 北京 20:00
+  const ms = FREE_MODEL_QUOTAS.find((q) => q.key === "modelscope-free");
+  const or = FREE_MODEL_QUOTAS.find((q) => q.key === "openrouter-free");
+  assert.equal(new Date(periodStart(now, ms)).toISOString(), "2026-11-09T16:00:00.000Z");
+  assert.equal(new Date(periodStart(now, or)).toISOString(), "2026-11-10T00:00:00.000Z");
+  assert.equal(new Date(nextResetAt(now, ms)).toISOString(), "2026-11-10T16:00:00.000Z");
+  assert.equal(new Date(nextResetAt(now, or)).toISOString(), "2026-11-11T00:00:00.000Z");
+});
+
+t("额度计划能识别用尽与低余量，并排除用尽模型", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z");
+  const rows = [];
+  for (let i = 0; i < 2000; i++) {
+    rows.push({ provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date(now).toISOString(), prompt_tokens: 10, completion_tokens: 5 });
+  }
+  for (let i = 0; i < 50; i++) {
+    rows.push({ provider: "openrouter", model: "openrouter/free", ts: new Date(now).toISOString(), prompt_tokens: 10, completion_tokens: 5 });
+  }
+  const plan = computeQuotaPlan(now, rows);
+  const ms = plan.models.find((m) => m.key === "modelscope-free");
+  const or = plan.models.find((m) => m.key === "openrouter-free");
+  assert.equal(ms.state, "exhausted");
+  assert.equal(or.state, "exhausted");
+  assert.ok(!plan.recommendations.some((r) => r.model === "魔搭 Qwen3.8-Flash-Next" && r.task === "非档案批量改写"),
+    "用尽的模型不应再被推荐批量");
+});
+
+t("Workers AI neurons 按官方费率估算", () => {
+  const now = Date.parse("2026-11-10T12:00:00Z");
+  const rows = [{
+    provider: "workersai",
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8",
+    ts: new Date(now).toISOString(),
+    prompt_tokens: 1000000,
+    completion_tokens: 0
+  }];
+  const plan = computeQuotaPlan(now, rows);
+  const llama = plan.models.find((m) => m.key === "workersai-llama");
+  assert.equal(llama.used, 13778);
+  assert.equal(llama.state, "exhausted");
+});
+
+t("缺失的睡眠/心率不能冒充 0", () => {
+  const f = fallbackInsight({ steps: 1000, active_energy_kcal: 100 }, {}, {});
+  assert.ok(!f.bullets.some((x) => x.indexOf("睡眠") >= 0));
+  assert.ok(!f.bullets.some((x) => x.indexOf("静息心率") >= 0));
+  assert.ok(f.bullets.some((x) => x.indexOf("步数") >= 0));
+  assert.ok(f.bullets.some((x) => x.indexOf("活动热量") >= 0));
+});
+
+t("中文睡眠阶段与空来源也能归并", () => {
+  const s = groupSleepByNight(
+    ["1:00:00", "2:00:00", "30:00", "5:00"],
+    ["2026-11-11T23:00:00+08:00", "2026-11-12T01:00:00+08:00", "2026-11-12T03:00:00+08:00", "2026-11-12T07:00:00+08:00"],
+    [],
+    ["深度睡眠", "核心睡眠", "清醒", "卧床"]
+  );
+  assert.equal(s["2026-11-11"].total_min, 180);
+  assert.equal(s["2026-11-11"].deep_min, 60);
+  assert.equal(s["2026-11-11"].core_min, 120);
+});
+
+t("静息心率只取 Watch 并按天平均", () => {
+  const h = averageBySourceDate(
+    [58, 60, 70],
+    ["2026-11-11T08:00:00+08:00", "2026-11-11T20:00:00+08:00", "2026-11-11T09:00:00+08:00"],
+    ["王石头的 Apple Watch", "王石头的 Apple Watch", "王石头的 iPhone"]
+  );
+  assert.equal(h["2026-11-11"], 59);
+});
+
+t("睡眠按夜晚归并，只算阶段，排除 Awake/InBed", () => {
+  const s = groupSleepByNight(
+    [3600, 7200, 1800, 300, 9999],
+    ["2026-11-11T23:00:00+08:00", "2026-11-12T01:00:00+08:00", "2026-11-12T03:00:00+08:00", "2026-11-12T07:00:00+08:00", "2026-11-12T02:00:00+08:00"],
+    ["王石头的 Apple Watch", "王石头的 Apple Watch", "王石头的 Apple Watch", "王石头的 Apple Watch", "王石头的 iPhone"],
+    ["Deep", "Core", "Awake", "InBed", "Deep"]
+  );
+  assert.equal(s["2026-11-11"].total_min, 180);
+  assert.equal(s["2026-11-11"].deep_min, 60);
+  assert.equal(s["2026-11-11"].core_min, 120);
+});
+
+t("Watch 区间重叠的 iPhone 样本被丢弃", () => {
+  const d = dedupeBySourceOverlap(
+    [10, 15, 5, 4],
+    ["2026-11-11T00:00:10+08:00", "2026-11-11T00:00:20+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00"],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00", "2026-11-11T00:03:00+08:00"],
+    ["王石头的 Apple Watch", "王石头的 iPhone", "王石头的 iPhone", "王石头的 Apple Watch"]
+  );
+  assert.equal(d["2026-11-11"], 19);
+});
+
+t("Watch 优先、iPhone 只补空档", () => {
+  const d = dedupeSamplesBySource(
+    [10, 15, 5, 4],
+    ["2026-11-11T00:00:10+08:00", "2026-11-11T00:00:20+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00"],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00", "2026-11-11T00:03:00+08:00"],
+    ["王石头的 Apple Watch", "王石头的 iPhone", "王石头的 iPhone", "王石头的 Apple Watch"]
+  );
+  assert.equal(d["2026-11-11"], 19);
+});
+
+t("双来源样本按分钟桶去重，不重复相加", () => {
+  const d = dedupeSamplesByDate(
+    [10, 12, 5, 4],
+    ["2026-11-11T00:00:10+08:00", "2026-11-11T00:00:30+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00"],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T00:01:00+08:00", "2026-11-11T00:02:00+08:00", "2026-11-11T00:03:00+08:00"]
+  );
+  assert.equal(d["2026-11-11"], 21);
+});
+
+t("原始健康样本按北京日期分组求和", () => {
+  const g = groupSamplesByDate(
+    [13, 15, 233, 12, 9],
+    ["2026-11-11T00:01:00+08:00", "2026-11-11T03:00:00+08:00", "2026-11-10T23:59:00+08:00", "2026年11月11日 08:00", "2026-11-10"]
+  );
+  assert.equal(g["2026-11-11"], 40);
+  assert.equal(g["2026-11-10"], 242);
+  assert.equal(sampleDate("2026-11-11T00:01:00+08:00"), "2026-11-11");
+  const comma = groupSamplesByDate("13,15,233", "2026-11-11,2026-11-11,2026-11-10");
+  assert.equal(comma["2026-11-11"], 28);
+  assert.equal(comma["2026-11-10"], 233);
+});
+
+t("健康入库会把数组值求和后再校验", () => {
+  const { metrics } = clampHealthMetrics({ steps: [13, 15, 233], active_energy_kcal: [12, 9, 8] });
+  assert.equal(metrics.steps, 261);
+  assert.equal(metrics.active_energy_kcal, 29);
+  const empty = clampHealthMetrics({ steps: [] });
+  assert.equal(empty.metrics.steps, undefined);
+  const comma = clampHealthMetrics({ steps: "13, 15, 233" });
+  assert.equal(comma.metrics.steps, 261);
+});
+
+t("健康入库会丢掉越界值并保留合法值", () => {
+  const { metrics, dropped } = clampHealthMetrics({
+    steps: -5,
+    sleep_total_min: 400,
+    resting_hr: 500,
+    weight_kg: 70,
+    spo2: 97
+  });
+  assert.equal(metrics.steps, undefined);
+  assert.ok(dropped.includes("steps"));
+  assert.equal(metrics.sleep_total_min, 400);
+  assert.equal(metrics.resting_hr, undefined);
+  assert.ok(dropped.includes("resting_hr"));
+  assert.equal(metrics.weight_kg, 70);
+  assert.equal(metrics.spo2, 97);
+});
+
+t("北京时间日期在 UTC 16:00 切日", () => {
+  assert.equal(beijingDate(Date.parse("2026-11-10T15:30:00Z")), "2026-11-10");
+  assert.equal(beijingDate(Date.parse("2026-11-10T16:30:00Z")), "2026-11-11");
+});
+
+t("模型不可用时的健康日报仍有数字和提醒", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 300, resting_hr: 72, steps: 3000 },
+    { sleep_total_min: 420, resting_hr: 58, steps: 8000, n: 28 },
+    { precipitation_mm: 5 }
+  );
+  assert.ok(f.bullets.length >= 3);
+  assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0));
+  assert.ok(f.flag.indexOf("睡眠不足") >= 0);
+  assert.ok(f.evidence.some((x) => x.metric === "sleep_total_min"));
+});
+
+t("分指标基线：有效天数不足 7 天就不写 28 天均值", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 255, resting_hr: 77, steps: 9297 },
+    { n: 7, sleep_n: 6, hr_n: 5, steps_n: 5, sleep_total_min: 315, resting_hr: 76, steps: 8050 },
+    null
+  );
+  assert.ok(!f.bullets.some((x) => /28\s*日均值/.test(x)), "有效天数不足却写了均值：" + f.bullets.join(" | "));
+  assert.ok(f.bullets.some((x) => x.indexOf("历史基线不足") >= 0));
+  assert.equal(f.flag, "", "基线不足时不应触发睡眠不足提醒");
+});
+
+t("单个指标够 7 天时只给这个指标算均值", () => {
+  const f = fallbackInsight(
+    { sleep_total_min: 255, resting_hr: 77, steps: 9297 },
+    { n: 7, sleep_n: 7, hr_n: 5, steps_n: 5, sleep_total_min: 315, resting_hr: 76, steps: 8050 },
+    null
+  );
+  assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0 && x.indexOf("28 日均值") >= 0), "睡眠够 7 天却没有均值对比");
+  assert.ok(!f.bullets.some((x) => x.indexOf("步数") >= 0 && x.indexOf("28 日均值") >= 0), "步数不够 7 天却算了均值");
+});
+
+t("每日守卫只认当天 07:00 之后的同步", () => {
+  const now = Date.parse("2026-11-14T07:30:00+08:00");
+  assert.equal(syncedToday("2026-11-14T07:00:00+08:00", now), true);
+  assert.equal(syncedToday("2026-11-14T06:59:59+08:00", now), false, "凌晨那次不能把今天标记掉");
+  assert.equal(syncedToday("2026-11-13T23:00:00+08:00", now), false, "昨天的不算今天");
+  assert.equal(syncedToday(null, now), false);
+  assert.equal(syncedToday("", now), false);
+});
+
+t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
+  const m = mapAutoExportMetrics({
+    data: {
+      metrics: [
+        { name: "step_count", units: "count", data: [{ date: "2026-11-09", qty: 8234 }] },
+        { name: "resting_heart_rate", units: "bpm", data: [{ date: "2026-11-09", avg: 58 }] },
+        { name: "sleep_analysis", units: "min", data: [{ date: "2026-11-09", asleep: 372, deep: 65, rem: 88, core: 219 }] },
+        { name: "oxygen_saturation", units: "%", data: [{ date: "2026-11-09", avg: 0.97 }] },
+        { name: "unknown_metric", data: [{ date: "2026-11-09", qty: 1 }] }
+      ],
+      workouts: []
+    }
+  });
+  assert.equal(m.date, "2026-11-09");
+  assert.equal(m.metrics.steps, 8234);
+  assert.equal(m.metrics.resting_hr, 58);
+  assert.equal(m.metrics.sleep_total_min, 372);
+  assert.equal(m.metrics.sleep_deep_min, 65);
+  assert.equal(m.metrics.spo2, 97);
+  assert.equal(m.metrics.unknown_metric, undefined);
+});
+
+(async () => {
+  // 回归：Shortcuts 不返回 sleep_sources 键时，睡眠仍必须入库（之前整段被丢弃）
+  const r = await healthIngestSamples({ DB: {} }, {
+    dry_run: true,
+    sleep_durations: ["2:00:00", "0:30:00", "1:00:00"],
+    sleep_starts: ["2026-11-12T01:00:00+08:00", "2026-11-12T03:00:00+08:00", "2026-11-12T03:30:00+08:00"],
+    sleep_categories: ["核心睡眠", "清醒", "卧床"]
+  });
+  assert.equal(r.ok, true, "缺少 sleep_sources 不应导致 no_dated_samples");
+  assert.equal(r.sleep["2026-11-11"].total_min, 120, "清醒/卧床不能算进睡眠");
+  assert.equal(r.diagnostics.sleep.awake_min, 30);
+  assert.equal(r.diagnostics.sleep.inbed_min, 60);
+  assert.equal(r.diagnostics.sleep.category_counts["核心睡眠"], 1);
+  n++;
+  console.log("ai-resources: " + n + " tests passed");
+})().catch((e) => {
+  console.log("  FAIL - 缺 sleep_sources 时睡眠仍归并\n    " + e.message);
+  process.exitCode = 1;
+});

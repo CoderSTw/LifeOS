@@ -1,0 +1,12 @@
+-- 一页小抄：逐条核对过档案原文，人工钉住，优先级最高
+
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('姓名|叫什么|我叫什么','你叫王磊。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('出生|生日|哪年出生|生于','你生于 1995-08-11（公历，北京海淀，酉时）。身份证上写 1995-07-16，那是落户时把阴历当公历登记错了；排盘用 1995-08-11。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('母亲|妈妈|妈','你母亲叫张莉，1971 年生。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('父亲|爸爸|爸','你父亲叫王天云，1952 年生，开搅拌罐车；酷爱民族乐器（唢呐/笛子/板胡），至今仍每天随响器班拉板胡。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('工作|单位|在哪上班|职业','你在青岛市工人文化宫（职工学校）工作。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('考公|考编|公务员|哪年考公|考试','你从 2020-12-19 起开始考编，到 2022-07-09 共 15 场考试（山东、河南、军队文职）；2021-12 首次参保入职，2022 年河南省考面试、青岛面试并入职。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('买房|购房|房产|买的房|不动产|什么时候买房','2019 年在武汉购房：金色港湾·MIMI 空间，2019-07-22 不动产登记，总价 426,000 元。你从未在青岛购房，"青岛买房"只出现在庄母反对的引语里；2023-09-14 是补录便签的日期，不是购房日。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('籍贯|老家|祖籍','籍贯河南新乡辉县吴村镇王放营村（先落户焦作修武县，后迁回）。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('现居|住哪|住在','现居青岛。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;
+INSERT INTO pinned_facts (fact_key, value, source, confirmed_at, active) VALUES ('八字|命理|排盘','八字 乙亥 甲申 甲戌 癸酉，日主甲木，申月身弱，喜水木；当前大运庚辰（2026.9-2036.9）。命理只作辅助参照，不做未来吉凶预测。','manual','2026-11-04 20:41:13',1) ON CONFLICT(fact_key) DO UPDATE SET value=excluded.value, active=1;

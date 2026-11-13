@@ -1,0 +1,137 @@
+# ---------------------------------------------------------------
+# LifeOS Cloud Test - .gitignore
+# 目的：确保本地密钥、本地运行时状态、备份产物、日志不会进入版本控制
+# 注意：本文件不初始化 Git 仓库，仅提供排除规则
+# ---------------------------------------------------------------
+
+# --- 本地密钥（最高优先级：绝不允许入库）---
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+
+# --- Wrangler 本地运行时状态（含本地 D1/KV/R2 数据）---
+.wrangler/
+wrangler.toml.local
+
+# --- 真实生产配置（含真实资源 ID，按账号绑定，不入库）---
+# 入库的是 wrangler.production.jsonc.example（纯占位符模板）
+wrangler.production.jsonc
+wrangler._structcheck.jsonc
+mvp-bootstrap.sql
+# Phase 3C：无 R2 的本地专项测试配置（本地 id，含代理/本机信息，不入库）
+wrangler.nor2.jsonc
+
+# --- 依赖 ---
+node_modules/
+npm-debug.log*
+yarn-error.log*
+package-lock.json.bak
+
+# --- 备份目录 ---
+backup-phase-2c/
+backup-phase-2d/
+Phase2E_PreBackup/
+Phase3A_PreBackup/
+Phase3B_PreBackup/
+Phase3C_PreBackup/
+phase2e-backup/
+phase3a-backup/
+phase3b-dryrun-out/
+
+# --- 测试日志与临时产物 ---
+*.log
+phase2*-log-*.txt
+phase2*-state-*.json
+phase2*-cli-*.txt
+phase2*-http-log-*.txt
+phase2*-d1-*.txt
+phase3*-*.txt
+acceptance-log.txt
+dl-*.bin
+dl-*.txt
+cli-dl-*
+api-dl-*
+r2check-*
+r2orig-*
+_probe.ps1
+_diag.ps1
+
+# --- 本地下载/生成的测试载荷（可由脚本重新生成）---
+payload-*.json
+payload-*.txt
+payload-*.bin
+
+# --- 操作系统与编辑器 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# --- 部署产物 ---
+dist/
+out/
+
+# Phase 4 备份产物（含真实数据，绝不可入库）
+Phase4/backup/
+# Phase 4 生成的导入 SQL（含脱敏后的真实档案，绝不可入库）
+Phase4/sql/
+# Phase 4.2 V4 修复备份（含真实档案内容，绝不可入库）
+Phase4/p42_backup/
+
+# --- 2026-10-31 QCode 交接前补充（审计发现原规则漏排）---
+# Phase 8/9 生成的导入 SQL：含 lifeos_document.body_md 真实个人档案正文，
+# 与 Phase4/sql/ 同性质，绝不可入库
+Phase4/sql8/
+# Phase 4 验收产物：v4_docs.json / v4_events.json / kv/*.json 均为真实档案快照，
+# 可由脚本重新生成，不入库
+Phase4/output/
+
+# UX 2.0 本地验收证据（截图、浏览器配置、一次性脚本，不入库）
+diag/
+
+# 批量上传用的本机凭证与一次性播种脚本，绝不入库
+scripts/.lifeos_token
+scripts/_seed_client.sql
+
+# --- 2026-11-05 审计补充：三条真实泄漏口，此前全部「未跟踪但未被忽略」---
+# 审计方法：对每个未跟踪路径跑 `git check-ignore -q`，返回「NOT ignored」即为漏。
+# 风险不是理论上的：这三个路径当时都在 `git status` 里显示成 `??`，
+# 一次最普通的 `git add -A` 就会把它们全部暂存，再 push 就永久进入 git 历史。
+
+# 1) Phase 10 改表前的生产全量导出：121 MB，1295 条 INSERT，
+#    含 documents.body_md —— 也就是 3542 万字个人档案原文
+#    （微信逐字记录、银行流水、Apple Health、回忆录、八字、性经验照录部分）。
+#    与已忽略的 Phase4/sql/、Phase4/p42_backup/ 完全同性质，只是当时漏加了这条。
+Phase10_PreBackup/
+
+# 2) Phase 8 的生产配置备份：内含真实 database_id 等基础设施标识。
+#    上面已有 `wrangler.production.jsonc` 规则，但**匹配不到带 .bak_ 时间戳后缀的副本**，
+#    所以这里按目录整体忽略。
+Phase8_PreBackup/
+
+# 3) 人工改前备份目录（如 备份/2026-11-04_factanswer/）。
+#    里面目前只有源码副本，不含档案；但按本仓库既有约定（backup-phase-2c/ 等一律忽略），
+#    备份产物不入库——真正的版本历史应该由 git 自己承担，见下方说明。
+备份/
+
+# 注：src/lifeos-kit.js 与 src/model-router.js 至今**未被 git 跟踪**，
+# 而这两个文件分别是 RAG/检索/确认卡核心 与 多模型调度/付费护栏核心。
+# 同理 migrations/0017~0025 也全部未入库——这正是「仓库 schema 与生产 schema 漂移、
+# 生产少 32 张 lifeos_* 表」那次事故的根因：迁移文件从 0016 之后就再没提交过。
+# 这些是**应当入库**的（纯代码/纯 DDL，不含个人档案），不能靠 .gitignore 解决，
+# 需要显式 git add。清单见 docs/HANDOFF_2026-11-04.md 的本轮审计追加段。
+reports/
+scripts/.deck_src.json
+scripts/.deck_out/
+
+# --- 2026-11-13 健康快捷指令侧 ---
+# .health_token 存的是 /health/ingest/<令牌> 的私有令牌，脚本自己读，绝不入库
+.health_token
+.health_token.*
+# 生成的 .shortcut 里烧了同一个令牌，同样不入库（可由脚本重新生成）
+*.shortcut

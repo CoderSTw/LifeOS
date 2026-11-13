@@ -1,0 +1,211 @@
+// 单元测试：第三方 OpenAI 兼容提供商的配置路径与单提供商探针。
+// 全部用桩 fetch，不发真实网络请求、不产生费用。
+// 覆盖一个真实缺陷：openaiCompatConfig 曾把参数 provider 写成未定义的 p，
+// 导致智谱等通道一配置好就 500；这里锁住 key/base/model 的读取。
+import assert from "node:assert/strict";
+import { probeProvider, aiChat } from "../src/ai-gateway.js";
+import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
+import { buildChain } from "../src/model-router.js";
+
+let n = 0;
+const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
+
+const realFetch = globalThis.fetch;
+let seen = null;
+globalThis.fetch = async (url, init) => {
+  seen = { url: String(url), headers: init && init.headers, body: JSON.parse((init && init.body) || "{}") };
+  return new Response(JSON.stringify({
+    model: "glm-5.3-flash",
+    choices: [{ message: { content: "连接正常" } }],
+    usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 }
+  }), { status: 200, headers: { "content-type": "application/json" } });
+};
+
+try {
+  await t("智谱配置可从 env 读取，不被未定义变量打断", async () => {
+    const env = {
+      ZHIPU_API_KEY: "test-key-not-real",
+      ZHIPU_MODEL: "glm-5.3-flash",
+      ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4"
+    };
+    const r = await probeProvider(env, "zhipu");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.url, "https://open.bigmodel.cn/api/paas/v4/chat/completions");
+    assert.equal(seen.headers.authorization, "Bearer test-key-not-real");
+    assert.equal(seen.body.model, "glm-5.3-flash");
+    assert.equal(r.provider, "zhipu");
+    assert.equal(r.tier, "free");
+  });
+
+  await t("轻量免费池把智谱 Flash 排第一、FlashX 排第二", async () => {
+    assert.equal(AI_MODEL_POOL[0].provider, "zhipu");
+    assert.equal(AI_MODEL_POOL[0].model, "env:ZHIPU_MODEL");
+    assert.equal(AI_MODEL_POOL[1].provider, "zhipu");
+    assert.equal(AI_MODEL_POOL[1].model, "env:ZHIPU_MODEL_FALLBACK");
+    const list = modelsForTask("light", { archiveContext: false });
+    assert.equal(list[0].model, "env:ZHIPU_MODEL");
+    assert.equal(list[1].model, "env:ZHIPU_MODEL_FALLBACK");
+  });
+
+  await t("带档案上下文时免费模型按 2026-11-10 政策可进入候选，Qwen 仍不自动进入", async () => {
+    const list = modelsForTask("light", { archiveContext: true });
+    assert.ok(list.some((m) => m.provider === "zhipu"), "政策允许免费模型读档案");
+    assert.ok(list.some((m) => m.provider === "radeon"), "Radeon 档案通道");
+    assert.ok(!list.some((m) => m.provider === "radeon_qwen"), "Qwen 手动专用，不进自动档案链");
+  });
+
+  await t("探针可以指定 FlashX，而不是永远测 Flash", async () => {
+    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    seen = null;
+    const r = await probeProvider(env, "zhipu", "env:ZHIPU_MODEL_FALLBACK");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.body.model, "glm-5.3-flashx");
+  });
+
+  await t("Flash 被服务端拒绝时同一请求自动改用 FlashX", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body || "{}");
+      calls.push(body.model);
+      if (body.model === "glm-5.3-flash") {
+        return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ model: "glm-5.3-flashx", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4", ENVIRONMENT: "test", AI_ALLOW_THIRD_PARTY_GENERAL: "1" };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "zhipu");
+      assert.equal(r.model, "glm-5.3-flashx");
+      assert.deepEqual(calls.slice(0, 2), ["glm-5.3-flash", "glm-5.3-flashx"]);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
+  await t("智谱两条都失败时，第三个尝试是已配置的 OpenRouter", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body || "{}");
+      calls.push({ url: String(url), model: body.model });
+      if (String(url).indexOf("open.bigmodel.cn") >= 0) {
+        return new Response(JSON.stringify({ error: { message: "quota exceeded" } }), { status: 429, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ model: "google/gemma-4-31b-it:free", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = {
+        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        OPENROUTER_API_KEY: "or-key", OPENROUTER_MODEL: "google/gemma-4-31b-it:free",
+        AI_ALLOW_THIRD_PARTY_GENERAL: "1"
+      };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "openrouter");
+      assert.deepEqual(calls.map((c) => c.model), ["glm-5.3-flash", "glm-5.3-flashx", "google/gemma-4-31b-it:free"]);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
+  await t("常规免费通道试满后，OpenRouter 仍作为最后兜底被尝试一次", async () => {
+    const old = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(String(url));
+      if (String(url).indexOf("openrouter.ai") >= 0) {
+        return new Response(JSON.stringify({ model: "openrouter/free", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const env = {
+        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        GROQ_API_KEY: "g", GROQ_MODEL: "groq-test",
+        SILICONFLOW_API_KEY: "s", SILICONFLOW_MODEL: "sf-test", SILICONFLOW_API_BASE: "https://api.siliconflow.cn/v1",
+        OPENROUTER_API_KEY: "o", OPENROUTER_MODEL: "openrouter/free",
+        AI_ALLOW_THIRD_PARTY_GENERAL: "1"
+      };
+      const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.provider, "openrouter");
+      assert.equal(calls.some((u) => u.indexOf("openrouter.ai") >= 0), true);
+      assert.equal(calls.length >= 5, true);
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+
+  await t("未开启第三方通用开关时，智谱不会参与路由", async () => {
+    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
+    assert.equal(r.ok, false);
+    assert.equal((r.attempts || []).some((a) => a.provider === "zhipu"), false);
+  });
+
+  await t("缺少 Key 时明确返回 key_not_configured，而不是抛 500", async () => {
+    const r = await probeProvider({ ZHIPU_MODEL: "glm-5.3-flash" }, "zhipu");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "key_not_configured");
+  });
+
+  await t("缺少模型名时明确返回 model_not_configured", async () => {
+    const r = await probeProvider({ ZHIPU_API_KEY: "k", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" }, "zhipu");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "model_not_configured");
+  });
+
+  await t("不存在的提供商不被猜测", async () => {
+    const r = await probeProvider({}, "not-a-provider");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "unknown_provider");
+  });
+  await t("Radeon 用官方 base 与 RADEON_MODEL，并排在普通免费池末位", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_MODEL: "DeepSeek-V4-Flash" };
+    seen = null;
+    const r = await probeProvider(env, "radeon");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.url, "https://developer.amd.com.cn/radeon/api/v1/chat/completions");
+    assert.equal(seen.headers.authorization, "Bearer radeon-key-1234567890");
+    assert.equal(seen.body.model, "DeepSeek-V4-Flash");
+    const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
+    assert.ok(radeon, "radeon 必须进入模型池");
+    assert.equal(radeon.priority, 60, "排在普通免费通道末位，但在 OpenRouter 最后兜底之前");
+    assert.equal(radeon.archiveAllowed, true, "按所有者授权允许档案上下文");
+  });
+
+  await t("缺少 Radeon 模型名时明确返回 model_not_configured", async () => {
+    const r = await probeProvider({ RADEON_API_KEY: "radeon-key-1234567890" }, "radeon");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "model_not_configured");
+  });
+
+  await t("Radeon Qwen 共用 Key、使用自己的模型变量且不读档案", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_QWEN_MODEL: "Qwen3.8-27B" };
+    seen = null;
+    const r = await probeProvider(env, "radeon_qwen");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(seen.url, "https://developer.amd.com.cn/radeon/api/v1/chat/completions");
+    assert.equal(seen.body.model, "Qwen3.8-27B");
+    const q = AI_MODEL_POOL.find((m) => m.provider === "radeon_qwen");
+    assert.ok(q, "radeon_qwen 必须进入模型池");
+    assert.equal(q.priority, 59, "通用免费通道排在档案通道之前，但仍在免费段");
+    assert.equal(q.archiveAllowed, false, "Qwen 不读档案");
+  });
+
+  await t("Qwen 只在手动选择时进入链，auto 不包含它", async () => {
+    const env = { RADEON_API_KEY: "radeon-key-1234567890", RADEON_MODEL: "DeepSeek-V4-Flash", RADEON_QWEN_MODEL: "Qwen3.8-27B" };
+    const auto = buildChain(env, {});
+    assert.ok(!auto.some((c) => c.key === "radeon-qwen"), "auto 不应把 Qwen 拉进普通问答");
+    const manual = buildChain(env, { prefer: "radeon-qwen" });
+    assert.equal(manual[0].key, "radeon-qwen", "手动选择时 Qwen 必须排第一");
+  });
+
+} finally {
+  globalThis.fetch = realFetch;
+}
+
+console.log("ai-provider: " + n + " tests passed");

@@ -1,0 +1,64 @@
+// 检索契约与评测集的结构门禁：不跑网络、不读 D1，防止评测集被悄悄删题/放水。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {
+  RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace
+} from "../src/retrieval-contract.js";
+
+const spec = JSON.parse(fs.readFileSync("tests/fixtures/retrieval_eval.json", "utf8"));
+const dailySpec = JSON.parse(fs.readFileSync("tests/fixtures/retrieval_daily.json", "utf8"));
+
+test("评测集是 40 问、5 类各 8 题", () => {
+  assert.equal(spec.cases.length, 40);
+  const counts = {};
+  for (const c of spec.cases) counts[c.category] = (counts[c.category] || 0) + 1;
+  assert.deepEqual(Object.keys(spec.categories).sort(), Object.keys(counts).sort());
+  for (const [cat, n] of Object.entries(counts)) assert.equal(n, 8, cat + " 应为 8 题");
+});
+
+test("每题都有唯一 id、问句和至少一个期望来源词", () => {
+  const ids = new Set();
+  for (const c of spec.cases) {
+    assert.ok(c.id && !ids.has(c.id), "id 缺失或重复：" + c.id);
+    ids.add(c.id);
+    assert.ok(c.q && c.q.trim().length >= 4, c.id + " 问句太短");
+    assert.ok(Array.isArray(c.want) && c.want.length > 0, c.id + " 没有 want");
+    assert.ok(c.want.every((w) => typeof w === "string" && w.trim()), c.id + " want 有空值");
+  }
+});
+
+test("日常记录评测集有题、有期望来源", () => {
+  assert.ok(dailySpec.cases.length >= 4);
+  for (const c of dailySpec.cases) {
+    assert.ok(c.id && c.q && Array.isArray(c.want) && c.want.length > 0);
+  }
+  assert.ok(Number(dailySpec.thresholds.recall_at_3) >= 0.8);
+});
+
+test("门禁阈值没有被放水", () => {
+  assert.ok(Number(spec.thresholds.recall_at_3) >= 0.8);
+  assert.ok(Number(spec.thresholds.mrr_at_5) >= 0.5);
+});
+
+test("契约常量唯一且 trace 形状稳定", () => {
+  assert.equal(RETRIEVAL_VERSION, "retrieval-v1-20261110");
+  assert.equal(new Set(Object.values(TIER)).size, Object.values(TIER).length);
+  assert.equal(new Set(Object.values(STAGE)).size, Object.values(STAGE).length);
+  assert.equal(RETRIEVAL_LIMITS.finalHits, 12);
+  assert.equal(RETRIEVAL_LIMITS.mmrKeep, 5);
+  const t = makeTrace({ terms: ["母亲"], tier: TIER.CURATED, stage: STAGE.PHRASE, found: true, paths: ["sql"], counts: { sql: 3 } });
+  assert.equal(t.version, RETRIEVAL_VERSION);
+  assert.equal(t.canonical_only, true);
+  assert.deepEqual(t.paths, ["sql"]);
+  assert.equal(t.counts.sql, 3);
+});
+
+test("主链路引用契约，不再散落 ad-hoc tier 字符串", () => {
+  const src = fs.readFileSync("src/index.js", "utf8");
+  assert.match(src, /RETRIEVAL_VERSION|makeTrace/);
+  assert.match(src, /trace: r\.trace/, "rank-probe 没返回 trace");
+  assert.match(src, /retrieval_trace: trace/, "问答响应没带 retrieval_trace");
+  assert.doesNotMatch(src, /tier = "curated\+/, "还有 ad-hoc tier 字符串");
+  assert.doesNotMatch(src, /stage = "deck\+sql"/, "还有 ad-hoc stage 字符串");
+});

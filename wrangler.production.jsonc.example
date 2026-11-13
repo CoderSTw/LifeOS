@@ -1,0 +1,120 @@
+{
+  // ============================================================
+  // LifeOS Cloud Test - 生产部署配置模板
+  //
+  // 用法：
+  //   1. 复制为 wrangler.production.jsonc
+  //   2. 把下面所有 <FILL:...> 占位符替换为真实值
+  //   3. 用 node scripts/check-production-config.mjs 校验是否还有未填项
+  //   4. wrangler deploy -c wrangler.production.jsonc
+  //
+  // 本文件刻意不含任何"看起来像真的"的 UUID，
+  // 避免被误当成可用配置直接部署（Phase 3 审计 B5/B6/B7）。
+  // ============================================================
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  "name": "<FILL:worker-name>",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-30",
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // 来源：wrangler d1 create <name> 输出的 database_id
+      "database_name": "<FILL:d1-database-name>",
+      "database_id": "<FILL:d1-database-uuid>"
+    }
+    // 注意：DB_RESTORE 绑定已从生产配置移除（审计 B8）。
+    // 若生产环境确需恢复演练，请单独建库并单独加绑定，不要与业务库混用。
+  ],
+
+  // ---- V5 第 1 步：Workers AI 绑定（免费模型池）----
+  // 通过绑定调用无需 API Key，也不产生额外付费服务；免费额度见官方定价页。
+  "ai": {
+    "binding": "AI"
+  },
+
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      // 来源：wrangler kv namespace create KV 输出的 id（32 位十六进制）
+      "id": "<FILL:kv-namespace-id>"
+    }
+  ],
+
+  // ---- R2（可选组件，Phase 3C）----
+  // D1 + KV 即 MVP 核心；R2 仅在未来需要在线保存不可替代的大文件时接入。
+  // 部署脚本在 R2 不可用时会把下面 START/END 之间的整段删除，
+  // 生成一份不含 r2_buckets 的生产配置（Worker 代码对 R2 缺失已做降级）。
+  // <R2_BINDING_START>
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      // R2 bucket 名全局唯一，创建前先确认可用
+      "bucket_name": "<FILL:r2-bucket-name>"
+    }
+  ],
+  // <R2_BINDING_END>
+
+  // 环境标识：/health 会原样返回该值
+  "vars": {
+    "ENVIRONMENT": "production"
+  },
+
+  // 可观测性（审计 B12）
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+
+  // 认证日志清理（审计 B13）：每天 03:00 UTC
+  "triggers": {
+    // 0 3 * * *  ：认证日志清理（原）
+    // */10 * * * *：Inbox 云端整理（Phase 6，每 10 分钟一次）
+    "crons": ["0 3 * * *", "*/10 * * * *"]
+  },
+
+  // 原生限流（审计 B10）：120 次 / 60 秒
+  // namespace_id 是"你自己给这个限流器起的编号"，不是需要去云端创建的资源，
+  // 不需要任何 create 命令，填一个固定数字即可（同一个 Worker 内唯一）。
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    }
+  ]
+
+  // ------------------------------------------------------------
+  // 环境变量 vs Secrets
+  //   ENVIRONMENT 已在上方 vars 中写死为 "production"，不需要额外操作。
+  //
+  //   本配置在 d1 认证模式下 **不需要任何 Secret**：
+  //     凭证全部存放在 D1 的 auth_clients / auth_credentials 表，
+  //     不在环境变量里放任何 Token。
+  //
+  //   只有当你确实要回退到旧静态模式时才需要：
+  //     wrangler secret put AUTH_TOKENS -c wrangler.production.jsonc
+  //     wrangler secret put AUTH_TOKEN_MODE -c wrangler.production.jsonc
+  //   注意：ENVIRONMENT=production 时 AUTH_MODE 被代码强制为 d1，
+  //         静态模式在生产环境**不会生效**（防止误配导致 P1 静默失效）。
+  //
+  // Phase 3B / P1：生产环境走 AUTH_MODE=d1。
+  //   首次部署后必须先"播种"一个 admin 客户端，之后所有客户端通过
+  //   POST /api/admin/clients 创建。播种方法见 Cloud_MVP首次启动操作手册.md 第 5 步。
+  //
+  // 绝对不要在生产配置里写 ALLOW_FAULT_INJECTION=true。
+  // 代码在 ENVIRONMENT=production 时会强制忽略该变量（审计 B4）。
+  // ------------------------------------------------------------
+}

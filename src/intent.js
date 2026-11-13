@@ -137,6 +137,7 @@ export function ruleClassify(text) {
   if (intent === "task") confidence = 0.9;
   else if (intent === "query" && isQuestion && possess) confidence = 0.88;
   else if (intent === "query" && personalQuery) confidence = 0.82;
+  else if (intent === "query" && personalRef) confidence = 0.82;
   else if (intent === "ask" && writeChat) confidence = 0.82;
   else if (intent === "ask" && howTo) confidence = 0.8;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;

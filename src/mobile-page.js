@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T20:00Z";
+export const MOBILE_BUILD = "2026-11-13T21:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -752,8 +752,9 @@ body.today-open .top{display:none}
 .tpage-back span{font-size:18px;line-height:1;color:var(--ink3)}
 .tpage-title{font-size:14px;font-weight:600;letter-spacing:.2px}
 .tpage-date{font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
-.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 20px calc(24px + var(--safe-b))}
-.tquote-wrap{display:flex;align-items:flex-start;gap:10px;padding:4px 0 14px;border-bottom:1px solid var(--line)}
+.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 20px calc(24px + var(--safe-b))}
+.tquote-wrap{display:flex;align-items:flex-start;gap:8px;padding:0 0 14px;border-bottom:1px solid var(--line)}
+.tback{flex:0 0 26px;width:26px;height:26px;border:0;background:none;color:var(--ink3);font-family:inherit;font-size:20px;line-height:1;padding:0;margin-top:0;cursor:pointer}
 .tquote{padding:0;border:0;flex:1;font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}
 .tquote-wrap .mini-btn{flex:0 0 auto;margin-top:2px;white-space:nowrap}
 .tsec{padding:14px 0 15px;border-bottom:1px solid var(--line)}
@@ -890,13 +891,9 @@ body.today-open .top{display:none}
 </div>
 
 <section id="tpage" class="tpage" aria-hidden="true">
-  <header class="tpage-top">
-    <button id="tpageBack" class="tpage-back" type="button"><span>‹</span> 对话</button>
-    <div class="tpage-title">今天</div>
-    <div id="tpageDate" class="tpage-date"></div>
-  </header>
   <div class="tpage-scroll" id="tpageScroll">
     <div class="tquote-wrap">
+      <button id="tpageBack" class="tback" type="button" aria-label="返回对话">‹</button>
       <div class="tquote" id="tquote"></div>
       <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
     </div>
@@ -955,12 +952,8 @@ body.today-open .top{display:none}
     <svg class="ex-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
     <span class="ex-done" id="exDone" hidden>✓<i id="exDoneN">0</i></span>
   </button>
-  <button id="btnHealth" class="rail-btn" type="button" aria-label="健康日报">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.7C7.2 17.3 3.5 13.9 3.5 9.9 3.5 7 5.7 5 8.2 5c1.5 0 2.9.7 3.8 1.9C12.9 5.7 14.3 5 15.8 5c2.5 0 4.7 2 4.7 4.9 0 4-3.7 7.4-8.5 10.8z"/></svg>
-  </button>
-  <button id="btnSettings" class="icon" type="button" aria-label="设置">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9h16M4 15h16"/></svg>
-  </button>
+
+
 </div>
 </div><!-- /app：推入式抽屉时整体平移的主体 -->
 
@@ -3504,22 +3497,6 @@ body.today-open .top{display:none}
     exStripOpen = !exStripOpen;
     exRender();
   });
-  // 健康钮：直接打开设置抽屉里的健康日报（设置里的入口不动）
-  $('btnHealth').addEventListener('click', function () {
-    $('key').value = activeKey;
-    var fold = $('healthFold');
-    if (!fold.classList.contains('open')) {
-      fold.classList.add('open');
-      var h = fold.querySelector('.fold-h');
-      if (h) h.setAttribute('aria-expanded', 'true');
-      loadHealthReport();
-    }
-    openDrawer(setDrawer);
-    setTimeout(function () {
-      if (fold.scrollIntoView) fold.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    }, 460);
-  });
-
   // ---------- 今日成本：只留一行，和模型额度同一个面板 ----------
   function loadCost() {
     var box = $('costBox'); box.textContent = '';
@@ -3536,11 +3513,6 @@ body.today-open .top{display:none}
       box.appendChild(el('p', 'quiet', '成本读不到'));
     });
   }
-
-  $('btnSettings').addEventListener('click', function () {
-    $('key').value = activeKey;
-    openDrawer(setDrawer);
-  });
 
   function connect() {
     setConn('连接中…');
@@ -4235,7 +4207,6 @@ body.today-open .top{display:none}
     d = d || {};
     var h = d.health || {};
     var date = String(d.date || '');
-    $('tpageDate').textContent = date ? date.slice(5).replace('-', '/') : '';
     $('tquote').textContent = (d.quote && d.quote.text) || '';
 
     var stats = [];

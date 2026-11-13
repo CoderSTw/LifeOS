@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T21:00Z";
+export const MOBILE_BUILD = "2026-11-13T22:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -69,9 +69,7 @@ body{
 .edge-tint-b{left:0;right:0;bottom:-8px;height:12px}
 /* 顶栏 */
 .top{
-  flex:0 0 auto;height:58px;display:flex;align-items:center;justify-content:space-between;
-  padding:7px 12px;background:var(--bg);border-bottom:0;
-  position:sticky;top:0;z-index:20;
+  display:none;
 }
 #btnSettings{
   flex:0 0 44px;width:44px;min-width:44px;height:44px;border-radius:50%;background:var(--card);
@@ -86,7 +84,7 @@ body{
    条数多时内部滚动，绝不挤占对话区。 */
 .today{
   flex:0 0 auto;display:block;
-  padding:0 20px 6px;background:transparent;border-bottom:0;
+  padding:8px 20px 6px;background:transparent;border-bottom:0;
   font-size:12.5px;color:var(--ink3);line-height:1.4;
 }
 .today[hidden]{display:none}
@@ -752,7 +750,7 @@ body.today-open .top{display:none}
 .tpage-back span{font-size:18px;line-height:1;color:var(--ink3)}
 .tpage-title{font-size:14px;font-weight:600;letter-spacing:.2px}
 .tpage-date{font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
-.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 20px calc(24px + var(--safe-b))}
+.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:8px 20px calc(24px + var(--safe-b))}
 .tquote-wrap{display:flex;align-items:flex-start;gap:8px;padding:0 0 14px;border-bottom:1px solid var(--line)}
 .tback{flex:0 0 26px;width:26px;height:26px;border:0;background:none;color:var(--ink3);font-family:inherit;font-size:20px;line-height:1;padding:0;margin-top:0;cursor:pointer}
 .tquote{padding:0;border:0;flex:1;font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}

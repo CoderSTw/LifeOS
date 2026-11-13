@@ -6662,9 +6662,14 @@ async function handleRequest(request, env, requestId) {
       return json(await insightGenerate(env, "all"));
     }
     if (path === "/api/quotes/import" && method === "POST") {
-      const b = await readJsonBody(request);
-      if (!b.ok) return err("invalid_json", 400);
-      return json(await importQuotes(env, b.value.text));
+      try {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await importQuotes(env, b.value.text));
+      } catch (e) {
+        console.log("quote_import_error", String(e && e.stack || e).slice(0, 500));
+        return json({ ok: false, error: "quote_import_failed", detail: String(e).slice(0, 300) }, 500);
+      }
     }
     if (path === "/api/reminders/today" && method === "GET") {
       return json(await todayReminders(env, url.searchParams.get("date")));

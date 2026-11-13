@@ -28,6 +28,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples } from "./health.js";
+import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
   cancelReminderByTitle, todayReminders, completeReminder, undoReminder

@@ -1148,7 +1148,7 @@ async function inboxProcess(env, limit = 5) {
   let organized = 0, review = 0, failed = 0;
   for (const it of items) {
     const taskId = makeTaskId(it.inbox_id, now);
-    await taskStart(env, taskId, it, cfg.model, now);
+    await taskStart(env, taskId, it, env.AI_MODEL || null, now);
     await env.DB.prepare(
       "UPDATE lifeos_inbox SET status='processing', attempts=attempts+1, last_attempt_at=?1 " +
       "WHERE inbox_id=?2").bind(now, it.inbox_id).run();

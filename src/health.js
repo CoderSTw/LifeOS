@@ -818,10 +818,14 @@ export async function healthAnalyze(env, input) {
   if (!parsed) parsed = fallbackInsight(day, baseline || {}, weather);
 
   const insight = normalizeInsight(parsed, day, baseline || {}, weather);
-  const id = "HI-" + date + "-" + Date.now().toString(36);
+  // 一天一条：同一 (date, kind) 只保留最新一份，重跑不新增行。
+  const id = "HI-" + date + "-daily";
   await env.DB.prepare(
     "INSERT INTO health_insights (id, date, kind, summary, bullets_json, flag, evidence_json, model, provider, created_at) " +
-    "VALUES (?1,?2,'daily',?3,?4,?5,?6,?7,?8,?9)"
+    "VALUES (?1,?2,'daily',?3,?4,?5,?6,?7,?8,?9) " +
+    "ON CONFLICT(date, kind) DO UPDATE SET id=excluded.id, summary=excluded.summary, " +
+    "bullets_json=excluded.bullets_json, flag=excluded.flag, evidence_json=excluded.evidence_json, " +
+    "model=excluded.model, provider=excluded.provider, created_at=excluded.created_at"
   ).bind(
     id, date, insight.summary, JSON.stringify(insight.bullets), insight.flag,
     JSON.stringify(insight.evidence), r.ok ? (r.model || null) : null, r.ok ? (r.provider || null) : null,

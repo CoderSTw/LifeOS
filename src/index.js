@@ -6122,7 +6122,8 @@ export default {
 
     try {
       return withCors(await handleRequest(request, env, requestId));
-    } catch {
+    } catch (e) {
+      console.log("request_error", requestId, String(e && e.stack || e).slice(0, 800));
       return withCors(json({ error: "internal_error", request_id: requestId }, 500));
     }
   },

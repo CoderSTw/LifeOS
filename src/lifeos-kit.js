@@ -1460,6 +1460,8 @@ export async function insightList(env, kind) {
 // 用户问"给我点建议/帮我复盘"时，洞察卡是上周就算好的，直接读结论即可。
 export async function tryInsightAnswer(env, question) {
   const q = s(question, 300);
+  // 明确的“提醒我…”先归待办；不要被“提醒我”这个洞察关键词抢走。
+  if (parseReminder(q).matched) return null;
   if (!/建议|怎么办|该不该|帮我分析|怎么看|给我点|复盘|洞察|提醒我|注意什么/.test(q)) return null;
   let kind = "weekly";
   if (/钱|花|消费|账单|买房|财务/.test(q)) kind = "money";

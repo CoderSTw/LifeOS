@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T19:00Z";
+export const MOBILE_BUILD = "2026-11-13T20:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -753,7 +753,9 @@ body.today-open .top{display:none}
 .tpage-title{font-size:14px;font-weight:600;letter-spacing:.2px}
 .tpage-date{font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
 .tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 20px calc(24px + var(--safe-b))}
-.tquote{padding:4px 0 14px;border-bottom:1px solid var(--line);font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}
+.tquote-wrap{display:flex;align-items:flex-start;gap:10px;padding:4px 0 14px;border-bottom:1px solid var(--line)}
+.tquote{padding:0;border:0;flex:1;font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}
+.tquote-wrap .mini-btn{flex:0 0 auto;margin-top:2px;white-space:nowrap}
 .tsec{padding:14px 0 15px;border-bottom:1px solid var(--line)}
 .tsec-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}
 .tlabel{font-size:11.5px;color:var(--ink3);font-weight:600;letter-spacing:.04em}
@@ -894,7 +896,10 @@ body.today-open .top{display:none}
     <div id="tpageDate" class="tpage-date"></div>
   </header>
   <div class="tpage-scroll" id="tpageScroll">
-    <div class="tquote" id="tquote"></div>
+    <div class="tquote-wrap">
+      <div class="tquote" id="tquote"></div>
+      <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
+    </div>
     <div class="tsec">
       <div class="tsec-h"><span class="tlabel">健康</span><span class="tmeta" id="thealthMeta"></span></div>
       <div class="tstats" id="thealthStats">加载中…</div>
@@ -991,6 +996,21 @@ body.today-open .top{display:none}
         多个问法用 <code>|</code> 分隔，例如 <code>老婆|妻子|配偶</code>。这里不是聊天记录，只放你确认过的硬事实。
       </div>
       <div id="factList"></div>
+    </div>
+  </div>
+</div>
+
+<div id="quoteImportModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span>导入摘抄</span><button id="quoteImportClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="fact-intro">直接粘贴一大段。我会按句号 / 问号 / 感叹号 / 分号 / 换行分句，去掉编号和空行；重复的跳过，只存 4–200 字的短句。</div>
+      <textarea id="quoteImportText" rows="10" placeholder="把摘抄整段粘贴到这里…"></textarea>
+      <div id="quoteImportStatus" class="tempty" style="margin-top:8px"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="quoteImportCancel" class="btn ghost" type="button">取消</button>
+      <button id="quoteImportSave" class="btn" type="button">分句保存</button>
     </div>
   </div>
 </div>
@@ -4332,6 +4352,50 @@ body.today-open .top{display:none}
     var bd = btnToday.querySelector('.dot-badge');
     if (bd) bd.hidden = !need;
   }
+
+  // 导入摘抄：粘贴一大段 → 服务端按句切分、去重、入库。
+  var quoteImportModal = $('quoteImportModal');
+  function openQuoteImport() {
+    $('quoteImportStatus').textContent = '';
+    $('quoteImportText').value = '';
+    quoteImportModal.classList.add('on');
+    quoteImportModal.setAttribute('aria-hidden', 'false');
+    setTimeout(function () { $('quoteImportText').focus(); }, 50);
+  }
+  function closeQuoteImport() {
+    quoteImportModal.classList.remove('on');
+    quoteImportModal.setAttribute('aria-hidden', 'true');
+  }
+  function saveQuoteImport() {
+    var box = $('quoteImportText'), st = $('quoteImportStatus'), btn = $('quoteImportSave');
+    var text = String(box.value || '').trim();
+    if (!text) { st.textContent = '先粘贴一段摘抄。'; return; }
+    btn.disabled = true; btn.textContent = '分句保存中…'; st.textContent = '';
+    post('quotes/import', { text: text }).then(function (d) {
+      btn.disabled = false; btn.textContent = '分句保存';
+      if (!d || !d.ok) { st.textContent = '导入失败：' + ((d && d.code) || '稍后再试'); return; }
+      var msg;
+      if (!d.added && d.duplicate) msg = '没有新句子；重复的已跳过 ' + d.duplicate + ' 句';
+      else {
+        msg = '已导入 ' + Number(d.added || 0) + ' 句';
+        if (d.duplicate) msg += ' · 跳过重复 ' + d.duplicate + ' 句';
+        var skipped = Number(d.tooShort || 0) + Number(d.tooLong || 0);
+        if (skipped) msg += ' · 跳过太短/太长 ' + skipped + ' 句';
+        if (d.truncated) msg += ' · 超过 300 句只取前 300';
+      }
+      st.textContent = msg;
+      box.value = '';
+      tLoad();
+    }).catch(function (e) {
+      btn.disabled = false; btn.textContent = '分句保存';
+      st.textContent = '导入失败：' + ((e && e.message) || '稍后再试');
+    });
+  }
+  $('quoteImportBtn').addEventListener('click', openQuoteImport);
+  $('quoteImportClose').addEventListener('click', closeQuoteImport);
+  $('quoteImportCancel').addEventListener('click', closeQuoteImport);
+  $('quoteImportSave').addEventListener('click', saveQuoteImport);
+  quoteImportModal.addEventListener('click', function (e) { if (e.target === this) closeQuoteImport(); });
 
   btnToday.addEventListener('click', function () { tShow(!tpage.classList.contains('on')); });
   $('tpageBack').addEventListener('click', function () { tShow(false); });

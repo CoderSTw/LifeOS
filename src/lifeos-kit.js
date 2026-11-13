@@ -17,7 +17,7 @@ import {
   todayReminders, completeReminder, undoReminder, cancelReminderByTitle,
   createReminder, parseReminder
 } from "./reminders.js";
-import { quoteOfDay } from "./quotes.js";
+import { quoteOfDay, importQuotes } from "./quotes.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
@@ -1912,6 +1912,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
       }));
     }
     if (action === "quotes/today" && method === "GET") return ok(await quoteOfDay(env, q("date")));
+    if (action === "quotes/import" && method === "POST") return ok(await importQuotes(env, body.text));
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
     if (action === "doc" && method === "GET") return ok(await archiveDoc(env, q("id")));

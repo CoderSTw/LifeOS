@@ -6661,6 +6661,11 @@ async function handleRequest(request, env, requestId) {
     if (path === "/api/insights/refresh" && method === "POST") {
       return json(await insightGenerate(env, "all"));
     }
+    if (path === "/api/quotes/import" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await importQuotes(env, b.value.text));
+    }
     if (path === "/api/reminders/today" && method === "GET") {
       return json(await todayReminders(env, url.searchParams.get("date")));
     }

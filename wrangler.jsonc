@@ -59,7 +59,7 @@
 
   // 认证日志保留清理（Phase 3 审计 B13）：每天 03:00 UTC 执行
   "triggers": {
-    "crons": ["0 3 * * *"]
+    "crons": ["0 3 * * *", "0 0 * * 1"]
   },
 
   // Cloudflare 原生限流绑定（Phase 3 审计 B10）

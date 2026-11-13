@@ -47,13 +47,16 @@ export function normalizeUtterance(text) {
 
 // ---------------- 确定性判据 ----------------
 const TASK_RE = [
-  /帮我?(整理|汇总|统计|归纳|导出|生成|做成|制作|写(一|篇|个|份)|列(一)?(份|张)?|建)/,
+  /帮我?(整理|汇总|统计|归纳|导出|生成|做成|制作|列(一)?(份|张)?|建)/,
   /把.{0,24}(表|报告|清单|汇总|csv|xlsx|excel|pdf|md|markdown)/i,
   /(导出|下载|打包|压缩|转成|转换).{0,10}(文件|表|格式|excel|csv|pdf)/i,
   /任务/,
   /(每周|每天|每月).{0,6}(自动|提醒|跑)/,
-  /写(一)?(个|份).{0,8}(程序|脚本|工具|页面|app)/i
+  /写(一)?(个|份|篇).{0,8}(程序|脚本|工具|页面|app)/i,
+  /写(一)?(份|篇).{0,8}(报告|方案|总结|文档|材料|清单)/i
 ];
+// 短写作/翻译/润色是聊天能力，不是交给电脑的交付物。
+const WRITE_RE = /(写|改|润色|翻译|总结|续写|起个|想个).{0,16}(文案|句子|一段|短文|标题|祝福|邮件|话术|名字|开头|结尾|朋友圈|这段话|这段|这句|这段文字|这段内容|以下|下面)/;
 
 const QUERY_RE = [
   /(什么|啥|哪|多少|多大|多高|几岁|几个|几位|多久|多钱|几|谁|是否|有没有|是不是|怎么|为什么|咋)/,
@@ -70,6 +73,8 @@ const ASK_RE = [
 
 // 「档案里的既有事实」特征：所有格 + 具体客体
 const POSSESSIVE_RE = /(我|俺|咱)(的|老婆|媳妇|妻子|爸|妈|父亲|母亲|哥|姐|弟|妹|儿子|女儿)/;
+// 带“我”的个人指向：用于把普通知识问题留在聊天，不误判成查档案。
+const PERSONAL_REF = /(我的|我今年|我去|我过去|我曾经|我这|我这段|我家|我在|我那次|我和|我跟|我同|我妈|我爸|我老婆|我媳妇|我母亲|我父亲|我姐|我妹|我哥|我弟|我儿子|我女儿)/;
 
 // 陈述句里的事件标记（记一笔的强信号）
 const RECORD_MARK_RE = [
@@ -106,11 +111,13 @@ export function ruleClassify(text) {
   // 通用知识类「怎么做饭 / 如何做表格」不是查档案。只有带个人指向时才可能是查询。
   const howTo = /(怎么做|如何做|怎么才能|怎样才|怎么弄)/.test(s) &&
     !/(我的|我今年|我去|我过去|我那次|我曾经|我这|我家)/.test(s);
+  const writeChat = WRITE_RE.test(s);
   const hits = [];
   if (TASK_RE.some((re) => re.test(s))) hits.push("task");
   const isQuestion = QUERY_RE.some((re) => re.test(s)) || personalQuery;
   const isAsk = ASK_RE.some((re) => re.test(s));
   const possess = POSSESSIVE_RE.test(s);
+  const personalRef = PERSONAL_REF.test(s);
   const recordMark = RECORD_MARK_RE.filter((re) => re.test(s)).length;
   const long = s.length >= 45;
 
@@ -118,23 +125,25 @@ export function ruleClassify(text) {
   // 任务词最硬（"帮我整理成表"），问句式其次，情绪词再次，剩下的默认记录。
   let intent = "record";
   if (hits[0] === "task") intent = "task";
+  else if (writeChat) intent = "ask";
   else if (howTo) intent = "ask";
-  else if (isQuestion && (possess || long || /档案|哪年|多少|名字|谁/.test(s))) intent = "query";
+  else if (isQuestion && (possess || personalRef || long || /档案|哪年|哪一年|哪一天|什么时候|多少|多大|几岁|多久|名字|谁/.test(s))) intent = "query";
   else if (isQuestion && isAsk) intent = "ask";
   else if (isAsk && !recordMark) intent = "ask";
-  else if (isQuestion) intent = "query";
+  else if (isQuestion) intent = "ask";
 
   // 置信度：多条判据一致才高。低置信才值得花钱问免费模型。
   let confidence = 0.55;
   if (intent === "task") confidence = 0.9;
   else if (intent === "query" && isQuestion && possess) confidence = 0.88;
   else if (intent === "query" && personalQuery) confidence = 0.82;
+  else if (intent === "ask" && writeChat) confidence = 0.82;
   else if (intent === "ask" && howTo) confidence = 0.8;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
   else if (intent === "query" || intent === "ask") confidence = 0.72;
 
-  return { intent, confidence, why: { isQuestion, isAsk, possess, recordMark, long, task: hits[0] === "task" } };
+  return { intent, confidence, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, task: hits[0] === "task" } };
 }
 
 // ---------------- 免费模型的分类提示词 ----------------
@@ -148,12 +157,14 @@ const CLASSIFY_SYSTEM = [
   "record=用户在陈述自己的一天、想法、计划，不需要我查任何东西。",
   "ask=用户要我的看法、建议、情绪陪伴或通用知识，答案不在他的档案里。",
   "task=用户要我产出一个交付物（表格/报告/汇总/导出/脚本），需要电脑慢慢做。",
+  "写一段文案/翻译/润色/起标题属于 ask，不是 task；只有要文件、表格、报告、脚本才算 task。",
   "remind=用户明确说“提醒我/别忘了/记得要”，要记一条带日期的一次性待办。",
   "",
   "keywords：3~5 个「档案原文里可能真的出现」的词，含同义词与人名书面写法。",
   "例：母亲叫什么 → 母亲 妈妈 张莉；哪年考公 → 考公 考编 省考 上岸",
   "record / ask 时 keywords 给 1~3 个主题词即可。",
   "拿不准 query 还是 record 时选 record（多存一条无损，误判成查询会白跑检索）。",
+  "普通知识/通用问题（什么是…、为什么…、怎么理解…）且没有“我的/我今年/我的档案”等个人指向时选 ask，不要选 query。",
   "拿不准 ask 还是 task 时：这句话要的是「一段回答」还是「一个文件/表格/成型的产出」？后者才是 task。"
 ].join("\n");
 

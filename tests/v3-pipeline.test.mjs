@@ -36,6 +36,15 @@ t("四类意图：任务优先于查询，问句优先于日记", () => {
   assert.equal(ruleClassify("你觉得我该不该回去读书").intent, "ask");
 });
 
+t("普通知识/短写作留在聊天，不误判成查档案或任务", () => {
+  assert.equal(ruleClassify("什么是量子力学").intent, "ask");
+  assert.equal(ruleClassify("为什么天是蓝的").intent, "ask");
+  assert.equal(ruleClassify("帮我写一段文案").intent, "ask");
+  assert.equal(ruleClassify("帮我翻译这段话").intent, "ask");
+  assert.equal(ruleClassify("写一份报告").intent, "task");
+  assert.equal(ruleClassify("我今年运势怎么样").intent, "query");
+});
+
 t("硬问句不许被降成日记：含疑问词时至少判到 query", () => {
   for (const q of ["我老婆叫什么", "我妈妈今年多大", "我哪一年考的编", "团团是谁"]) {
     assert.equal(ruleClassify(q).intent, "query", q);

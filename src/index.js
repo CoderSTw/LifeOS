@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
@@ -5382,6 +5382,22 @@ async function retrieveForChat(env, question, extraTerms) {
   };
 }
 
+// 客户端带来的最近几轮对话：只用于理解指代和延续语气，不当作档案证据。
+function chatHistoryForModel(value, current) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const m of value.slice(-8)) {
+    if (!m || typeof m !== "object") continue;
+    const role = m.role === "user" ? "user" : "assistant";
+    const content = String(m.content || "").trim().slice(0, 1200);
+    if (!content) continue;
+    out.push({ role, content });
+  }
+  const last = out[out.length - 1];
+  if (last && last.role === "user" && last.content === String(current || "").trim()) out.pop();
+  return out;
+}
+
 // 提醒：明确的“取消/删掉 + 标题”先查库；找不到就继续走普通对话，不吞消息。
 async function tryCancelReminder(env, content) {
   const c = parseCancelCandidate(content);
@@ -5430,6 +5446,7 @@ async function aiChatStream(request, env) {
   const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
   if (!content.trim()) return err("content_required", 400);
 
+  const history = chatHistoryForModel(parsed.value.history, content);
   const pref = typeof parsed.value.model_preference === "string" ? parsed.value.model_preference.trim() : "auto";
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
   let maskNote = MASKS[maskKey] || MASKS.default;
@@ -5551,7 +5568,7 @@ async function aiChatStream(request, env) {
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const up0 = await callModelStream(env, {
-      messages: [{ role: "system", content: askSystem }, { role: "user", content }],
+      messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
       maxTokens: 600, temperature: 0.4, prefer: pref
     });
     if (!up0.ok) {
@@ -5698,6 +5715,7 @@ async function aiChatRouter(request, env) {
   const cancelHit = await tryCancelReminder(env, content);
   if (cancelHit) return json(cancelHit);
 
+  const history = chatHistoryForModel(parsed.value.history, content);
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
@@ -5781,7 +5799,7 @@ async function aiChatRouter(request, env) {
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const r0 = await callModel(env, {
-      messages: [{ role: "system", content: askSystem }, { role: "user", content }],
+      messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
       maxTokens: 600, temperature: 0.4, prefer: pref
     });
     return json({
@@ -6132,6 +6150,18 @@ export default {
       started_at: startedAt, ok: 1, cache_rebuilt: 0, cache_pending: 0,
       inbox_picked: 0, inbox_done: 0, inbox_failed: 0, auth_log_purged: 0, error: null, cursor: null
     };
+    // M5：每周一 08:00（北京）重算九张洞察卡；纯 SQL/正则，不调模型、不花额度。
+    if (String(event.cron) === "0 0 * * 1") {
+      try {
+        const ir = await insightGenerate(env, "all");
+        const n = (ir.generated || []).length;
+        run.cursor = (run.cursor ? run.cursor + "; " : "") + "insights=" + n;
+        console.log("insight_refresh", JSON.stringify({ n }));
+      } catch (e) {
+        run.ok = 0;
+        run.error = (run.error ? run.error + "; " : "") + "insightRefresh:" + String(e).slice(0, 160);
+      }
+    }
     // 知识层：每周最多一条主动洞察 + 领一张上传整理任务（都用规则，不调模型）
     try {
       // 先补传被额度挡在原话缓冲里的话：他说的话永远排在派生工作前面。
@@ -6627,6 +6657,9 @@ async function handleRequest(request, env, requestId) {
     // 今天页聚合：桌面端验收与手机端共用同一份实现。
     if (path === "/api/today/summary" && method === "GET") {
       return json(await todaySummary(env, url.searchParams.get("date")));
+    }
+    if (path === "/api/insights/refresh" && method === "POST") {
+      return json(await insightGenerate(env, "all"));
     }
     if (path === "/api/reminders/today" && method === "GET") {
       return json(await todayReminders(env, url.searchParams.get("date")));

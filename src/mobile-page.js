@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T18:00Z";
+export const MOBILE_BUILD = "2026-11-13T19:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -153,7 +153,7 @@ body{
 .detail-more[open] summary:before{content:"▾ "}
 .detail-body{margin-top:6px;color:var(--ink2);font-size:14px;line-height:1.7;white-space:pre-wrap}
 .typing{display:flex;align-items:center;gap:6px;padding:6px 0 8px;color:var(--ink3);font-size:13px}
-.typing:after{content:"在翻档案";letter-spacing:.5px;animation:breath 2.4s ease-in-out infinite}
+.typing:after{content:"在想";letter-spacing:.5px;animation:breath 2.4s ease-in-out infinite}
 .typing i{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.25;animation:tp 1.2s cubic-bezier(.4,0,.2,1) infinite}
 .typing i:nth-child(2){animation-delay:.18s}
 .typing i:nth-child(3){animation-delay:.36s}
@@ -1904,6 +1904,13 @@ body.today-open .top{display:none}
     if (!text) return;
     if (!activeKey) { openDrawer(setDrawer); setConn('请先输入访问密钥'); return; }
 
+    // 带最近 8 轮给服务端：只用于理解指代和延续语气，不当档案证据。
+    var historyForModel = chatHistory.slice(-8).map(function (m) {
+      return { role: m.r === 'u' ? 'user' : 'assistant', content: String(m.t || '').slice(0, 1200) };
+    }).filter(function (m) { return !!m.content; });
+    if (historyForModel.length && historyForModel[historyForModel.length - 1].role === 'user' &&
+        historyForModel[historyForModel.length - 1].content === text) historyForModel.pop();
+
     if (typeof textOverride !== 'string') {
       input.value = '';
       input.style.height = 'auto';
@@ -1919,6 +1926,7 @@ body.today-open .top{display:none}
       method: 'POST',
       body: JSON.stringify({
         content: text, model_preference: modelPref, mask: maskPref,
+        history: historyForModel,
         session_id: sessionId, operation_id: op, force_intent: opts.forceIntent || ''
       })
     }).then(function (d) {

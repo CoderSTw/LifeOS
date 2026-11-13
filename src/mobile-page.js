@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T17:00Z";
+export const MOBILE_BUILD = "2026-11-13T18:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -740,6 +740,7 @@ body.posture-cover #btnToday{display:flex}
 #btnToday.on .dot-badge{display:none}
 #btnToday .dot-badge{position:absolute;top:9px;right:9px;width:5px;height:5px;border-radius:50%;background:var(--blue)}
 .main-col{position:relative;overflow:hidden}
+body.today-open .top{display:none}
 .tpage{
   position:absolute;inset:0;background:var(--bg);z-index:14;display:flex;flex-direction:column;
   transform:translateX(102%);visibility:hidden;
@@ -4162,6 +4163,7 @@ body.posture-cover #btnToday{display:flex}
     if (open) closeDrawers();
     tpage.classList.toggle('on', !!open);
     tpage.setAttribute('aria-hidden', open ? 'false' : 'true');
+    document.body.classList.toggle('today-open', !!open);
     btnToday.classList.toggle('on', !!open);
     if (open) tLoad();
   }

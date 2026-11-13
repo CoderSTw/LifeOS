@@ -218,7 +218,8 @@ export async function indexBuildStep(env, opts = {}) {
     if (!cursor || !cursor.doc_id) {
       const next = await env.DB.prepare(
         "SELECT d.doc_id FROM documents d LEFT JOIN doc_chunks c ON c.doc_id = d.doc_id " +
-        "WHERE COALESCE(d.deleted_at,'') = '' AND d.content IS NOT NULL AND c.doc_id IS NULL " +
+        "WHERE COALESCE(d.deleted_at,'') = '' AND d.canonical = 1 " +
+        "AND d.quality_state IN ('verified','canonical') AND d.content IS NOT NULL AND c.doc_id IS NULL " +
         "GROUP BY d.doc_id ORDER BY LENGTH(d.content) ASC LIMIT 1"
       ).first();
       if (!next) return { ok: true, done: true, chunks_written: written, docs: done, status: await indexStatus(env) };
@@ -323,7 +324,8 @@ export async function indexStatus(env) {
     "SELECT COUNT(*) AS chunks, COUNT(DISTINCT doc_id) AS docs FROM doc_chunks"
   ).first().catch(() => null);
   const b = await env.DB.prepare(
-    "SELECT COUNT(*) AS docs, SUM(LENGTH(content)) AS chars FROM documents WHERE COALESCE(deleted_at,'')='' AND content IS NOT NULL"
+    "SELECT COUNT(*) AS docs, SUM(LENGTH(content)) AS chars FROM documents WHERE COALESCE(deleted_at,'')='' " +
+    "AND canonical = 1 AND quality_state IN ('verified','canonical') AND content IS NOT NULL"
   ).first().catch(() => null);
   const indexed = a ? Number(a.chunks) || 0 : 0;
   const totalDocs = b ? Number(b.docs) || 0 : 0;

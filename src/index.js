@@ -6198,7 +6198,7 @@ async function handleRequest(request, env, requestId) {
       const b = await readJsonBody(request);
       if (!b.ok) return err("invalid_json", 400);
       const v = b.value || {};
-      if (v.steps_values !== undefined || v.active_values !== undefined || v.hr_values !== undefined || v.sleep_durations !== undefined) {
+      if (v.steps_values !== undefined || v.active_values !== undefined || v.hr_values !== undefined || v.sleep_durations !== undefined || v.hrv_values !== undefined) {
         const r = await healthIngestSamples(env, v);
         console.log("health_samples_result", JSON.stringify({ ok: !!r.ok, code: r.code || null, dates: (r.dates || []).length, days: r.days || 0, counts: r.counts || null, diagnostics: r.diagnostics || null }));
         return json(r);
@@ -6330,6 +6330,16 @@ async function handleRequest(request, env, requestId) {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
         const v = b.value || {};
+        // 快捷指令的原始样本批次走和 /health/ingest/<令牌> 完全相同的处理，
+        // 只是密钥放在 Authorization: Bearer（手机访问密钥）而不是 URL 里，
+        // 不会进访问日志。整个 /m/api/* 已由 6255 行 mobileAuthorize 把关。
+        if (v.steps_values !== undefined || v.active_values !== undefined || v.hr_values !== undefined || v.sleep_durations !== undefined || v.hrv_values !== undefined) {
+          const r = await healthIngestSamples(env, v);
+          console.log("health_samples_result", JSON.stringify({
+            ok: !!r.ok, code: r.code || null, dates: (r.dates || []).length, days: r.days || 0
+          }));
+          return json(r);
+        }
         console.log("health_ingest_shape", JSON.stringify({
           keys: Object.keys(v).slice(0, 12),
           date: v.date || null,

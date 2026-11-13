@@ -1,0 +1,15 @@
+{
+  "version": "retrieval-daily-v1-20261110",
+  "description": "日常记录 vs 旧档案：刚记的必须能马上问回来。期望来源指向当前真实日常记录；记录被删/改后请同步更新。",
+  "thresholds": {
+    "recall_at_3": 0.8,
+    "mrr_at_5": 0.6
+  },
+  "cases": [
+    {"id": "D01", "category": "daily", "q": "三员培育资金申请表", "want": ["三员培育"]},
+    {"id": "D02", "category": "daily", "q": "我今天签了什么表", "want": ["三员培育", "资金申请表"]},
+    {"id": "D03", "category": "daily", "q": "2026 年度三员培育资金申请表文化宫签字", "want": ["三员培育"]},
+    {"id": "D04", "category": "daily", "q": "文化宫签字的资金申请表", "want": ["三员培育", "资金申请表"]},
+    {"id": "D05", "category": "daily", "q": "三员培育", "want": ["三员培育"]}
+  ]
+}

@@ -9,7 +9,9 @@ import { CHAT_REPORT_SQL, RAW_STREAM_SQL } from "../src/lifeos-kit.js";
 const DB = new DatabaseSync(":memory:");
 DB.exec(`CREATE TABLE documents (
   doc_id TEXT PRIMARY KEY, title TEXT, path TEXT, category TEXT,
-  content TEXT, updated TEXT DEFAULT '2026-11-01', deleted_at TEXT
+  content TEXT, updated TEXT DEFAULT '2026-11-01', deleted_at TEXT,
+  canonical INTEGER NOT NULL DEFAULT 1,
+  quality_state TEXT NOT NULL DEFAULT 'verified'
 )`);
 const seed = [
   ["d1", "团团_分析报告.md", "C:/x/微信/团团/团团_分析报告.md", "微信", "团团的身份与关系。"],
@@ -54,5 +56,5 @@ test("主链路确实挂了排除与升档两处，且升档限 3 篇", () => {
   assert.match(src, /CHAT_REPORT_SQL/, "queryDocsOnce 没引用分层条件");
   assert.match(src, /includeChatReports/, "没有升档开关");
   assert.match(src, /chatReportCap/, "升档没限制报告篇数（会费模型上下文 token）");
-  assert.match(src, /curated\+chat_reports/, "升档没标来源层级");
+  assert.match(src, /curated\+chat_reports|TIER\.CURATED_CHAT_REPORTS/, "升档没标来源层级");
 });

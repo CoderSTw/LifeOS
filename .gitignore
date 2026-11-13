@@ -128,3 +128,10 @@ Phase8_PreBackup/
 reports/
 scripts/.deck_src.json
 scripts/.deck_out/
+
+# --- 2026-11-13 健康快捷指令侧 ---
+# .health_token 存的是 /health/ingest/<令牌> 的私有令牌，脚本自己读，绝不入库
+.health_token
+.health_token.*
+# 生成的 .shortcut 里烧了同一个令牌，同样不入库（可由脚本重新生成）
+*.shortcut

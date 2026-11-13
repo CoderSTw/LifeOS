@@ -83,7 +83,10 @@ function runInlineScript() {
   });
   const sandbox = {
     document,
-    window: { alert() {}, confirm() { return true; }, addEventListener() {} },
+    window: {
+      alert() {}, confirm() { return true; }, addEventListener() {},
+      matchMedia() { return { matches: false, addEventListener() {}, addListener() {} }; }
+    },
     sessionStorage: { getItem() { return "same"; }, setItem() {} },
     localStorage: { getItem() { return null; }, setItem() {} },
     location: { replace() {}, href: "", search: "" },

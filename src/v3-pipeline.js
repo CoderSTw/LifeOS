@@ -20,6 +20,8 @@
 
 import { chunkSearch } from "./chunk-index.js";
 import { quotaState } from "./quota.js";
+import { deriveDocumentMeta, insertDocumentRow } from "./document-meta.js";
+import { bjDateTime } from "./time.js";
 
 const sha256HexLocal = async (text) => {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
@@ -35,6 +37,74 @@ export function normalizeText(text) {
   s = s.replace(/[ \t]+/g, " ");
   s = s.replace(/\n{3,}/g, "\n\n");
   return s.trim();
+}
+
+// 每条日常记录都同时落一份可检索的 documents，而不是只停在 inbox。
+// 这是“记一句 → 明天能问回来”的桥：inbox 是加工队列，documents 才是问答层。
+// 幂等以 inbox_id 为 logical_key，重复提交不会造第二篇。
+async function ensureDailyDocument(env, { inboxId, content, source, occurredAt, now }) {
+  const logicalKey = "日常记录|" + inboxId;
+  const existing = await env.DB.prepare(
+    "SELECT doc_id FROM documents WHERE logical_key = ?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
+  ).bind(logicalKey).first().catch(() => null);
+  if (existing) return { doc_id: existing.doc_id, created: false };
+
+  const docId = "doc_" + crypto.randomUUID();
+  const bjDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const title = String(content).replace(/\s+/g, " ").trim().slice(0, 28) || "一条记录";
+  const body = [
+    "# 日常记录",
+    "",
+    "- 记录时间：" + bjDateTime(now) + "（北京时间）",
+    "- 来源：" + source,
+    "- Inbox：" + inboxId,
+    "",
+    String(content)
+  ].join("\n");
+  const bytes = new TextEncoder().encode(body).length;
+  const sha = await sha256HexLocal(body);
+  const meta = deriveDocumentMeta({
+    doc_id: docId,
+    path: "手机记录/" + bjDate + "/" + inboxId + ".md",
+    title,
+    category: "日常记录",
+    source: "daily_record",
+    logical_key: logicalKey,
+    layer: "raw",
+    authority: "L2",
+    canonical: 1,
+    quality_state: "verified",
+    batch_id: "daily_record",
+    source_model: "none"
+  });
+  try {
+    await insertDocumentRow(env, {
+      doc_id: docId,
+      path: "手机记录/" + bjDate + "/" + inboxId + ".md",
+      title,
+      category: "日常记录",
+      source: "daily_record",
+      time_range: bjDate,
+      content: body,
+      body_md: body,
+      body_bytes: bytes,
+      sha256: sha,
+      created: now,
+      updated: now,
+      created_at: now,
+      updated_at: now,
+      occurred_at: occurredAt || null,
+      recorded_at: now
+    }, meta);
+    return { doc_id: docId, created: true };
+  } catch (e) {
+    // 唯一索引并发撞车：再查一次，查得到就按已存在处理。
+    const again = await env.DB.prepare(
+      "SELECT doc_id FROM documents WHERE logical_key = ?1 LIMIT 1"
+    ).bind(logicalKey).first().catch(() => null);
+    if (again) return { doc_id: again.doc_id, created: false };
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------- 记一笔
@@ -57,8 +127,12 @@ export async function recordUtterance(env, args = {}) {
       "WHERE idempotency_key = ?1")
     .bind(idemKey).first();
   if (dup) {
+    let doc = null, docError = null;
+    try { doc = await ensureDailyDocument(env, { inboxId: dup.inbox_id, content, source, occurredAt: args.occurredAt || null, now }); }
+    catch (e) { docError = String(e).slice(0, 160); }
     return { ok: true, duplicate: true, inbox_id: dup.inbox_id, status: dup.status,
-      received_at: dup.received_at, raw_state: "saved", op: idemKey };
+      received_at: dup.received_at, raw_state: "saved", op: idemKey,
+      doc_id: doc && doc.doc_id || null, doc_error: docError };
   }
 
   const inboxId = "INB-" + now.replace(/[-:TZ.]/g, "").slice(0, 14) +
@@ -98,8 +172,12 @@ export async function recordUtterance(env, args = {}) {
     }
     return { ok: false, code: "record_failed", detail };
   }
+  let doc = null, docError = null;
+  try { doc = await ensureDailyDocument(env, { inboxId, content, source, occurredAt: args.occurredAt || null, now }); }
+  catch (e) { docError = String(e).slice(0, 160); }
   return { ok: true, duplicate: false, inbox_id: inboxId, status: "pending",
-    received_at: now, raw_state: "saved", op: idemKey };
+    received_at: now, raw_state: "saved", op: idemKey,
+    doc_id: doc && doc.doc_id || null, doc_error: docError };
 }
 
 // 补传 KV 缓冲的原话：额度恢复后（UTC 零点）由 cron 每轮清一小批。

@@ -12,8 +12,8 @@ export const MOBILE_MANIFEST = {
   start_url: "/m",
   scope: "/m",
   display: "standalone",
-  background_color: "#ffffff",
-  theme_color: "#ffffff",
+  background_color: "#FFFFFF",
+  theme_color: "#FFFFFF",
   icons: [
     { src: "/m/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }
   ]
@@ -30,41 +30,47 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-12T08:22Z";
+export const MOBILE_BUILD = "2026-11-12T14:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#FFFFFF">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="LifeOS">
 <meta name="lifeos-build" content="__LIFEOS_BUILD__">
 <link rel="icon" href="/m/icon.svg" type="image/svg+xml">
-<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="manifest" href="/m/manifest.webmanifest?v=__LIFEOS_BUILD__">
 <title>LifeOS</title>
 <style>
 :root{
-  --bg:#F7F8FA; --card:#FFFFFF; --ink:#14161C; --ink2:#5A6172; --ink3:#9AA0AE;
+  --bg:#FFFFFF; --card:#FFFFFF; --ink:#14161C; --ink2:#5A6172; --ink3:#9AA0AE;
   --line:#ECEEF2; --soft:#EDEFF2; --blue:#4D6BFE;
   --green:#22A06B; --yellow:#D89614; --red:#E5484D;
   --ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
   --safe-b:env(safe-area-inset-bottom);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:var(--bg)}
 html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
   font-size:15px;line-height:1.6;
   display:flex;flex-direction:column;height:100dvh;overflow:hidden;
 }
+/* iOS 26+ Safari 状态栏/工具栏着色稳定：Safari 在"边中点内 4px"处取第一个 fixed/sticky 元素的底色。
+   在右、下边各贴一条同底色 fixed 细条（大部分在屏外、肉眼不可见、不挡点击），
+   让状态列/工具栏始终取页面底色，不随滚动内容变来变去。顶部靠已改白的吸顶栏。 */
+.edge-tint{position:fixed;background:var(--bg);pointer-events:none;z-index:41}
+.edge-tint-r{top:0;bottom:0;right:-8px;width:12px}
+.edge-tint-b{left:0;right:0;bottom:-8px;height:12px}
 /* 顶栏 */
 .top{
   flex:0 0 auto;height:58px;display:flex;align-items:center;justify-content:space-between;
-  padding:7px 12px;background:transparent;border-bottom:0;
+  padding:7px 12px;background:var(--bg);border-bottom:0;
   position:sticky;top:0;z-index:20;
 }
 #btnSettings{
@@ -249,7 +255,7 @@ body{
 .composer{
   display:flex;align-items:center;gap:6px;
   background:var(--card);border:1px solid var(--line);border-radius:26px;
-  box-shadow:0 8px 28px rgba(20,22,28,.08);padding:6px 6px 6px 8px;
+  padding:6px 6px 6px 8px;
 }
 #input{
   flex:1;resize:none;border:0;background:transparent;color:var(--ink);
@@ -282,16 +288,14 @@ body{
   position:fixed;top:0;right:0;bottom:0;width:86%;max-width:400px;background:var(--card);
   transform:translateX(102%);transition:transform .24s cubic-bezier(.22,.61,.36,1);
   z-index:40;display:flex;flex-direction:column;
-  box-shadow:-8px 0 24px rgba(20,22,28,.08);
 }
-/* 设置抽屉：推入式（push drawer）。主页面整体右移+微缩+圆角，
-   抽屉从左侧滑入；右滑手势可跟手拖拽，松手按速度吸附。
-   参考 Material navigation drawer / 成熟客户端侧栏的推入变体。 */
+/* 设置抽屉：滑入覆盖（不再缩放/平移主页，避免四周缝隙和投影被状态栏采样出灰边）。
+   右滑手势可跟手拖拽，松手按速度吸附。 */
 :root{--set-w:min(78vw,300px)}
 #app{
   position:relative;height:100%;display:flex;flex-direction:row;
   background:var(--bg);transform-origin:0 50%;
-  transition:transform .42s var(--spring-sheet),border-radius .42s var(--spring-sheet),box-shadow .42s var(--spring-sheet);
+  transition:transform .42s var(--spring-sheet),border-radius .42s var(--spring-sheet),box-shadow .42s var(--spring-sheet),filter .35s ease;
 }
 .main-col{flex:1;min-width:0;height:100%;display:flex;flex-direction:column}
 /* 操作轨：窄屏时绝对定位回左上（现状）；外屏时成为右侧竖栏（Apple HIG：折叠态工具栏置侧边） */
@@ -300,38 +304,68 @@ body:not(.posture-cover):not(.posture-wide) .rail{
   display:flex;position:absolute;top:7px;left:12px;z-index:21;
 }
 .rail-brand{display:none}
+body:not(.posture-cover) #btnRefresh{display:none}
 body{transition:background .42s var(--spring-sheet)}
-body.set-open{background:#E2E6ED}
-body.set-open #app{
-  transform:translateX(var(--set-w)) scale(.92);
-  border-radius:22px;overflow:hidden;
-  box-shadow:0 16px 48px rgba(15,18,28,.22);
-}
+body.set-open{background:var(--bg)}
+/* 设置打开：主页轻微缩小 + 高斯模糊（景深），贴抽屉侧的边不动，状态栏侧不露灰 */
+body.set-open #app{transform:scale(.94);filter:blur(5px);-webkit-filter:blur(5px)}
 body.dragging #app,body.dragging .drawer.left,body.dragging .scrim{transition:none}
 .drawer.left{
   right:auto;left:0;width:var(--set-w);max-width:340px;transform:translateX(-102%);
-  box-shadow:8px 0 24px rgba(20,22,28,.08);
   transition:transform .42s var(--spring-sheet);
 }
-body.set-open .scrim{background:rgba(15,18,28,.16)}
+body.set-open .scrim{background:transparent}
 /* ---- 外屏（折叠态）：左 16:9 内容列 + 右侧操作轨；抽屉镜像为右入、主内容左推 ---- */
 body.posture-cover #app{transform-origin:100% 50%}
-body.posture-cover .main-col{flex:0 0 min(calc(100svh * 9 / 16),calc(100% - 56px));max-width:calc(100% - 56px)}
+/* 外屏：内容列铺满整宽（不再给右轨让竖列），输入框可横向拉满 */
+body.posture-cover .main-col{flex:1 1 100%;max-width:100%}
+/* 操作轨改为右下角竖排浮层：贴在输入框上方、靠右，不占内容宽度 */
 body.posture-cover .rail{
-  display:flex;flex:1;min-width:56px;flex-direction:column;align-items:center;
-  padding-top:7px;gap:10px;
+  position:absolute;right:10px;bottom:calc(80px + var(--safe-b));z-index:15;
+  display:flex;min-width:0;flex-direction:column;align-items:center;gap:9px;padding:0;
 }
-body.posture-cover .rail-brand{
-  display:block;width:22px;height:22px;margin-top:auto;
-  margin-bottom:calc(12px + var(--safe-b));color:var(--ink3);opacity:.75;
+body.posture-cover .dock{padding-left:8px;padding-right:8px}
+/* ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30） ---- */
+body.posture-cover #exPanel{
+  position:fixed;left:0;top:0;right:0;bottom:0;width:auto;max-width:none;
+  padding:0;gap:0;pointer-events:none;z-index:16;
 }
+body.posture-cover #exPanel .ex-btn{
+  position:absolute;left:0;top:0;margin:0;pointer-events:auto;
+  transition:transform .42s var(--spring-sheet);
+  will-change:transform;
+}
+/* 弧打开：仅内容区轻微缩小+模糊(1.6px)，工具栏和动作按钮保持清晰 */
+body.posture-cover .main-col{transition:transform .34s var(--spring-sheet),filter .34s ease}
+body.posture-cover.ex-open .main-col{transform:scale(.98);filter:blur(1.6px);-webkit-filter:blur(1.6px)}
+/* 训练钮打开变×（45°旋入）+ 放大+柔光 */
+#btnExercise{transition:transform .3s var(--spring-sheet),box-shadow .3s ease}
+#btnExercise .ex-ico{transition:transform .32s var(--spring-sheet),opacity .2s ease}
+#btnExercise .ex-x{position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%) rotate(-90deg);opacity:0;pointer-events:none;transition:transform .32s var(--spring-sheet),opacity .2s ease}
+body.ex-open #btnExercise .ex-ico{transform:rotate(90deg);opacity:0}
+body.ex-open #btnExercise .ex-x{transform:translate(-50%,-50%) rotate(0deg);opacity:1}
+body.ex-open #btnExercise{transform:scale(1.1);box-shadow:0 0 0 1.5px rgba(77,107,254,.30),0 2px 8px rgba(77,107,254,.16);z-index:17}
+body.ex-open #btnExercise .ex-done{display:none}
+/* 其它轨钮：模糊+压暗，仍可点（点了先收起弧再执行） */
+body.posture-cover #btnRefresh,body.posture-cover #btnHealth,body.posture-cover #btnSettings{transition:filter .3s ease,opacity .3s ease}
+body.posture-cover.ex-open #btnRefresh,body.posture-cover.ex-open #btnHealth,body.posture-cover.ex-open #btnSettings{filter:blur(1.6px);opacity:.45}
+/* 弧动作钮的小文字 */
+.ex-panel .ex-btn .ex-label{position:absolute;left:50%;top:calc(100% + 3px);transform:translateX(-50%);font-size:10px;line-height:1.1;color:var(--ink2);white-space:nowrap;pointer-events:none}
+/* 点动作：数字徽标弹跳 */
+@keyframes nbadge{0%,100%{transform:scale(1)}45%{transform:scale(1.5)}}
+.ex-btn.pop .ex-n{animation:nbadge .34s ease}
 body.posture-cover .drawer.left{
   left:auto;right:0;transform:translateX(102%);
-  box-shadow:-8px 0 24px rgba(20,22,28,.08);
 }
+/* 关闭态抽屉/底部面板：去掉漏进屏内的投影。这是外屏右侧那道竖影的真凶——
+   #taskDrawer 是 class="drawer"（无 .left），停在屏外右侧，其 -8px 投影整条漏进右边缘；
+   .sheet 同理从底部漏影。二者关闭时一律不投影。 */
+.drawer:not(.on){box-shadow:none}
+.sheet:not(.on){box-shadow:none}
+body.posture-cover .drawer.left:not(.on){box-shadow:none}
 body.posture-cover .drawer.left.on{transform:translateX(0)}
-body.posture-cover .drawer-h{flex-direction:row-reverse}
-body.posture-cover.set-open #app{transform:translateX(calc(0px - var(--set-w))) scale(.92)}
+body.posture-cover .drawer-h{flex-direction:row}/* 外屏抽屉标题栏：不倒序——"设置"在左、关闭在右 */
+body.posture-cover.set-open #app{transform:scale(.94)}
 /* ---- 外屏挤窄提示：仅折叠态被 Safari 右侧控件挤窄时出现，可永久关闭（2026-11-12） ---- */
 #duoHint{
   flex:0 0 auto;display:none;align-items:flex-start;gap:8px;
@@ -599,7 +633,7 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 /* ================= 高定 UI 规范（10 条） ================= */
 :root{
   --fw-strong:500; --fw-body:400;
-  --bg:#F6F7F9; --card:#FFFFFF; --raise:#FBFBFC; --float:#FFFFFF;
+  --bg:#FFFFFF; --card:#FFFFFF; --raise:#FBFBFC; --float:#FFFFFF;
   --ink:#15171C; --ink2:#5A6172; --ink3:#9AA0AE;
   --line:rgba(20,22,28,.06); --soft:#EFF1F4;
   --spring-sheet:linear(0.0000 0.0%, 0.0733 3.8%, 0.2151 7.7%, 0.3631 11.5%, 0.4947 15.4%, 0.6042 19.2%, 0.6922 23.1%, 0.7616 26.9%, 0.8158 30.8%, 0.8579 34.6%, 0.8905 38.5%, 0.9156 42.3%, 0.9350 46.2%, 0.9500 50.0%, 0.9615 53.8%, 0.9703 57.7%, 0.9772 61.5%, 0.9824 65.4%, 0.9865 69.2%, 0.9896 73.1%, 0.9920 76.9%, 0.9938 80.8%, 0.9952 84.6%, 0.9963 88.5%, 0.9972 92.3%, 0.9978 96.2%, 0.9983 100.0%);
@@ -607,7 +641,7 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 }
 /* 1) 禁黑框与纯黑：4 层 1-3% 微明度背景 */
 body{background:var(--bg)}
-.drawer{background:var(--raise)}
+.drawer{background:var(--bg)}
 .modal-card{background:var(--float)}
 /* 2) 输入框聚焦禁描边，改用加深双环 */
 #input:focus,#key:focus,.fold-body input:focus,.fold-body textarea:focus{
@@ -647,7 +681,7 @@ body{background:var(--bg)}
 @media (prefers-color-scheme:dark){
   :root{
     --fw-strong:300; --fw-body:300;
-    --bg:#0F1115; --card:#161920; --raise:#1A1E26; --float:#1E222B;
+    --bg:#000000; --card:#161920; --raise:#1A1E26; --float:#1E222B;
     --ink:#E9EBF0; --ink2:#A7AEBC; --ink3:#6F7787;
     --line:rgba(255,255,255,.075); --soft:#232833;
   }
@@ -685,7 +719,7 @@ body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth,body:n
 }
 .ex-btn .ex-n[hidden]{display:none}
 .ex-btn.pop{animation:expop .3s ease}
-@keyframes expop{0%{transform:scale(1)}40%{transform:scale(1.14)}100%{transform:scale(1)}}
+@keyframes expop{0%{scale:1}40%{scale:1.14}100%{scale:1}}
 #btnExercise.celebrate{animation:excheer .6s ease}
 @keyframes excheer{0%{transform:scale(1)}35%{transform:scale(1.18)}70%{transform:scale(.96)}100%{transform:scale(1)}}
 .ex-strip{display:flex;align-items:center;gap:10px;padding:2px 20px 8px;flex-wrap:wrap}
@@ -702,6 +736,10 @@ body.posture-cover .ex-strip{display:none}
 </style>
 </head>
 <body>
+<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;if(w>=700){document.body.classList.add('posture-wide');return;}var sw=(window.screen&&window.screen.width)||0,sh=(window.screen&&window.screen.height)||0;var ar=(sw>0&&sh>0)?sw/sh:(w/(window.innerHeight||1));if(w>=360&&w<=599&&ar>=0.6)document.body.classList.add('posture-cover');}catch(e){}})();</script>
+
+<div class="edge-tint edge-tint-r" aria-hidden="true"></div>
+<div class="edge-tint edge-tint-b" aria-hidden="true"></div>
 
 <div id="app">
 <div class="main-col">
@@ -713,7 +751,7 @@ body.posture-cover .ex-strip{display:none}
 
 <div id="duoHint" role="note">
   <svg class="dh-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-  <span class="dh-tx"><b>外屏被 Safari 挤窄。</b>添加到主屏幕，或装 Wider / OutSpan 扩展，即可全屏右轨。</span>
+  <span class="dh-tx"><b>外屏被 Safari 挤窄。</b>添加到主屏幕，或装 Wider / OutSpan 扩展，即可全屏显示。</span>
   <button id="duoHintX" class="dh-x" type="button" aria-label="关闭提示">×</button>
 </div>
 
@@ -785,22 +823,29 @@ body.posture-cover .ex-strip{display:none}
 </div>
 </div><!-- /main-col：内容列，外屏时保持 16:9 -->
 <div class="rail">
+  <button id="btnRefresh" class="rail-btn" type="button" aria-label="刷新" title="刷新页面">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v6h-6"/></svg>
+  </button>
   <div id="exPanel" class="ex-panel" hidden>
     <button class="ex-btn" type="button" data-kind="pushup" aria-label="俯卧撑" title="俯卧撑">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="10" r="1.8"/><path d="M6.6 10.9 15.5 13.2M8.2 11.4V18M15.5 13.2 17.8 18M2.5 18h19"/></svg>
       <span class="ex-n" hidden></span>
+      <span class="ex-label">俯卧撑</span>
     </button>
     <button class="ex-btn" type="button" data-kind="squat" aria-label="深蹲" title="深蹲">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.2" cy="4.6" r="1.8"/><path d="M12.5 6.6 10 11M10 11h4.6M14.6 11 14 18M11.6 8.2 15.2 9.6M3 18h18"/></svg>
       <span class="ex-n" hidden></span>
+      <span class="ex-label">深蹲</span>
     </button>
     <button class="ex-btn" type="button" data-kind="highknee" aria-label="高抬腿" title="高抬腿">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.3" r="1.8"/><path d="M12 6.3v5.5M12 11.8 11 18M12 11.8h3.6l-.5 3.4M12 8.4 9.2 10.2M12 8.4l2.6-1.6M3.5 18h17"/></svg>
       <span class="ex-n" hidden></span>
+      <span class="ex-label">高抬腿</span>
     </button>
   </div>
   <button id="btnExercise" class="rail-btn" type="button" aria-label="运动">
     <svg class="ex-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
+    <svg class="ex-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
     <span class="ex-done" id="exDone" hidden>✓<i id="exDoneN">0</i></span>
   </button>
   <button id="btnHealth" class="rail-btn" type="button" aria-label="健康日报">
@@ -809,10 +854,6 @@ body.posture-cover .ex-strip{display:none}
   <button id="btnSettings" class="icon" type="button" aria-label="设置">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9h16M4 15h16"/></svg>
   </button>
-  <svg class="rail-brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
-    <path d="M115 47A50 50 0 1 0 139 99" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
-    <circle cx="135" cy="69" r="10" fill="currentColor"/>
-  </svg>
 </div>
 </div><!-- /app：推入式抽屉时整体平移的主体 -->
 
@@ -1082,20 +1123,22 @@ body.posture-cover .ex-strip{display:none}
 <script>
 (function () {
   // 版本自愈：iOS「添加到主屏幕」会忽略 no-store 长期缓存旧快照。
-  // 比对构建号，不一致就带参数强制换一次；sessionStorage 防止无限重载。
+  // 每次加载都比对 /m/version；不一致就带 ?b= 强制换一次。用 ?b= 做重定向环保护，避免死循环。
   var BUILD = '__LIFEOS_BUILD__';
   try {
-    if (sessionStorage.getItem('lifeos_heal_try') !== BUILD) {
-      sessionStorage.setItem('lifeos_heal_try', BUILD);
-      fetch('/m/version', { cache: 'no-store' })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d && d.build && d.build !== BUILD) {
-            location.replace('/m?b=' + encodeURIComponent(d.build));
-          }
-        })
-        .catch(function () {});
-    }
+    var bm = location.search.match(/[?&]b=([^&]*)/);
+    var cameFrom = bm ? decodeURIComponent(bm[1]) : '';
+    fetch('/m/version', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.build && d.build !== BUILD && d.build !== cameFrom) {
+          var extra = location.search
+            ? (location.search + '&b=' + encodeURIComponent(d.build))
+            : ('?b=' + encodeURIComponent(d.build));
+          location.replace('/m' + extra);
+        }
+      })
+      .catch(function () {});
   } catch (e) {}
 })();
 
@@ -1214,7 +1257,6 @@ body.posture-cover .ex-strip{display:none}
         try { d = JSON.parse(t); } catch (e) { d = { error: 'bad_response' }; }
         if (r.status === 401) {
           setConn('密钥无效，请在设置里重新输入');
-          openDrawer(setDrawer);
           throw new Error('unauthorized');
         }
         if (!r.ok) {
@@ -1231,6 +1273,7 @@ body.posture-cover .ex-strip{display:none}
   function clearDragStyles() {
     var app = $('app');
     app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
+    app.style.filter = ''; app.style.webkitFilter = '';
     setDrawer.style.transform = '';
     scrim.style.opacity = ''; scrim.style.pointerEvents = '';
   }
@@ -1239,8 +1282,9 @@ body.posture-cover .ex-strip{display:none}
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
     if (posture() === 'wide') return;   // 内屏横屏：常驻侧栏，无遮罩无推入
+    // 设置抽屉不用遮罩：不加深色层，关闭时就不会"遮罩翻深"闪一下；点外部关闭由按钮/手势承担
+    if (d === setDrawer) { document.body.classList.add('set-open'); return; }
     scrim.classList.add('on');
-    if (d === setDrawer) document.body.classList.add('set-open');
   }
   function closeDrawers() {
     clearDragStyles();
@@ -1337,16 +1381,15 @@ body.posture-cover .ex-strip{display:none}
         document.querySelector('.modal.on') || document.querySelector('.sheet.on');
     }
     function interactive(t) {
-      return t && t.closest && t.closest('input,textarea,select,button,a,.fold-h');
+      return t && t.closest && t.closest('input,textarea,select,button,a,.fold-h,.rail,.dock');
     }
     function paint(prog) {
-      var w = width(), s = sign(), base = s === -1 ? 102 : -102;
-      app.style.transform = 'translateX(' + (s * prog * w).toFixed(1) + 'px) scale(' + (1 - 0.08 * prog).toFixed(4) + ')';
-      app.style.borderRadius = (22 * prog).toFixed(1) + 'px';
-      app.style.boxShadow = prog > 0.02 ? '0 16px 48px rgba(15,18,28,' + (0.22 * prog).toFixed(3) + ')' : 'none';
+      // 主页随手指缩小 + 逐渐模糊（景深）；抽屉滑入；不刷遮罩、不加投影
+      var s = sign(), base = s === -1 ? 102 : -102;
+      app.style.transform = 'scale(' + (1 - 0.06 * prog).toFixed(4) + ')';
+      var bl = (5 * prog).toFixed(2) + 'px';
+      app.style.filter = 'blur(' + bl + ')'; app.style.webkitFilter = 'blur(' + bl + ')';
       setDrawer.style.transform = 'translateX(' + (base * (1 - prog)).toFixed(2) + '%)';
-      scrim.style.opacity = prog.toFixed(3);
-      scrim.style.pointerEvents = 'none';
     }
     document.addEventListener('touchstart', function (e) {
       if (blocked() || e.touches.length !== 1) { mode = null; return; }
@@ -1384,8 +1427,25 @@ body.posture-cover .ex-strip{display:none}
       // 位置阈值 + 速度阈值：快扫即使幅度小也吸附到位
       var s = sign();
       var goOpen = mode === 'open' ? (p > 0.35 || vel * s > 0.4) : (p > 0.65 && vel * s > -0.4);
-      clearDragStyles();
-      if (goOpen) openDrawer(setDrawer); else closeDrawers();
+      // 先把目标交给类（不跳帧），下一帧再清内联：抽屉从当前手指位置平滑过渡到目标
+      setDrawer.style.transition = '';
+      if (goOpen) {
+        document.body.classList.add('set-open');
+        setDrawer.classList.add('on');
+        setDrawer.setAttribute('aria-hidden', 'false');
+      } else {
+        setDrawer.classList.remove('on');
+        setDrawer.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('set-open');
+      }
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          setDrawer.style.transform = '';
+          app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
+          app.style.filter = ''; app.style.webkitFilter = '';
+          scrim.style.opacity = ''; scrim.style.pointerEvents = '';
+        });
+      });
       mode = null;
     }
     document.addEventListener('touchend', finish, { passive: true });
@@ -3266,10 +3326,47 @@ body.posture-cover .ex-strip{display:none}
   Array.prototype.forEach.call(document.querySelectorAll('.ex-btn'), function (b) {
     b.addEventListener('click', function () { exTap(b.getAttribute('data-kind'), b); });
   });
-  $('btnExercise').addEventListener('click', function () {
-    var p = $('exPanel');
-    p.hidden = !p.hidden;
+  // ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30）+ q弹弹出 ----
+  var arcPanel = $('exPanel'), btnEx = $('btnExercise'), arcOpen = false;
+  var ARC_ANG = [135, 180, 225];   // 俯卧撑(左上) / 深蹲(左) / 高抬腿(左下)
+  function arcLayout(final) {
+    if (!btnEx || !arcPanel) return;
+    var r = btnEx.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 86;
+    var btns = arcPanel.querySelectorAll('.ex-btn');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i], a = ARC_ANG[i] * Math.PI / 180;
+      var dx = Math.cos(a) * R, dy = -Math.sin(a) * R;
+      b.style.left = cx + 'px'; b.style.top = cy + 'px';
+      if (final) {
+        b.style.transform = 'translate(calc(-50% + ' + dx.toFixed(1) + 'px), calc(-50% + ' + dy.toFixed(1) + 'px)) scale(1)';
+        b.style.transitionDelay = (i * 55) + 'ms';
+      } else {
+        b.style.transform = 'translate(-50%, -50%) scale(.2)';
+        b.style.transitionDelay = '0ms';
+      }
+    }
+  }
+  function arcOpenFn() {
+    if (!arcPanel) return;
+    arcPanel.hidden = false; arcLayout(false); document.body.classList.add('ex-open'); arcOpen = true;
+    void arcPanel.offsetWidth;
+    requestAnimationFrame(function () { arcLayout(true); });
+  }
+  function arcCloseFn() {
+    if (!arcOpen) return;
+    arcOpen = false; arcLayout(false); document.body.classList.remove('ex-open');
+    setTimeout(function () { if (!arcOpen && arcPanel) arcPanel.hidden = true; }, 420);
+  }
+  if (btnEx) btnEx.addEventListener('click', function () { if (arcOpen) arcCloseFn(); else arcOpenFn(); });
+  document.addEventListener('click', function (e) {
+    if (!arcOpen) return;
+    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise'))) return;
+    arcCloseFn();
   });
+  window.addEventListener('resize', function () { if (arcOpen) arcCloseFn(); });
+  // 刷新按钮（App 里没有地址栏/下拉刷新，用它手动刷新取最新）
+  var btnRefresh = $('btnRefresh');
+  if (btnRefresh) btnRefresh.addEventListener('click', function () { location.reload(); });
   $('exStripDone').addEventListener('click', function () {
     exStripOpen = !exStripOpen;
     exRender();

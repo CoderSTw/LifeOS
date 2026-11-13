@@ -11,7 +11,9 @@ async function ok(label, fn) { await fn(); n++; console.log("ok -", label); }
 const DB = new DatabaseSync(":memory:");
 DB.exec(`CREATE TABLE documents (
   doc_id TEXT PRIMARY KEY, title TEXT, path TEXT, category TEXT,
-  content TEXT, updated TEXT DEFAULT '2026-11-01', deleted_at TEXT
+  content TEXT, updated TEXT DEFAULT '2026-11-01', deleted_at TEXT,
+  canonical INTEGER NOT NULL DEFAULT 1,
+  quality_state TEXT NOT NULL DEFAULT 'verified'
 )`);
 const seed = [
   ["d1", "我的回忆录clean.md", "C:/x/01_转换中/回忆录/我的回忆录clean.md", "回忆录",

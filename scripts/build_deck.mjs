@@ -55,7 +55,9 @@ function tokensOf(text) {
 
 if (MODE === "--fetch") {
   const sql = "SELECT doc_id, path, title, category, LENGTH(content) AS len, content " +
-    "FROM documents WHERE COALESCE(deleted_at,'')='' AND NOT " + STREAM_SQL + " ORDER BY doc_id;";
+    "FROM documents WHERE COALESCE(deleted_at,'')='' " +
+    "AND canonical = 1 AND quality_state IN ('verified','canonical') " +
+    "AND NOT " + STREAM_SQL + " ORDER BY doc_id;";
   console.log("从 D1 取可搜层正文（只读）…");
   const out = execFileSync(process.execPath, [WRANGLER, "d1", "execute", DB, "--remote", "-c", CFG, "--command", sql, "--json"], {
     encoding: "utf8", maxBuffer: 256 * 1024 * 1024

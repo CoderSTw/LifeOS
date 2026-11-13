@@ -61,6 +61,15 @@ export function bjLabel(value, nowMs) {
   return md;
 }
 
+// 给人看的完整北京时间：2026-11-10 19:50（不带“今天/昨天”，适合写进正文）
+export function bjDateTime(value) {
+  const ms = utcMs(value);
+  if (ms == null) return String(value || "");
+  const d = shift(ms);
+  return d.getUTCFullYear() + "-" + p2(d.getUTCMonth() + 1) + "-" + p2(d.getUTCDate()) +
+    " " + p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes());
+}
+
 // 只取北京日期（按天聚合的键）：2026-11-05
 export function bjDay(value) {
   const ms = utcMs(value);

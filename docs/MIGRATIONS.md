@@ -122,4 +122,5 @@ node scripts/schema_diff.mjs
 `docs/USER_GUIDE.md`、`docs/Task_Engine_Design.md`、`docs/MIGRATIONS.md` 一并 `git add` 提交。
 建议**先轮换那枚明文泄漏过的 D1 令牌再提交**（详见 HANDOFF 第 10.1 节）。
 
-| 0028 | 2026-11-05 | 已对生产执行 | `doc_chunks` + `doc_chunks_fts`（FTS5 external-content + 三个同步触发器）；`chat_logs.session_id / msg_key` + 唯一索引。分段索引解决中文 2 字召回与「引用精确到第几字」；两个列支撑跨设备会话与幂等写入。 |
+| 0028 | 2026-11-05 | 已对生产执行（表已于 11-06 DROP 回收 207 MB） | `doc_chunks` + `doc_chunks_fts`（FTS5 external-content + 三个同步触发器）；`chat_logs.session_id / msg_key` + 唯一索引。分段索引解决中文 2 字召回与「引用精确到第几字」；两个列支撑跨设备会话与幂等写入。 |
+| 0029 | 2026-11-10 | 已对生产执行 | `documents` 增加 `logical_key / layer / authority / canonical / quality_state / batch_id / source_model / supersedes_doc_id / meta_note`；回填 491 篇（432 canonical / 39 archived / 20 supplement）；唯一 canonical 索引。口径见 `docs/DOCUMENT_IDENTITY.md`。 |

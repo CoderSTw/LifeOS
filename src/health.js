@@ -226,6 +226,40 @@ export function averageBySourceDate(values, starts, sources, re) {
   return out;
 }
 
+// HRV（SDNN）日均：Shortcuts 可能把值渲染成 "42 毫秒" 这类带单位的字符串，
+// 所以先抽数字再平均；同一天有 Watch 样本时只用 Watch，没有 Watch 才用全部样本。
+// sources 整列为空也不会丢数据（和 sleep_sources 那颗地雷不同，这里不拿来源当开关）。
+export function averageHrvByDate(values, starts, sources) {
+  const vs = asArray(values);
+  const ss = asArray(starts);
+  const sr = asArray(sources);
+  const n = Math.min(vs.length, ss.length);
+  const sums = {}, counts = {}, watchSums = {}, watchCounts = {};
+  const hasSources = sr.length > 0;
+  for (let i = 0; i < n; i++) {
+    const m = String(vs[i] === null || vs[i] === undefined ? "" : vs[i]).match(/-?\d+(?:\.\d+)?/);
+    if (!m) continue;
+    const value = Number(m[0]);
+    if (!Number.isFinite(value)) continue;
+    const date = sampleDate(ss[i]);
+    if (!date) continue;
+    sums[date] = (sums[date] || 0) + value;
+    counts[date] = (counts[date] || 0) + 1;
+    if (hasSources && /watch/i.test(String(sr[i] || ""))) {
+      watchSums[date] = (watchSums[date] || 0) + value;
+      watchCounts[date] = (watchCounts[date] || 0) + 1;
+    }
+  }
+  const out = {};
+  for (const date of Object.keys(sums)) {
+    const useWatch = !!watchCounts[date];
+    const s = useWatch ? watchSums[date] : sums[date];
+    const c = useWatch ? watchCounts[date] : counts[date];
+    out[date] = Math.round((s / c) * 10) / 10;
+  }
+  return out;
+}
+
 function parseDurationSec(v) {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   const s = String(v || "").trim();
@@ -256,7 +290,10 @@ function sleepStage(category) {
   if (/清醒|awake|wake/.test(c)) return "awake";
   if (/卧床|在床|in\s*bed|inbed/.test(c)) return "inbed";
   if (/深度|deep/.test(c)) return "deep";
-  if (/快速眼动|rem/.test(c)) return "rem";
+  // 真机 Shortcuts 返回的是「快速动眼睡眠」（动眼），不是「快速眼动」（眼动）。
+  // 2026-11-13 实测：只写 /快速眼动|rem/ 时 REM 全部落到 generic，被
+  // total=深+REM+核 排除，睡眠总时长系统性少 80-125 分钟。两种字序都认。
+  if (/快速眼动|快速动眼|动眼|rem/.test(c)) return "rem";
   if (/核心|core/.test(c)) return "core";
   return "generic";
 }
@@ -485,13 +522,30 @@ export async function healthIngestSamples(env, input) {
   const hr = v.hr_sources
     ? averageBySourceDate(v.hr_values, v.hr_starts, v.hr_sources, /watch/i)
     : {};
+  const hrv = averageHrvByDate(v.hrv_values, v.hrv_starts, v.hrv_sources);
   // 睡眠不抖机灵：只要拿到了时长就归并，Source 缺失/为空由 groupSleepByNight 自己处理。
   // 之前用 v.sleep_sources 做开关，Shortcuts 一旦不返回 Source 键，整段睡眠就被丢掉。
   const sleep = sleepDurations.length
-    ? groupSleepByNight(sleepDurations, sleepStarts, sleepSources, sleepCategories)
-    : {};
+    ? groupSleepByNight(sleepDurations, sleepStarts, sleepSources, sleepCategories) : {};
+  // 睡眠只写批次里最新的 N 个夜晚。真机实测 Shortcuts 的日期过滤语义是
+  // “从 N 天前的 0 点开始”，所以最老那一晚通常只剩后半夜；半截值覆盖上一次
+  // 算出的完整值比漏一天更糟。默认 3，正好等于「每次补传最近 3 天」的要求。
+  // 历史回填时可用 env.HEALTH_SLEEP_NIGHTS 临时放宽（改回 3 即恢复保护）。
+  const nightLimit = Math.min(14, Math.max(1, Number(env.HEALTH_SLEEP_NIGHTS) || 3));
+  const sleepDates = Object.keys(sleep).sort();
+  const writableSleep = new Set(sleepDates.slice(-nightLimit));
+  diagnostics.sleep.nights = sleepDates;
+  diagnostics.sleep.nights_written = Array.from(writableSleep);
+  diagnostics.sleep.night_limit = nightLimit;
+  diagnostics.hrv = {
+    values: asArray(v.hrv_values).length,
+    starts: asArray(v.hrv_starts).length,
+    sources: asArray(v.hrv_sources).length,
+    days: Object.keys(hrv).length
+  };
   const dates = Array.from(new Set(
-    Object.keys(steps).concat(Object.keys(cal)).concat(Object.keys(hr)).concat(Object.keys(sleep))
+    Object.keys(steps).concat(Object.keys(cal)).concat(Object.keys(hr))
+      .concat(Object.keys(sleep)).concat(Object.keys(hrv))
   )).sort();
   if (!dates.length) {
     return {
@@ -507,7 +561,7 @@ export async function healthIngestSamples(env, input) {
     };
   }
   if (v.dry_run === true) {
-    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal, resting_hr: hr, sleep, diagnostics };
+    return { ok: true, dry_run: true, dates, steps, active_energy_kcal: cal, resting_hr: hr, hrv_ms: hrv, sleep, diagnostics };
   }
   const results = [];
   for (const date of dates) {
@@ -515,7 +569,8 @@ export async function healthIngestSamples(env, input) {
     if (steps[date] !== undefined) metrics.steps = steps[date];
     if (cal[date] !== undefined) metrics.active_energy_kcal = cal[date];
     if (hr[date] !== undefined) metrics.resting_hr = hr[date];
-    if (sleep[date]) {
+    if (hrv[date] !== undefined) metrics.hrv_ms = hrv[date];
+    if (sleep[date] && writableSleep.has(date)) {
       metrics.sleep_total_min = sleep[date].total_min;
       if (sleep[date].deep_min) metrics.sleep_deep_min = sleep[date].deep_min;
       if (sleep[date].rem_min) metrics.sleep_rem_min = sleep[date].rem_min;
@@ -645,24 +700,42 @@ export async function healthIngestAutoExport(env, input) {
   return Object.assign({ mapped_date: mapped.date, mapped_metrics: mapped.metrics }, r);
 }
 
+// “今天已经同步过”只认 07:00（北京）之后的写入。
+// 凌晨打开微信先跑一次不应把当天标记掉，否则早上那次真正的睡眠补传会被守卫拦住。
+export function syncedToday(updatedAt, nowMs) {
+  const t = Date.parse(String(updatedAt || ""));
+  if (!Number.isFinite(t)) return false;
+  const today = beijingDate(nowMs);
+  const guardStart = Date.parse(today + "T07:00:00+08:00");
+  return Number.isFinite(guardStart) && t >= guardStart;
+}
+
 export async function healthStatus(env, url) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const target = (url && url.searchParams && url.searchParams.get("date")) || beijingDate(Date.now() - 86400000);
   if (!isDate(target)) return { ok: false, code: "invalid_date" };
+  const nowMs = Date.now();
+  const today = beijingDate(nowMs);
   const day = await env.DB.prepare("SELECT date, updated_at FROM health_daily WHERE date=?1").bind(target).first();
   const last = await env.DB.prepare("SELECT date, updated_at FROM health_daily ORDER BY date DESC LIMIT 1").first();
+  const todayRow = await env.DB.prepare("SELECT updated_at FROM health_daily WHERE date=?1").bind(today).first();
   const ins = await env.DB.prepare(
     "SELECT id, date, summary, bullets_json, flag, model, provider, created_at FROM health_insights " +
     "WHERE date=?1 AND kind='daily' ORDER BY created_at DESC LIMIT 1"
   ).bind(target).first();
+  const synced = syncedToday(todayRow && todayRow.updated_at, nowMs);
   return {
     ok: true,
-    today: beijingDate(Date.now()),
+    today,
     target_date: target,
     needs_upload: !day,
     analysis_pending: !!day && !ins,
     last_sync_date: last ? last.date : null,
     last_sync_at: last ? last.updated_at : null,
+    // 快捷指令的每日守卫：true = 今天 07:00 后已经成功写过库，直接停止。
+    today_synced: synced,
+    today_synced_text: synced ? "yes" : "no",
+    today_sync_at: todayRow ? todayRow.updated_at : null,
     insight: ins ? normalizeStoredInsight(ins) : null
   };
 }

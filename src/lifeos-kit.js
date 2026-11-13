@@ -8,6 +8,11 @@
 
 import { deckSearch } from "./deck-search.js";
 import {
+  deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL
+} from "./document-meta.js";
+import { bjDateTime } from "./time.js";
+import { exerciseToday, exerciseLog } from "./exercise.js";
+import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
 
@@ -54,6 +59,16 @@ function s(v, max = 200000) {
 }
 function nowIso() { return new Date().toISOString().replace("T", " ").slice(0, 19); }
 
+async function sha256Text(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function dailyNoteOf(content) {
+  const m = String(content || "").match(/Inbox：[^\n]*\n\n([\s\S]*)$/);
+  return m ? m[1].trim() : String(content || "").trim();
+}
+
 async function all(env, sql, ...binds) {
   const r = await env.DB.prepare(sql).bind(...binds).all();
   return (r && r.results) || [];
@@ -83,6 +98,126 @@ function isAiGenerated(name) {
   return /分析报告|_分析|AI总索引|总结|摘要|summary/i.test(s(name));
 }
 
+// 首页唯一的一行“今天”。不调模型：0 token、稳定、每次打开都能出。
+// 有记录就说今天/昨天记了几条；没有就说上次记录多久前；再没有就从一句开始。
+export async function todayLine(env) {
+  const c = await one(env,
+    "SELECT " +
+    "SUM(CASE WHEN date(COALESCE(created_at,created), '+8 hours') = date('now','+8 hours') THEN 1 ELSE 0 END) AS today, " +
+    "SUM(CASE WHEN date(COALESCE(created_at,created), '+8 hours') = date('now','+8 hours','-1 day') THEN 1 ELSE 0 END) AS yesterday, " +
+    "COUNT(*) AS total " +
+    "FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+    "AND julianday(COALESCE(created_at,created)) >= julianday('now','-30 days')"
+  ).catch(() => null);
+  const latest = await one(env,
+    "SELECT doc_id, title, COALESCE(created_at,created) AS at, " +
+    "julianday('now') - julianday(COALESCE(created_at,created)) AS age_days " +
+    "FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+    "ORDER BY julianday(COALESCE(created_at,created)) DESC LIMIT 1"
+  ).catch(() => null);
+  const todayRows = await all(env,
+    "SELECT doc_id, title, COALESCE(created_at,created) AS at " +
+    "FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+    "AND date(COALESCE(created_at,created), '+8 hours') = date('now','+8 hours') " +
+    "ORDER BY julianday(COALESCE(created_at,created)) DESC LIMIT 5"
+  ).catch(() => []);
+
+  const today = Number(c && c.today || 0);
+  const yesterday = Number(c && c.yesterday || 0);
+  const total = Number(c && c.total || 0);
+  const title = String(latest && latest.title || "").replace(/\s+/g, " ").trim();
+  const age = Math.max(0, Math.floor(Number(latest && latest.age_days || 0)));
+  const items = (todayRows || []).map((r) => ({
+    doc_id: r.doc_id,
+    title: String(r.title || "").replace(/\s+/g, " ").trim(),
+    at: r.at,
+    time: bjDateTime(r.at).slice(11)
+  }));
+  let line;
+  if (today > 0) {
+    line = "今天 · " + today + " 条";
+  } else if (yesterday > 0) {
+    line = "昨天你记了 " + yesterday + " 条；今天从一句开始。";
+  } else if (latest) {
+    line = "上次记录是 " + Math.max(1, age) + " 天前；今天从一句开始。";
+  } else {
+    line = "今天还没有记录；从一句开始。";
+  }
+  return {
+    ok: true, line, items,
+    counts: { today, yesterday, total },
+    latest: latest ? { doc_id: latest.doc_id, title, at: latest.at, age_days: age } : null
+  };
+}
+
+// 把“今天”里的一条改掉：只允许改日常记录，保留 doc_id 和出处，不新建第二篇。
+export async function dailyUpdate(env, body) {
+  const docId = s(body.doc_id, 100).trim();
+  const text = s(body.text, 2000).trim();
+  if (!docId || !text) return fail("doc_id_and_text_required");
+  const d = await one(env,
+    "SELECT doc_id, content, source, created_at, created, recorded_at, logical_key " +
+    "FROM documents WHERE doc_id=? AND category='日常记录' AND COALESCE(deleted_at,'')=''", docId);
+  if (!d) return fail("daily_not_found", 404);
+
+  const oldNote = dailyNoteOf(d.content);
+  const recorded = d.recorded_at || d.created_at || d.created || nowIso();
+  const inboxId = String(d.logical_key || "").split("|")[1] || "";
+  const content = [
+    "# 日常记录", "",
+    "- 记录时间：" + bjDateTime(recorded) + "（北京时间）",
+    "- 来源：" + (d.source || "daily_record"),
+    "- Inbox：" + inboxId, "",
+    text, ""
+  ].join("\n");
+  const bytes = new TextEncoder().encode(content).length;
+  const sha = await sha256Text(content);
+  const now = nowIso();
+  await run(env,
+    "UPDATE documents SET title=?, content=?, body_md=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
+    "WHERE doc_id=?",
+    text.replace(/\s+/g, " ").slice(0, 28), content, content, bytes, sha, now, now, docId);
+  if (inboxId) {
+    await run(env, "UPDATE lifeos_inbox SET content=? WHERE inbox_id=?", text, inboxId).catch(() => null);
+  }
+  if (oldNote && oldNote !== text) {
+    await run(env,
+      "INSERT INTO doc_corrections (doc_id, old_text, new_text, edited_at) VALUES (?,?,?,?)",
+      docId, oldNote.slice(0, 1000), text.slice(0, 1000), now).catch(() => null);
+  }
+  return { ok: true, doc_id: docId, text };
+}
+
+export async function dailyDelete(env, body) {
+  const docId = s(body.doc_id, 100).trim();
+  if (!docId) return fail("doc_id_required");
+  const d = await one(env,
+    "SELECT doc_id, logical_key FROM documents WHERE doc_id=? AND category='日常记录' AND COALESCE(deleted_at,'')=''", docId);
+  if (!d) return fail("daily_not_found", 404);
+  const now = nowIso();
+  await run(env, "UPDATE documents SET deleted_at=? WHERE doc_id=?", now, docId);
+  const inboxId = String(d.logical_key || "").split("|")[1] || "";
+  if (inboxId) await run(env, "UPDATE lifeos_inbox SET status='deleted' WHERE inbox_id=?", inboxId).catch(() => null);
+  await run(env, "DELETE FROM fact_index WHERE doc_id=?", docId).catch(() => null);
+  return { ok: true, deleted: true, doc_id: docId };
+}
+
+// 用户点“记住这条事实”才写 fact_index；不点就只当普通日常记录。
+export async function factFromRecord(env, body) {
+  const docId = s(body.doc_id, 100).trim();
+  const text = s(body.text, 600).trim();
+  if (!docId || !text) return fail("doc_id_and_text_required");
+  const dup = await one(env, "SELECT id FROM fact_index WHERE doc_id=? LIMIT 1", docId);
+  if (dup) return { ok: true, duplicate: true, id: dup.id };
+  const now = nowIso();
+  const subject = text.replace(/\s+/g, " ").slice(0, 24);
+  const r = await run(env,
+    "INSERT INTO fact_index (subject, predicate, value, occurred_at, recorded_at, doc_id, evidence, source, created_at) " +
+    "VALUES (?,?,?,NULL,?,?,?, 'daily_record', ?)",
+    subject, "当天记录", text.slice(0, 500), now, docId, text.slice(0, 500), now);
+  return { ok: true, duplicate: false, id: r && r.meta ? r.meta.last_row_id : null };
+}
+
 export async function archiveStats(env) {
   const rows = await all(env,
     "SELECT category, COUNT(*) AS n, SUM(LENGTH(content)) AS chars, " +
@@ -95,9 +230,17 @@ export async function archiveStats(env) {
   const facts = await one(env, "SELECT COUNT(*) AS n FROM pinned_facts WHERE active=1");
   let indexed = 0;
   try { const fi = await one(env, "SELECT COUNT(*) AS n FROM fact_index"); indexed = Number(fi && fi.n || 0); } catch {}
+  const identity = await one(env,
+    "SELECT SUM(CASE WHEN canonical=1 THEN 1 ELSE 0 END) AS canonical, " +
+    "SUM(CASE WHEN canonical=0 THEN 1 ELSE 0 END) AS noncanonical, " +
+    "SUM(CASE WHEN quality_state='supplement' THEN 1 ELSE 0 END) AS supplement " +
+    "FROM documents WHERE COALESCE(deleted_at,'')=''");
   return {
     ok: true,
     total_docs: total,
+    canonical_docs: Number(identity && identity.canonical || 0),
+    noncanonical_docs: Number(identity && identity.noncanonical || 0),
+    supplement_docs: Number(identity && identity.supplement || 0),
     total_chars: chars,
     categories: rows.map((r) => ({
       name: r.category, docs: Number(r.n || 0), chars: Number(r.chars || 0),
@@ -124,6 +267,7 @@ function buildTree(files) {
         node.children.push({
           name, path: acc, file: true, doc_id: f.doc_id,
           category: f.category, chars: f.chars, updated: f.updated,
+          canonical: f.canonical !== false, layer: f.layer, quality_state: f.quality_state,
           ai_generated: isAiGenerated(name), corrected: !!f.corrected,
           occurred_at: f.occurred_at || null, recorded_at: f.recorded_at || null
         });
@@ -153,12 +297,14 @@ export async function archiveTree(env) {
   const rows = await all(env,
     "SELECT d.doc_id, d.path, d.title, d.category, LENGTH(d.content) AS chars, " +
     "COALESCE(d.updated_at,d.updated) AS updated, d.occurred_at, d.recorded_at, " +
+    "COALESCE(d.canonical,0) AS canonical, d.layer, d.quality_state, " +
     "(SELECT COUNT(*) FROM doc_corrections c WHERE c.doc_id=d.doc_id) AS corrected " +
     "FROM documents d WHERE COALESCE(d.deleted_at,'')=''");
   const files = rows.map((r) => ({
     doc_id: r.doc_id, path: r.path, title: r.title, category: r.category,
     chars: Number(r.chars || 0), updated: r.updated,
     occurred_at: r.occurred_at, recorded_at: r.recorded_at,
+    canonical: !!r.canonical, layer: r.layer, quality_state: r.quality_state,
     corrected: Number(r.corrected || 0) > 0
   }));
   return { ok: true, tree: buildTree(files), files, stats: await archiveStats(env) };
@@ -168,7 +314,8 @@ export async function archiveDoc(env, docId) {
   const d = await one(env,
     "SELECT doc_id, path, title, category, source, time_range, sha256, content, body_md, " +
     "COALESCE(created_at,created) AS created_at, COALESCE(updated_at,updated) AS updated_at, " +
-    "occurred_at, recorded_at FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
+    "occurred_at, recorded_at, logical_key, layer, authority, canonical, quality_state, batch_id, source_model " +
+    "FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
   if (!d) return fail("doc_not_found", 404);
   const corrections = await all(env,
     "SELECT id, old_text, new_text, edited_at FROM doc_corrections WHERE doc_id=? ORDER BY id", docId);
@@ -180,6 +327,9 @@ export async function archiveDoc(env, docId) {
       source: d.source, time_range: d.time_range, sha256: d.sha256,
       chars: content.length, created_at: d.created_at, updated_at: d.updated_at,
       occurred_at: d.occurred_at || null, recorded_at: d.recorded_at || null,
+      logical_key: d.logical_key, layer: d.layer, authority: d.authority,
+      canonical: !!d.canonical, quality_state: d.quality_state,
+      batch_id: d.batch_id, source_model: d.source_model,
       ai_generated: isAiGenerated(d.title), content
     },
     corrections,
@@ -214,6 +364,8 @@ export const LAYER_RULES = [
   { w: 1.45, cat: ["回忆录"], titleAny: ["分析报告", "提炼", "归纳"], note: "回忆录的派生提炼" },
   { w: 1.80, cat: ["回忆录"], note: "口述原话，一手叙事" },
   { w: 1.60, cat: ["时间线", "画像", "correction"], note: "提炼层与纠错记录" },
+  // 本人当天/最近写下的记录：短、一手、正是“记了要能问回来”的那一层。
+  { w: 1.75, cat: ["日常记录"], note: "本人日常记录" },
   { w: 1.20, titleAny: ["分析报告", "多维报告", "归纳", "总索引", "提炼", "总时间线"], note: "AI 派生报告，只作线索" },
   { w: 1.25, titleAny: ["清洗版"], pathAny: ["清洗版"], note: "微信一手记录" },
   { w: 0.90, cat: ["账单"], pathAny: ["逐笔"], note: "账单逐笔，量大噪声多" },
@@ -441,7 +593,7 @@ export async function contentSearch(env, rawQ, opts = {}) {
   //   SELECT 里的 scoreExpr（整词 ×2 → 单字 LIKE） → WHERE 的 category NOT IN → WHERE 的 LIKE
   const sql =
     "SELECT " + columns + ", (" + scoreExpr + ") AS score FROM documents " +
-    "WHERE COALESCE(deleted_at, '') = '' " +
+    "WHERE COALESCE(deleted_at, '') = '' AND " + DOC_CANONICAL_SQL + " " +
     (exclude.length
       ? "AND category NOT IN (" + exclude.map(() => "?").join(",") + ") "
       : "") +
@@ -1127,7 +1279,8 @@ async function chatTexts(env) {
 async function docsOf(env, category, limit = 3) {
   return await all(env,
     "SELECT title, content FROM documents WHERE COALESCE(deleted_at,'')='' AND category=? " +
-    "ORDER BY LENGTH(content) DESC LIMIT " + Number(limit), category);
+    "AND " + DOC_CANONICAL_SQL + " " +
+    "ORDER BY canonical DESC, LENGTH(content) DESC LIMIT " + Number(limit), category);
 }
 
 function moneyFromText(text) {
@@ -1428,7 +1581,7 @@ export async function guideGet(env) {
   // 不然同步只能猜路径，猜错就会造出第二份手册。
   const d = await one(env,
     "SELECT doc_id, title, path, content, COALESCE(updated_at, updated) AS updated_at FROM documents " +
-    "WHERE category='manual' AND COALESCE(deleted_at,'')='' ORDER BY updated_at DESC LIMIT 1");
+    "WHERE category='manual' AND COALESCE(deleted_at,'')='' ORDER BY canonical DESC, updated_at DESC LIMIT 1");
   return { ok: true, guide: d ? {
     doc_id: d.doc_id, title: d.title, path: d.path,
     content: d.content, updated_at: d.updated_at
@@ -1480,14 +1633,23 @@ export async function uploadIntake(env, body) {
   const occurred = s(body.occurred_at, 40).trim() || null;
   const recorded = s(body.recorded_at, 40).trim() || now;
   const title = path.split(/[\\/]/).pop() || path;
+  const source = s(body.source || "mobile_upload", 120);
+  const meta = await prepareMetaForInsert(env, deriveDocumentMeta({
+    doc_id: docId, path, title, category, source,
+    logical_key: body.logical_key, layer: body.layer, authority: body.authority,
+    canonical: body.canonical, quality_state: body.quality_state,
+    batch_id: body.batch_id, source_model: body.source_model,
+    supersedes_doc_id: body.supersedes_doc_id
+  }), title);
   try {
-    await run(env,
-      "INSERT INTO documents (doc_id, path, title, category, source, time_range, content, body_md, " +
-      "body_bytes, sha256, status, created, updated, created_at, updated_at, deleted_at, occurred_at, recorded_at) " +
-      "VALUES (?,?,?,?,?,?,?,?,?,?, 'active', ?,?,?,?, NULL, ?,?)",
-      docId, path, title, category, s(body.source || "mobile_upload", 120),
-      s(body.time_range || occurred || "", 80), content, content, bytes, sha256,
-      now, now, now, now, occurred, recorded);
+    // 与 /api/upload 共用同一条写入语句；旧 canonical 的归档也在里面。
+    await insertDocumentRow(env, {
+      doc_id: docId, path, title, category, source,
+      time_range: s(body.time_range || occurred || "", 80), content,
+      body_md: content, body_bytes: bytes, sha256,
+      created: now, updated: now, created_at: now, updated_at: now,
+      occurred_at: occurred, recorded_at: recorded
+    }, meta);
   } catch (e) {
     if (/UNIQUE/i.test(String(e))) return fail("path_conflict", 409, { path });
     return fail("insert_failed", 500, { detail: String(e).slice(0, 160) });
@@ -1506,7 +1668,9 @@ export async function uploadIntake(env, body) {
     taskId = r && r.meta && r.meta.last_row_id ? r.meta.last_row_id : null;
   }
   return { ok: true, doc_id: docId, bytes, occurred_at: occurred, recorded_at: recorded,
-    task_id: taskId, big_task: !!big };
+    task_id: taskId, big_task: !!big,
+    meta: { logical_key: meta.logical_key, layer: meta.layer, authority: meta.authority,
+      canonical: !!meta.canonical, quality_state: meta.quality_state, batch_id: meta.batch_id } };
 }
 
 export async function bigTasks(env) {
@@ -1686,6 +1850,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
   const q = (k) => url.searchParams.get(k) || "";
 
   try {
+    if (action === "today" && method === "GET") return ok(await todayLine(env));
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
     if (action === "doc" && method === "GET") return ok(await archiveDoc(env, q("id")));
@@ -1725,6 +1890,11 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "facts/index" && method === "GET") return ok(await factIndexList(env));
     if (action === "guide" && method === "GET") return ok(await guideGet(env));
     if (action === "ui-config/pending" && method === "POST") return ok(await uiChangeRequest(env, body));
+    if (action === "facts/from-record" && method === "POST") return ok(await factFromRecord(env, body));
+    if (action === "daily/update" && method === "POST") return ok(await dailyUpdate(env, body));
+    if (action === "daily/delete" && method === "POST") return ok(await dailyDelete(env, body));
+    if (action === "exercise/today" && method === "GET") return ok(await exerciseToday(env));
+    if (action === "exercise/log" && method === "POST") return ok(await exerciseLog(env, body));
     if (action === "facts/seed" && method === "POST") {
       const n = await factSliceSeed(env, Number(body.max || 4));
       return ok({ ok: true, added: n });

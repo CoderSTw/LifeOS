@@ -37,13 +37,20 @@ test("四个分组：编排定义与 HTML 模板逐项一致", () => {
   assert.deepEqual(declared, parsedGroups());
 });
 
-test("每个折叠面板恰好归属一个分组，含 costFold", () => {
+test("每个折叠面板恰好归属一个分组，额度/成本/升级记录已合并", () => {
   const declared = declaredGroups();
   const ids = declared.flatMap((g) => g[1]);
   assert.equal(new Set(ids).size, ids.length, "有 fold 被重复分组");
   const htmlIds = parsedGroups().flatMap((g) => g.ids);
   assert.deepEqual(ids.slice().sort(), htmlIds.slice().sort(), "有 fold 没被编进任何分组");
-  assert.ok(htmlIds.includes("costFold"), "今日成本曾因不在 PANEL_DEFS 里而没被重排");
+  assert.ok(htmlIds.includes("quotaFold"));
+  assert.ok(!htmlIds.includes("costFold"), "今日成本已并入模型额度");
+  assert.ok(!htmlIds.includes("freeQuotaFold"), "免费额度已并入模型额度");
+  assert.ok(!htmlIds.includes("logFold"), "升级记录已移入使用说明");
+  const html = drawerHtml();
+  assert.match(html, /id="costBox"/);
+  assert.match(html, /id="quotaList"/);
+  assert.doesNotMatch(html, /id="freeQuotaBox"/);
 });
 
 test("applyPanels 连分组标题一起重排，不是只 appendChild fold", () => {

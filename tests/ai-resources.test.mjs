@@ -8,7 +8,7 @@ import {
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
 import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
-import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples } from "../src/health.js";
+import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples, syncedToday } from "../src/health.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -368,6 +368,15 @@ t("单个指标够 7 天时只给这个指标算均值", () => {
   );
   assert.ok(f.bullets.some((x) => x.indexOf("睡眠") >= 0 && x.indexOf("28 日均值") >= 0), "睡眠够 7 天却没有均值对比");
   assert.ok(!f.bullets.some((x) => x.indexOf("步数") >= 0 && x.indexOf("28 日均值") >= 0), "步数不够 7 天却算了均值");
+});
+
+t("每日守卫只认当天 07:00 之后的同步", () => {
+  const now = Date.parse("2026-11-14T07:30:00+08:00");
+  assert.equal(syncedToday("2026-11-14T07:00:00+08:00", now), true);
+  assert.equal(syncedToday("2026-11-14T06:59:59+08:00", now), false, "凌晨那次不能把今天标记掉");
+  assert.equal(syncedToday("2026-11-13T23:00:00+08:00", now), false, "昨天的不算今天");
+  assert.equal(syncedToday(null, now), false);
+  assert.equal(syncedToday("", now), false);
 });
 
 t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {

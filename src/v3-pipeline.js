@@ -132,6 +132,7 @@ export async function recordUtterance(env, args = {}) {
     catch (e) { docError = String(e).slice(0, 160); }
     return { ok: true, duplicate: true, inbox_id: dup.inbox_id, status: dup.status,
       received_at: dup.received_at, raw_state: "saved", op: idemKey,
+      record_kind: args.recordKind || null,
       doc_id: doc && doc.doc_id || null, doc_error: docError };
   }
 
@@ -141,9 +142,10 @@ export async function recordUtterance(env, args = {}) {
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO lifeos_inbox (inbox_id, content, source_platform, client_created_at, " +
-        "received_at, status, idempotency_key, content_hash, raw_state) " +
-        "VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,'saved')"
-      ).bind(inboxId, content, source, args.occurredAt || null, now, idemKey, contentHash),
+        "received_at, status, idempotency_key, content_hash, raw_state, record_kind, record_date) " +
+        "VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,'saved',?8,?9)"
+      ).bind(inboxId, content, source, args.occurredAt || null, now, idemKey, contentHash,
+        args.recordKind || null, args.recordDate || null),
       // 会话流水：让「说过什么」在别的设备上也看得到（Phase 3）
       env.DB.prepare(
         "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, " +
@@ -177,6 +179,7 @@ export async function recordUtterance(env, args = {}) {
   catch (e) { docError = String(e).slice(0, 160); }
   return { ok: true, duplicate: false, inbox_id: inboxId, status: "pending",
     received_at: now, raw_state: "saved", op: idemKey,
+    record_kind: args.recordKind || null,
     doc_id: doc && doc.doc_id || null, doc_error: docError };
 }
 

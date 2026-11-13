@@ -36,6 +36,20 @@ t("四类意图：任务优先于查询，问句优先于日记", () => {
   assert.equal(ruleClassify("你觉得我该不该回去读书").intent, "ask");
 });
 
+t("记录四类：往事/当下/妙想/待办", () => {
+  const a = ruleClassify("今天在排练厅过了两遍词");
+  assert.equal(a.intent, "record"); assert.equal(a.record_kind, "now");
+  const b = ruleClassify("昨天去了海底捞");
+  assert.equal(b.intent, "record"); assert.equal(b.record_kind, "past");
+  const c = ruleClassify("今天很累");
+  assert.equal(c.intent, "record"); assert.equal(c.record_kind, "now"); assert.equal(c.is_state, true);
+  const d = ruleClassify("今天想到一个点子");
+  assert.equal(d.intent, "record"); assert.equal(d.record_kind, "idea");
+  const e = ruleClassify("提醒我明天洗衣服");
+  assert.equal(e.intent, "remind"); assert.equal(e.record_kind, "todo");
+  assert.match(understandingLine(a, "今天在排练厅过了两遍词"), /记录 · 当下/);
+});
+
 t("普通知识/短写作留在聊天，不误判成查档案或任务", () => {
   assert.equal(ruleClassify("什么是量子力学").intent, "ask");
   assert.equal(ruleClassify("为什么天是蓝的").intent, "ask");
@@ -59,7 +73,7 @@ t("关键词兜底给整词，不给整句", () => {
 
 t("理解条文案是中文口径，不是英文标签", () => {
   const line = understandingLine({ intent: "query", keywords: ["母亲", "张莉"] }, "x");
-  assert.match(line, /^查档案/);
+  assert.match(line, /^查询/);
   assert.match(line, /母亲/);
 });
 

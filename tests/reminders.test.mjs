@@ -58,7 +58,7 @@ t("没有明确提醒词时不抢普通陈述", () => {
 t("意图分类把提醒单独分出来", () => {
   assert.equal(ruleClassify("提醒我明天洗衣服").intent, "remind");
   assert.equal(ruleClassify("明天要下雨").intent, "record");
-  assert.match(understandingLine({ intent: "remind", reminder: { whenLabel: "明天 11-11" } }), /记提醒/);
+  assert.match(understandingLine({ intent: "remind", reminder: { whenLabel: "明天 11-11" } }), /记录 · 待办/);
 });
 
 t("取消候选能取到标题", () => {

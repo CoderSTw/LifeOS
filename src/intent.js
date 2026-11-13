@@ -19,16 +19,31 @@
 
 import { maskForRouter } from "./redact.js";
 import { parseReminder } from "./reminders.js";
+import { beijingDate } from "./health.js";
 
 export const INTENTS = ["query", "record", "ask", "task", "remind"];
 
 export const INTENT_LABELS = {
-  query: "查档案",
-  record: "记一笔",
-  ask: "聊观点",
-  task: "派任务",
-  remind: "记提醒"
+  query: "查询",
+  record: "记录",
+  ask: "问答",
+  task: "问答 · 执行",
+  remind: "记录 · 待办"
 };
+
+const IDEA_RE = /(我突然想到|我想到|想到|我觉得|我认为|我感觉|我意识到|我发现|原来|也许|或许|如果|是不是|应该|可能|我有个想法|一个想法|点子|复盘|反思)/;
+const PAST_RE = /(昨天|前天|上周|上个月|去年|前年|大学时|小时候|当时|后来|那年|20\d{2}年|20\d{2}[-/])/;
+const STATE_RE = /(很累|累|困|疲惫|没劲|烦|焦虑|难受|心情|状态|压力|失眠|睡不好|身体不舒服|不舒服)/;
+const RECORD_LABELS = { past: "往事", now: "当下", idea: "妙想", todo: "待办" };
+
+export function detectRecordKind(text, nowMs = Date.now()) {
+  const s = String(text || "");
+  const today = beijingDate(nowMs);
+  const state = STATE_RE.test(s);
+  if (IDEA_RE.test(s)) return { kind: "idea", date: today, state };
+  if (PAST_RE.test(s)) return { kind: "past", date: today, state };
+  return { kind: "now", date: today, state };
+}
 
 // ---------------- 规范化 ----------------
 // 去掉首尾空白、全角空格、连续空行、中文引号外壳。
@@ -86,10 +101,11 @@ const RECORD_MARK_RE = [
 
 export function ruleClassify(text) {
   const rawText = String(text || "");
+  const rk = detectRecordKind(rawText);
   // 明确说“提醒我/别忘了/记得要”的，先走待办；不要让“的事/那段”把它抢成查询。
   const rem = parseReminder(rawText);
   if (rem.matched) {
-    return { intent: "remind", confidence: 0.92, reminder: rem, why: { remind: true } };
+    return { intent: "remind", confidence: 0.92, reminder: rem, record_kind: "todo", record_date: rem.today, is_state: false, why: { remind: true } };
   }
   // 纯应答/笑声：不该落库、也不该叫模型（实测「哈哈哈」曾花 8 秒还存了一条）
   const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(rawText.trim());
@@ -98,7 +114,7 @@ export function ruleClassify(text) {
   const nounQuery = /(的事|的经历|的故事|的情况|的过程|的时候|那段|那次|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
 
   const disclose = /(发给|转给|告诉|导出|截图|打印)/.test(String(text||"")) && /(电话|号码|身份证|银行卡|地址|住址|照片|聊天记录|体检报告|病历)/.test(String(text||""));
-  if (noise) return { intent: "record", confidence: 0.99, noise: true, why: { noise: true } };
+  if (noise) return { intent: "record", confidence: 0.99, noise: true, record_kind: rk.kind, record_date: rk.date, is_state: rk.state, why: { noise: true } };
   if (nounQuery) return { intent: "query", confidence: 0.86, why: { nounQuery: true } };
   if (disclose) return { intent: "query", confidence: 0.9, needs_confirm: true, why: { disclose: true } };
   const s = String(text || "");
@@ -144,7 +160,7 @@ export function ruleClassify(text) {
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
   else if (intent === "query" || intent === "ask") confidence = 0.72;
 
-  return { intent, confidence, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, task: hits[0] === "task" } };
+  return { intent, confidence, record_kind: intent === "record" ? rk.kind : undefined, record_date: intent === "record" ? rk.date : undefined, is_state: intent === "record" ? rk.state : undefined, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, task: hits[0] === "task" } };
 }
 
 // ---------------- 免费模型的分类提示词 ----------------
@@ -222,6 +238,9 @@ export async function classifyIntent(env, text, opts = {}) {
     rewritten: "",
     source: "rule",
     confidence: rule.confidence,
+    record_kind: rule.record_kind,
+    record_date: rule.record_date,
+    is_state: rule.is_state,
     model: null,
     ms: 0
   };
@@ -282,6 +301,9 @@ export async function classifyIntent(env, text, opts = {}) {
   }
   const out = {
     intent: String(j.intent),
+    record_kind: j.intent === "remind" ? "todo" : (rule.record_kind || (j.intent === "record" ? "now" : undefined)),
+    record_date: rule.record_date || ((j.intent === "record" || j.intent === "remind") ? beijingDate(Date.now()) : undefined),
+    is_state: j.intent === "record" ? !!rule.is_state : false,
     keywords: Array.from(new Set(kws.concat(fallbackKeywords(normalized)))).slice(0, 6),
     rewritten: String(j.rewritten || "").slice(0, 400),
     source: "model",
@@ -302,13 +324,16 @@ export function understandingLine(c, text) {
   if (c.intent === "remind") {
     const r = c.reminder || {};
     const topic = r.whenLabel || r.title || r.ask || "";
-    return topic ? "记提醒 · " + topic : "记提醒";
+    return topic ? "记录 · 待办 · " + topic : "记录 · 待办";
+  }
+  if (c.intent === "record") {
+    return "记录 · " + (RECORD_LABELS[c.record_kind] || "当下");
   }
   const topic = c.rewritten || (kw ? "关键词：" + kw : "");
-  const head = c.intent === "query" ? "查档案"
-    : c.intent === "record" ? "记下来"
-    : c.intent === "ask" ? "聊天，不翻档案"
-    : "当成任务，交电脑执行";
+  const head = c.intent === "query" ? "查询"
+    : c.intent === "ask" ? "问答"
+    : c.intent === "remind" ? "记录 · 待办"
+    : "问答 · 执行";
   return topic ? head + " · " + topic : head;
 }
 

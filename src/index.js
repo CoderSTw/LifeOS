@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt } from "./lifeos-kit.js";
+import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
@@ -27,7 +27,8 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
-import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples } from "./health.js";
+import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, beijingDate } from "./health.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -5399,6 +5400,30 @@ function chatHistoryForModel(value, current) {
   return out;
 }
 
+// 记录四类的派生：妙想进想法库；往事/当下的事件进候选事实；纯状态只做观察。
+async function applyRecordArtifacts(env, { content, recordKind, recordDate, inboxId, isState }) {
+  const rk = recordKind || "now";
+  let out = null;
+  let status = "organized", needs = 0;
+  if (rk === "idea") {
+    out = await saveIdea(env, { content, date: recordDate, inboxId });
+  } else if (rk === "past" || rk === "now") {
+    if (isState || isStateText(content)) {
+      out = await saveObservation(env, { content, date: recordDate, inboxId });
+    } else {
+      out = await createFactCandidate(env, { content, date: recordDate, kind: rk, inboxId });
+      status = "awaiting_user"; needs = 1;
+    }
+  }
+  // 已经按四类派生过，就不再让 10 分钟 Inbox 整理器重复处理。
+  try {
+    await env.DB.prepare(
+      "UPDATE lifeos_inbox SET status=?1, processed_at=?2, needs_user_action=?3 WHERE inbox_id=?4"
+    ).bind(status, new Date().toISOString(), needs, inboxId).run();
+  } catch {}
+  return out;
+}
+
 // 提醒：明确的“取消/删掉 + 标题”先查库；找不到就继续走普通对话，不吞消息。
 async function tryCancelReminder(env, content) {
   const c = parseCancelCandidate(content);
@@ -5418,20 +5443,39 @@ async function handleReminder(env, cls, content, understanding) {
     return { ok: false, type: "remind", intent: "remind", understanding, error: "not_a_reminder",
       answer: "这句我没找到明确的提醒内容，可以说“提醒我明天洗衣服”。" };
   }
+  let inbox = null;
+  try {
+    inbox = await recordUtterance(env, {
+      content, source: "mobile_chat_remind", recordKind: "todo", recordDate: rem.today
+    });
+  } catch { /* 原话保存失败不阻断待办 */ }
   if (rem.needsTitle || rem.needsDate || rem.ambiguous || rem.past) {
+    try {
+      if (inbox && inbox.inbox_id) await env.DB.prepare(
+        "UPDATE lifeos_inbox SET status='awaiting_user', needs_user_action=1 WHERE inbox_id=?1"
+      ).bind(inbox.inbox_id).run();
+    } catch {}
     return { ok: true, type: "remind", intent: "remind", understanding,
+      record_kind: "todo", inbox_id: inbox && inbox.inbox_id || null,
       need: rem.needsTitle ? "title" : "date", ask: rem.ask, answer: rem.ask };
   }
   const r = await createReminder(env, {
-    title: rem.title, dueDate: rem.dueDate, dueTime: rem.dueTime, rawText: content
+    title: rem.title, dueDate: rem.dueDate, dueTime: rem.dueTime, rawText: content,
+    sourceInboxId: inbox && inbox.inbox_id
   });
   if (!r.ok) {
     return { ok: false, type: "remind", intent: "remind", understanding, error: r.code,
       answer: "待办没存上，再发一次试试。" };
   }
+  try {
+    if (inbox && inbox.inbox_id) await env.DB.prepare(
+      "UPDATE lifeos_inbox SET status='organized', processed_at=?1, needs_user_action=0 WHERE inbox_id=?2"
+    ).bind(new Date().toISOString(), inbox.inbox_id).run();
+  } catch {}
   const when = formatReminderWhen(r.reminder.due_date, r.reminder.due_time, rem.today);
   return {
     ok: true, type: "remind", intent: "remind", understanding,
+    record_kind: "todo", inbox_id: inbox && inbox.inbox_id || null,
     duplicate: !!r.duplicate, reminder: r.reminder,
     answer: r.duplicate
       ? "已经有一条同样的待办：" + when + " · " + r.reminder.title
@@ -5501,16 +5545,20 @@ async function aiChatStream(request, env) {
   if (cls.intent === "record") {
     // Phase 1 写入流水线：原话 + 幂等键一次性落 inbox（L0），
     // L1 抽取交给每 10 分钟一次的云端整理器，绝不在用户这一句里同步等模型。
+    const rk = cls.record_kind || "now";
+    const rdate = cls.record_date || beijingDate(Date.now());
     const rec = await recordUtterance(env, {
       content, source: "mobile_chat", operationId: parsed.value.operation_id,
-      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id
+      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id,
+      recordKind: rk, recordDate: rdate
     });
     if (!rec.ok) {
       return quick({ ok: false, type: "record", intent: "record", error: rec.code || "record_failed",
         msg: "这条没能存进去，请重发一次。", detail: String(rec.detail || "").slice(0, 200) });
     }
+    await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
     return quick({
-      ok: true, type: "record", intent: "record", understanding,
+      ok: true, type: "record", intent: "record", understanding, record_kind: rk,
       duplicate: !!rec.duplicate, inbox_id: rec.inbox_id,
       msg: rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
@@ -5758,13 +5806,17 @@ async function aiChatRouter(request, env) {
 
   // ---------- 2) RECORD：走写入流水线（幂等 + L0 先落地）----------
   if (cls.intent === "record") {
+    const rk = cls.record_kind || "now";
+    const rdate = cls.record_date || beijingDate(Date.now());
     const rec = await recordUtterance(env, {
       content, source: "api_chat", operationId: parsed.value.operation_id,
-      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id
+      occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id,
+      recordKind: rk, recordDate: rdate
     });
     if (!rec.ok) return err(rec.code || "record_failed", 500, { detail: rec.detail || "" });
+    await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
     return json({
-      ok: true, type: "record", intent: "record", understanding,
+      ok: true, type: "record", intent: "record", understanding, record_kind: rk,
       msg: rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
         : (rec.buffered
@@ -6672,6 +6724,19 @@ async function handleRequest(request, env, requestId) {
         console.log("quote_import_error", String(e && e.stack || e).slice(0, 500));
         return json({ ok: false, error: "quote_import_failed", detail: String(e).slice(0, 300) }, 500);
       }
+    }
+    if (path === "/api/records/reclassify" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await reclassifyRecord(env, { inboxId: b.value.inbox_id, kind: b.value.record_kind }));
+    }
+    if (path === "/api/cards" && method === "GET") {
+      return json(await confirmList(env, url.searchParams.get("status") || "pending"));
+    }
+    if (path === "/api/cards" && method === "POST") {
+      const b = await readJsonBody(request);
+      if (!b.ok) return err("invalid_json", 400);
+      return json(await confirmDecide(env, b.value));
     }
     if (path === "/api/reminders/today" && method === "GET") {
       return json(await todayReminders(env, url.searchParams.get("date")));

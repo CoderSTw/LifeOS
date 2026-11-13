@@ -42,7 +42,8 @@ function schema() {
     );
     CREATE TABLE lifeos_inbox (
       inbox_id TEXT PRIMARY KEY, content TEXT, source_platform TEXT, client_created_at TEXT,
-      received_at TEXT, status TEXT, idempotency_key TEXT UNIQUE, content_hash TEXT, raw_state TEXT
+      received_at TEXT, status TEXT, idempotency_key TEXT UNIQUE, content_hash TEXT, raw_state TEXT,
+      record_kind TEXT, record_date TEXT
     );
     CREATE TABLE chat_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, content TEXT, model_used TEXT,

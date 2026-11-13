@@ -18,6 +18,7 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
+import { listRecentIdeas, latestObservation, reclassifyRecord } from "./records.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
@@ -1203,6 +1204,28 @@ export async function confirmDecide(env, body) {
     return { ok: true, rejected: true };
   }
 
+  // 记录候选事实：确认/修改后写入结构化索引；不是（reject）走上面。
+  if (c.kind === "record_fact") {
+    if (action !== "accept" && action !== "edit") return fail("unsupported_action", 400);
+    let ctx = {};
+    try { ctx = JSON.parse(c.context_text || "{}"); } catch {}
+    const value = (action === "edit" ? s(body.edit, 1000).trim() : s(c.original_text || c.ai_claim, 1000).trim());
+    if (!value) return fail("edit_required");
+    const kindLabel = ctx.record_kind === "past" ? "往事" : "当下";
+    const occurred = ctx.record_kind === "now" ? (ctx.record_date || null) : null;
+    try {
+      await run(env,
+        "INSERT INTO fact_index (subject, predicate, value, occurred_at, recorded_at, doc_id, evidence, source) " +
+        "VALUES (?,?,?,?,?,?,?,?)",
+        "我", "记录确认（" + kindLabel + "）", value, occurred, nowIso(),
+        c.doc_id || null, String(c.original_text || "").slice(0, 500), "record_confirm");
+    } catch {}
+    await run(env, "UPDATE confirm_cards SET status='accepted', decided_at=?, user_edit=? WHERE id=?",
+      nowIso(), value, id);
+    await confirmSeed(env);
+    return { ok: true, accepted: true, indexed: true, note: "已写入结构化索引（记录确认）" };
+  }
+
   // 「对」到底断言了什么，必须按 kind 解析——绝不能把 ai_claim 里的界面文案
   // 当成事实值（旧版就这样把小抄写成了「这条还准吗？」）。
   // Owner 2026-11-05 决定：确认卡不再写 pinned_facts，只写 fact_index。
@@ -1857,6 +1880,8 @@ export async function todaySummary(env, date) {
   let quote = { ok: false }, health = { ok: false }, exercise = { ok: false };
   let reminders = { ok: false, todos: [], total: 0 };
   let cards = { ok: false, cards: [], counts: [] };
+  let ideas = { ok: false, ideas: [] };
+  let state = null;
   let cron = null;
   const jobs = [
     quoteOfDay(env, d).then((x) => { quote = x; }).catch(() => {}),
@@ -1864,6 +1889,8 @@ export async function todaySummary(env, date) {
     exerciseYesterday(env).then((x) => { exercise = x; }).catch(() => {}),
     todayReminders(env, d).then((x) => { reminders = x; }).catch(() => {}),
     confirmList(env, "pending").then((x) => { cards = x; }).catch(() => {}),
+    listRecentIdeas(env, 3).then((x) => { ideas = x; }).catch(() => {}),
+    latestObservation(env, d).then((x) => { state = x; }).catch(() => {}),
     one(env, "SELECT scheduled_for, ok, inbox_done, error FROM lifeos_cron_run WHERE cron='*/10 * * * *' ORDER BY scheduled_for DESC LIMIT 1")
       .then((x) => { cron = x || null; }).catch(() => {})
   ];
@@ -1879,6 +1906,8 @@ export async function todaySummary(env, date) {
     todo_total: Number((reminders && reminders.total) || 0),
     cards: cardRows,
     card_total: Number((pendingCount && pendingCount.n) || cardRows.length),
+    ideas: (ideas && ideas.ideas) || [],
+    state: state || null,
     exercise,
     cron: cron ? {
       at: cron.scheduled_for || null,
@@ -1913,6 +1942,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     if (action === "quotes/today" && method === "GET") return ok(await quoteOfDay(env, q("date")));
     if (action === "quotes/import" && method === "POST") return ok(await importQuotes(env, body.text));
+    if (action === "ideas/recent" && method === "GET") return ok(await listRecentIdeas(env, q("limit") || 3));
+    if (action === "records/reclassify" && method === "POST") {
+      return ok(await reclassifyRecord(env, { inboxId: body.inbox_id, kind: body.record_kind }));
+    }
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
     if (action === "doc" && method === "GET") return ok(await archiveDoc(env, q("id")));

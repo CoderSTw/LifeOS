@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T22:00Z";
+export const MOBILE_BUILD = "2026-11-13T23:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -787,6 +787,11 @@ body.today-open .top{display:none}
 .tcard-w{font-size:11px;color:var(--ink3);margin-top:2px}
 .tcard-a{display:flex;gap:7px;margin-top:7px}
 .texercise{font-size:13.5px;color:var(--ink2);line-height:1.6}
+.tstate{font-size:12px;color:var(--ink3);margin-top:6px}
+.idea{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.idea:last-child{border-bottom:0;padding-bottom:0}
+.itext{flex:1;font-size:13.5px;color:var(--ink2);line-height:1.5}
+.idate{flex:0 0 auto;font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
 .tstatus{display:flex;align-items:center;gap:7px;color:var(--ink3);font-size:11.5px;padding:14px 0 4px}
 .tstatus .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
 .tstatus .dot.bad{background:var(--red)}
@@ -899,6 +904,7 @@ body.today-open .top{display:none}
       <div class="tsec-h"><span class="tlabel">健康</span><span class="tmeta" id="thealthMeta"></span></div>
       <div class="tstats" id="thealthStats">加载中…</div>
       <div class="tanalysis" id="thealthAnalysis"></div>
+      <div class="tstate" id="tstate" hidden></div>
     </div>
     <div class="tsec">
       <div class="tsec-h"><span class="tlabel">今日待办</span><span class="tbadge" id="ttodoBadge">0</span></div>
@@ -915,6 +921,10 @@ body.today-open .top{display:none}
     <div class="tsec" id="texerciseSec">
       <div class="tsec-h"><span class="tlabel">运动</span><span class="tmeta">昨天</span></div>
       <div class="texercise" id="texercise"></div>
+    </div>
+    <div class="tsec" id="tideasSec" hidden>
+      <div class="tsec-h"><span class="tlabel">最近妙想</span><span class="tmeta">最近 3 条</span></div>
+      <div id="tideas"></div>
     </div>
     <div class="tstatus" id="tstatus"></div>
   </div>
@@ -1699,7 +1709,8 @@ body.today-open .top{display:none}
 
   // 理解条：每条回答上面先说「我把它当成什么」，判错了当场点回来。
   // 参照 ChatGPT / Claude 的意图回显，加上「一处可点 = 一次纠正」的最小闭环。
-  var INTENT_RETRY = { query: '查档案', record: '记一笔', ask: '聊观点', task: '派任务' };
+  var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答', task: '执行' };
+  var RECORD_RETRY = { past: '往事', now: '当下', idea: '妙想', todo: '待办' };
   function addAi(text, sources, meta, noSave, info) {
     hideEmpty();
     var row = el('div', 'msg ai');
@@ -1717,6 +1728,31 @@ body.today-open .top{display:none}
           x.className = 'und-tag';
         });
         tag.className = 'und-tag on';
+        if (info.recordKind && info.inboxId) {
+          Object.keys(RECORD_RETRY).forEach(function (k) {
+            if (und.querySelector('[data-k=' + k + ']')) return;
+            var t2 = el('span', 'und-tag', '改成' + RECORD_RETRY[k]);
+            t2.setAttribute('data-k', k);
+            t2.addEventListener('click', function () {
+              kit('records/reclassify', { method: 'POST', body: JSON.stringify({ inbox_id: info.inboxId, record_kind: k }) })
+                .then(function (r) {
+                  if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
+                  if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
+                  info.recordKind = r.record_kind;
+                  tag.textContent = '我理解成：' + (r.understanding || ('记录 · ' + RECORD_RETRY[k]));
+                  Array.prototype.forEach.call(und.querySelectorAll('.und-tag'), function (x) {
+                    if (x !== tag && x.parentNode) x.parentNode.removeChild(x);
+                  });
+                  tag.className = 'und-tag';
+                  setConn(r.message || '已重新处理');
+                  tLoad();
+                })
+                .catch(function () { setConn('改判失败，稍后再试'); });
+            });
+            und.appendChild(t2);
+          });
+          return;
+        }
         ['query', 'ask', 'record', 'task'].forEach(function (iv) {
           if (und.querySelector('[data-i=' + iv + ']')) return;
           var t2 = el('span', 'und-tag', '改成' + INTENT_RETRY[iv]);
@@ -1944,9 +1980,12 @@ body.today-open .top{display:none}
       setBusy(false);
       hideTyping();
       if (d.type === 'record') {
-        if (d.doc_id) addRecordNote(d.msg || '已记住；明天可以直接问回来。', d.doc_id, text);
-        else addNote(d.msg || '已存入云端起居注。');
+        addAi(d.msg || '已记下。', [], '', false, {
+          understanding: d.understanding, question: text,
+          recordKind: d.record_kind, inboxId: d.inbox_id
+        });
         loadToday();
+        tLoad();
         pushSession();
         return;
       }
@@ -1963,6 +2002,7 @@ body.today-open .top{display:none}
         if (d.retrieval_tier === 'deck') meta += ' · 出处来自索引';
       }
       var info = { understanding: d.understanding, question: text,
+        recordKind: d.record_kind, inboxId: d.inbox_id,
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
         plan: d.plan || '', task_id: d.task_id || 0 };
       addAi(d.answer || '（没有生成内容）', d.sources, meta, false, info);
@@ -4187,8 +4227,8 @@ body.today-open .top{display:none}
       })
       .catch(function () { setConn('待办没完成，稍后再试'); });
   }
-  function tDecideCard(id, action, row) {
-    post('cards', { id: id, action: action })
+  function tDecideCard(id, action, row, edit) {
+    post('cards', { id: id, action: action, edit: edit || '' })
       .then(function () {
         if (row && row.parentNode) row.parentNode.removeChild(row);
         var n = Math.max(0, Number($('tcardBadge').textContent || 0) - 1);
@@ -4230,6 +4270,11 @@ body.today-open .top{display:none}
       a.appendChild(el('span', 'ttier plain', '● 读取失败'));
       a.appendChild(document.createTextNode(' 健康数据暂时读不到，稍后再试。'));
     }
+
+    var obs = d.state && d.state.content ? String(d.state.content) : '';
+    var stline = $('tstate');
+    stline.hidden = !obs;
+    stline.textContent = obs ? ('今天记了：' + obs.slice(0, 80)) : '';
 
     var list = d.todos || [];
     var total = Number(d.todo_total || list.length);
@@ -4273,15 +4318,19 @@ body.today-open .top{display:none}
       var row = el('div', 'tcard');
       row.appendChild(el('div', 'tcard-q', String(c.ai_claim || c.original_text || '待确认').slice(0, 90)));
       var src = tBaseName(c.doc_path);
-      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src) : (c.kind === 'user_report' ? '你标记了不对' : '待确认')));
+      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src) : (c.kind === 'record_fact' ? '来自记录 · 待确认' : (c.kind === 'user_report' ? '你标记了不对' : '待确认'))));
       var aa = el('div', 'tcard-a');
       var ok = el('button', 'mini-btn on', '确认'); ok.type = 'button';
       ok.onclick = function () { tDecideCard(c.id, 'accept', row); };
       var edit = el('button', 'mini-btn', '修改'); edit.type = 'button';
-      edit.onclick = tOpenCards;
-      var skip = el('button', 'mini-btn', '跳过'); skip.type = 'button';
-      skip.onclick = function () { tDecideCard(c.id, 'reject', row); };
-      aa.appendChild(ok); aa.appendChild(edit); aa.appendChild(skip);
+      edit.onclick = function () {
+        var seed = String(c.original_text || c.ai_claim || '');
+        var v = window.prompt('把这条事实改成什么？', seed);
+        if (v && v.trim()) tDecideCard(c.id, 'edit', row, v.trim());
+      };
+      var no = el('button', 'mini-btn', '不是'); no.type = 'button';
+      no.onclick = function () { tDecideCard(c.id, 'reject', row); };
+      aa.appendChild(ok); aa.appendChild(edit); aa.appendChild(no);
       row.appendChild(aa);
       cb.appendChild(row);
     });
@@ -4303,6 +4352,18 @@ body.today-open .top{display:none}
     } else {
       $('texerciseSec').hidden = true;
     }
+
+    var ideas = d.ideas || [];
+    var ib = $('tideas');
+    ib.textContent = '';
+    ideas.slice(0, 3).forEach(function (it) {
+      var row = el('div', 'idea');
+      row.appendChild(el('div', 'itext', String(it.content || '').slice(0, 80)));
+      var dtx = String(it.record_date || '').slice(5).replace('-', '/');
+      row.appendChild(el('div', 'idate', dtx));
+      ib.appendChild(row);
+    });
+    $('tideasSec').hidden = ideas.length === 0;
 
     var st = $('tstatus');
     st.textContent = '';

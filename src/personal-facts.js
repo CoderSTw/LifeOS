@@ -135,6 +135,24 @@ export function createPersonalFacts(deps) {
 
   async function birthCandidates() {
     const out = [];
+    // 0) 一页小抄（本人确认，权威最高）：V6 的 lifeos_document/lifeos_event 目前是空表，
+    //    真实出生日期就在 pinned_facts；不读它就会退回关键词检索，答出 2021 年的旧「26岁」。
+    const pf = await all(
+      "SELECT fact_key, value FROM pinned_facts WHERE active=1 " +
+      "AND (fact_key LIKE '%出生%' OR fact_key LIKE '%生日%' OR fact_key LIKE '%生于%' " +
+      "OR value LIKE '%生于%' OR value LIKE '%出生%') LIMIT 10");
+    for (const p of pf || []) {
+      const idm = /\d{6}(19\d{2}\d{4})\d{3}[\dXx]/.exec(String(p.value || ""));
+      const iso = idm ? birthFromIdNumber(idm[0]) : null;
+      const t = birthFromText(String(p.value || ""));
+      const date = (t && t.date) || iso || null;
+      if (!date) continue;
+      out.push({
+        source_table: "pinned_facts", source_id: p.fact_key, title: "一页小抄 · " + p.fact_key, date,
+        precision: (t && t.precision) || "unknown", status: "confirmed", provenance: "本人确认（一页小抄）",
+        confidence: "A", tier: "confirmed"
+      });
+    }
     // 1) 事件层（结构化优先：日期 + 精度 + 状态 + 来源）
     const evs = await all(
       "SELECT event_id, title, date, date_precision, category, status, provenance, confidence, source_ref, notes " +
@@ -168,14 +186,14 @@ export function createPersonalFacts(deps) {
         via: iso ? "身份证号派生" : "文本表述", tier: "evidence", location: e.original_location
       });
     }
-    // 3) 文档层：Clean/Raw 正文里的出生表述（作为佐证，不单独定论）
+    // 3) 文档层：真实档案在 documents.content（lifeos_document 是空壳），作为佐证不单独定论。
     const docs = await all(
-      "SELECT doc_id, title, path, substr(body_md,1,4000) body FROM lifeos_document " +
-      "WHERE deleted_at IS NULL AND body_included=1 AND (body_md LIKE '%出生于%' OR body_md LIKE '%生于 19%' OR body_md LIKE '%出生日期%') LIMIT 6");
+      "SELECT doc_id, title, path, substr(content,1,4000) body FROM documents " +
+      "WHERE COALESCE(deleted_at,'')='' AND (content LIKE '%出生于%' OR content LIKE '%生于 19%' OR content LIKE '%生于19%' OR content LIKE '%出生日期%') LIMIT 6");
     for (const d of docs || []) {
       const t = birthFromText(d.body || "");
       if (!t) continue;
-      out.push({ source_table: "lifeos_document", source_id: d.doc_id, title: d.title, date: t.date,
+      out.push({ source_table: "documents", source_id: d.doc_id, title: d.title, date: t.date,
         precision: t.precision, status: "text", provenance: "档案正文表述", tier: "text", path: d.path });
     }
     return out;
@@ -189,13 +207,14 @@ export function createPersonalFacts(deps) {
   async function answerAge(wantBirthOnly) {
     const cands = await birthCandidates();
     const searched = [
+      { table: "pinned_facts", matched: cands.filter((c) => c.source_table === "pinned_facts").length },
       { table: "lifeos_event", matched: cands.filter((c) => c.source_table === "lifeos_event").length },
       { table: "lifeos_evidence", matched: cands.filter((c) => c.source_table === "lifeos_evidence").length },
-      { table: "lifeos_document", matched: cands.filter((c) => c.source_table === "lifeos_document").length }
+      { table: "documents", matched: cands.filter((c) => c.source_table === "documents" || c.source_table === "lifeos_document").length }
     ];
     if (!cands.length) {
       return { tier: "not_found", searched, evidence: [],
-        statement: "本次在事件、证据、文档三层都没有检索到出生日期，无法给出年龄。",
+        statement: "本次在一页小抄、事件、证据、文档四层都没有检索到出生日期，无法给出年龄。",
         uncertainty: "这是「本次检索未命中」，不等于「档案里一定没有」：事件表只收录已整理条目，未整理的原始文件（扫描件、户口本、身份证）只在本地时云端查不到。",
         next: ["把出生证明/户口本扫描件导入云端（走统一写入口）", "或告诉我大致年份，我把它记进待整理"] };
     }

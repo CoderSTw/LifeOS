@@ -1,6 +1,6 @@
-// 2026-11-06 回归：设置抽屉的四个分组必须和界面编排的分组定义同步。
-// 旧版 applyPanels 只搬 fold、不搬 .set-group 标题，结果标题三连堆在前面、
-// 条目全平铺在后面；costFold 还因为不在 PANEL_DEFS 里完全没被处理。
+// 2026-11-14 设置抽屉「写死结构」回归：历史遗留面板已下线，「模型额度」升级成「每日额度」。
+// 云端「界面编排 / 模块开关」停用后，面板顺序写死在 HTML 里，不再有 applyPanels 重排、
+// 也不再产 ui_change 待确认卡。这里校验：旧入口真的没了，新「每日额度」容器齐全，废面板已隐藏。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MOBILE_HTML } from "../src/mobile-page.js";
@@ -12,49 +12,44 @@ function drawerHtml() {
   return MOBILE_HTML.slice(a, b);
 }
 
-function parsedGroups() {
-  const out = [];
-  let cur = null;
-  const re = /<div class="set-group">([^<]+)<\/div>|<div class="fold" id="([^"]+)">/g;
-  let m;
-  const html = drawerHtml();
-  while ((m = re.exec(html))) {
-    if (m[1]) { cur = { title: m[1].trim(), ids: [] }; out.push(cur); }
-    else if (m[2] && cur) cur.ids.push(m[2]);
-  }
-  return out;
-}
-
-function declaredGroups() {
-  const m = MOBILE_HTML.match(/var PANEL_GROUPS = (\[[\s\S]*?\]);/);
-  assert.ok(m, "模板里找不到 PANEL_GROUPS 定义");
-  return new Function("return " + m[1])();
-}
-
-test("四个分组：编排定义与 HTML 模板逐项一致", () => {
-  const declared = declaredGroups().map(([title, ids]) => ({ title, ids }));
-  assert.equal(declared.length, 4);
-  assert.deepEqual(declared, parsedGroups());
+test("旧的任务/模型手动入口整块不在页面里（任务只在对话+一处设置，模型不再手动选）", () => {
+  assert.doesNotMatch(MOBILE_HTML, /id="modeSheet"/, "模式选择面板必须删除");
+  assert.doesNotMatch(MOBILE_HTML, /id="btnMode"/, "手动模型/角色胶囊必须删除");
+  assert.doesNotMatch(MOBILE_HTML, /id="taskChatModal"/, "任务对话弹窗必须删除");
+  assert.doesNotMatch(MOBILE_HTML, /id="btnTasks"/, "顶栏任务队列按钮必须删除");
+  // 付费模型不应再出现在手机端可选项里
+  assert.doesNotMatch(MOBILE_HTML, /GLM-5\.3-FlashX/, "付费模型项必须删除");
 });
 
-test("每个折叠面板恰好归属一个分组，额度/成本/升级记录已合并", () => {
-  const declared = declaredGroups();
-  const ids = declared.flatMap((g) => g[1]);
-  assert.equal(new Set(ids).size, ids.length, "有 fold 被重复分组");
-  const htmlIds = parsedGroups().flatMap((g) => g.ids);
-  assert.deepEqual(ids.slice().sort(), htmlIds.slice().sort(), "有 fold 没被编进任何分组");
-  assert.ok(htmlIds.includes("quotaFold"));
-  assert.ok(!htmlIds.includes("costFold"), "今日成本已并入模型额度");
-  assert.ok(!htmlIds.includes("freeQuotaFold"), "免费额度已并入模型额度");
-  assert.ok(!htmlIds.includes("logFold"), "升级记录已移入使用说明");
+test("「模型额度」已升级为「每日额度」，四个可观测容器齐全", () => {
   const html = drawerHtml();
-  assert.match(html, /id="costBox"/);
-  assert.match(html, /id="quotaList"/);
-  assert.doesNotMatch(html, /id="freeQuotaBox"/);
+  assert.match(html, /id="quotaFold"/, "每日额度复用原 quotaFold 位置");
+  assert.match(html, /<span>每日额度<\/span>/, "标题改成每日额度");
+  ["dailyJobs", "dailyModels", "dailyIntent", "dailyInsights", "dailyRun", "dailySummary"]
+    .forEach((id) => assert.ok(html.includes('id="' + id + '"'), "缺少容器 " + id));
+  // 旧的成本/额度列表 DOM 不应再保留
+  assert.doesNotMatch(html, /id="costBox"/);
+  assert.doesNotMatch(html, /id="quotaList"/);
 });
 
-test("applyPanels 连分组标题一起重排，不是只 appendChild fold", () => {
-  assert.match(MOBILE_HTML, /GROUP_NODES\[gi\]/);
-  assert.match(MOBILE_HTML, /body\.appendChild\(title\)/);
-  assert.match(MOBILE_HTML, /body\.querySelectorAll\('\.fold'\)/);
+test("洞察/时间线/模块开关/界面编排四个面板已隐藏", () => {
+  const html = drawerHtml();
+  ["insightFold", "timelineFold", "moduleFold", "uiFold"].forEach((id) => {
+    const re = new RegExp('id="' + id + '"[^>]*style="display:none"');
+    assert.match(html, re, id + " 应被隐藏");
+  });
+});
+
+test("后台任务面板改名为「电脑任务」（任务执行唯一的 UI 入口）", () => {
+  const html = drawerHtml();
+  assert.match(html, /id="bigFold"/);
+  assert.match(html, /<span>电脑任务<\/span>/);
+  assert.doesNotMatch(html, /<span>后台任务<\/span>/);
+});
+
+test("设置分组标题仍在（常用/档案与数据/事实与洞察/界面与接入）", () => {
+  const html = drawerHtml();
+  ["常用", "档案与数据", "事实与洞察", "界面与接入"].forEach((t) => {
+    assert.match(html, new RegExp('<div class="set-group">' + t + '</div>'));
+  });
 });

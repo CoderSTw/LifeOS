@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-13T23:00Z";
+export const MOBILE_BUILD = "2026-11-14T16:10Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -54,12 +54,12 @@ export const MOBILE_HTML = String.raw`<!doctype html>
   --safe-b:env(safe-area-inset-bottom);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:var(--bg)}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:var(--bg);height:100%;overflow:hidden;overscroll-behavior:none}
 html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
   font-size:15px;line-height:1.6;
-  display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+  display:flex;flex-direction:column;height:100dvh;overflow:hidden;overscroll-behavior:none;
 }
 /* iOS 26+ Safari 状态栏/工具栏着色稳定：Safari 在"边中点内 4px"处取第一个 fixed/sticky 元素的底色。
    在右、下边各贴一条同底色 fixed 细条（大部分在屏外、肉眼不可见、不挡点击），
@@ -114,13 +114,12 @@ body{
 .icon svg{width:22px;height:22px;display:block}
 /* 对话区 */
 .chat{
-  flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
   padding:20px 16px 8px;display:flex;flex-direction:column;gap:14px;
 }
 .empty{margin:auto;text-align:center;color:var(--ink3);padding:40px 24px}
 .empty .t{font-size:15px;color:var(--ink2);margin:0}
 .empty .brand{width:54px;height:54px;margin:0 auto 16px;display:block;color:var(--blue)}
-#healthNudge:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 20px 8px}
 .msg{display:flex;max-width:100%}
 .msg.user{justify-content:flex-end}
 .msg.ai{justify-content:flex-start}
@@ -173,6 +172,7 @@ body{
   color:var(--ink2);font-family:inherit;font-size:12.5px;line-height:1;padding:7px 12px;
   cursor:pointer;outline:none;white-space:nowrap;overflow:hidden;
 }
+.mc-status{color:var(--ink3);font-size:12px;letter-spacing:.02em;padding:7px 2px;user-select:none}
 .mode-chip:active{background:var(--soft)}
 .mode-chip .mc-dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
 .mode-chip .mc-dot.paid{background:var(--yellow)}
@@ -214,6 +214,11 @@ body{
   padding:3px 9px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;
 }
 .und-tag.on{background:var(--blue);color:#fff}
+/* 模块标签三色（浅淡）：查询=蓝 / 记录=绿 / 问答=琥珀 */
+.und-tag.kind-chip.query{color:#3F5BE0;background:rgba(77,107,254,.09)}
+.und-tag.kind-chip.record{color:#1E8A5B;background:rgba(34,160,107,.09)}
+.und-tag.kind-chip.ask{color:#B07A12;background:rgba(216,150,20,.12)}
+.und-tag.kind-chip.kind-task{color:#7A5AF8;background:rgba(122,90,248,.11)}
 .cite{font-size:11.5px;color:var(--ink3);margin-top:6px;cursor:pointer;text-decoration:underline dotted}
 /* 升级记录：未读小圆点 + 分类标签（类名用 ASCII，避免中文选择器的兼容麻烦） */
 .ndot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--red);
@@ -317,11 +322,19 @@ body.set-open .scrim{background:transparent}
 body.posture-cover #app{transform-origin:100% 50%}
 /* 外屏：内容列铺满整宽（不再给右轨让竖列），输入框可横向拉满 */
 body.posture-cover .main-col{flex:1 1 100%;max-width:100%}
+/* 内屏竖（较宽竖屏）顶部有一点被遮挡：补一段顶部安全区；外屏(<600)不受影响 */
+@media (min-width:600px){body.posture-cover .main-col{padding-top:calc(env(safe-area-inset-top,0px) + 44px)}}
+/* 今天页（整页覆盖，起点更靠上）顶部单独补：比聊天页再多 10px */
+@media (min-width:600px){body.posture-cover .tpage-scroll{padding-top:calc(env(safe-area-inset-top,0px) + 54px)}}
 /* 操作轨改为右下角竖排浮层：贴在输入框上方、靠右，不占内容宽度 */
 body.posture-cover .rail{
-  position:absolute;right:10px;bottom:calc(80px + var(--safe-b));z-index:15;
-  display:flex;min-width:0;flex-direction:column;align-items:center;gap:9px;padding:0;
+  position:absolute;right:16px;bottom:calc(80px + var(--safe-b));z-index:15;
+  display:flex;min-width:0;flex-direction:row-reverse;align-items:center;gap:9px;padding:0;
 }
+/* 横排顺序：row-reverse 下视觉左→右 = 刷新 / 运动 / 今天（今天最右） */
+body.posture-cover #btnToday{order:1}
+body.posture-cover #btnExercise{order:2}
+body.posture-cover #btnRefresh{order:3}
 body.posture-cover .dock{padding-left:8px;padding-right:8px}
 /* ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30） ---- */
 body.posture-cover #exPanel{
@@ -345,8 +358,10 @@ body.ex-open #btnExercise .ex-x{transform:translate(-50%,-50%) rotate(0deg);opac
 body.ex-open #btnExercise{transform:scale(1.1);box-shadow:0 0 0 1.5px rgba(77,107,254,.30),0 2px 8px rgba(77,107,254,.16);z-index:17}
 body.ex-open #btnExercise .ex-done{display:none}
 /* 其它轨钮：模糊+压暗，仍可点（点了先收起弧再执行） */
-body.posture-cover #btnRefresh,body.posture-cover #btnHealth,body.posture-cover #btnSettings{transition:filter .3s ease,opacity .3s ease}
-body.posture-cover.ex-open #btnRefresh,body.posture-cover.ex-open #btnHealth,body.posture-cover.ex-open #btnSettings{filter:blur(1.6px);opacity:.45}
+body.posture-cover #btnRefresh,body.posture-cover #btnToday{transition:filter .3s ease,opacity .3s ease}
+body.posture-cover.ex-open #btnRefresh,body.posture-cover.ex-open #btnToday{filter:blur(1.6px);opacity:.45}
+/* 进入今天页：只保留「今天」钮，刷新/运动隐藏 */
+body.posture-cover.today-open #btnRefresh,body.posture-cover.today-open #btnExercise{display:none}
 /* 弧动作钮的小文字 */
 .ex-panel .ex-btn .ex-label{position:absolute;left:50%;top:calc(100% + 3px);transform:translateX(-50%);font-size:10px;line-height:1.1;color:var(--ink2);white-space:nowrap;pointer-events:none}
 /* 点动作：数字徽标弹跳 */
@@ -393,7 +408,7 @@ body.posture-wide .drawer.left{
 body.posture-wide #setClose{display:none}
 body.posture-wide .main-col{max-width:760px;margin:0 auto}
 /* ---- 可读行宽：任何姿态下内容不满铺 ---- */
-#chat,.today,#healthNudge{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
+#chat,.today{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
 .composer{max-width:760px;margin-left:auto;margin-right:auto}
 .drawer.on{transform:translateX(0)}
 .drawer-h{
@@ -471,6 +486,8 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .task{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
 .task:last-child{border-bottom:0}
 .dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:7px;background:var(--ink3)}
+.dot.ok{background:var(--green)}.dot.warn{background:var(--yellow)}.dot.bad{background:var(--red)}
+.dq-block{margin-top:12px}.dq-h{font-size:12px;color:var(--ink3);margin:0 0 4px;letter-spacing:.02em}
 .dot.green{background:var(--green)}
 .dot.yellow{background:var(--yellow)}
 .dot.red{background:var(--red)}
@@ -741,10 +758,17 @@ body.posture-cover #btnToday{display:flex}
 body.today-open .top{display:none}
 .tpage{
   position:absolute;inset:0;background:var(--bg);z-index:14;display:flex;flex-direction:column;
-  transform:translateX(102%);visibility:hidden;
-  transition:transform .28s cubic-bezier(.22,.61,.36,1),visibility .28s;
+  visibility:hidden;clip-path:circle(0px at 50% 100%);will-change:clip-path;
+  transition:clip-path .42s var(--spring-sheet),visibility .42s;
 }
-.tpage.on{transform:translateX(0);visibility:visible}
+.tpage.on{visibility:visible}
+/* 水波晕染：贴在圆形展开边缘的一圈柔光，随半径外扩、随后淡出（不是整页变色） */
+@property --rr{syntax:'<length>';inherits:false;initial-value:0px}
+#tRipple{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:15;opacity:0;
+  background:radial-gradient(circle at var(--rx,50%) var(--ry,100%),transparent calc(var(--rr,0px) - 26px),rgba(77,107,254,.20) var(--rr,0px),transparent calc(var(--rr,0px) + 26px));
+  transition:opacity .5s ease,--rr .42s var(--spring-sheet);
+}
+#tRipple.run{opacity:1}
 .tpage-top{height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;position:relative;z-index:2;background:var(--bg)}
 .tpage-back{border:0;background:none;color:var(--ink2);font-family:inherit;font-size:13.5px;padding:6px 0;cursor:pointer;display:flex;align-items:center;gap:4px}
 .tpage-back span{font-size:18px;line-height:1;color:var(--ink3)}
@@ -804,21 +828,35 @@ body.today-open .top{display:none}
 .ltoast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .ltoast .undo-btn{border:0;background:none;color:#fff;font-family:inherit;font-size:12.5px;text-decoration:underline;padding:0;cursor:pointer}
 
+/* ===== 2026-11-14 起 UI 使用最新 Web 能力（Safari 26/27）===== */
+/* 1) corner-shape：超椭圆方角（更 Apple 的圆角） */
+.composer,.bubble,.src-card,.mode-chip,.plus-chip,.rail-btn,.ex-btn,.mini-btn,.send,.tcheck,.btn,.modal-card{corner-shape:squircle}
+/* 2) @starting-style：新消息淡入上浮 */
+.msg{transition:opacity .28s ease,transform .28s var(--spring-sheet)}
+@starting-style{.msg{opacity:0;transform:translateY(6px)}}
+/* 3) interpolate-size：折叠块高度平滑到 auto（替代 grid 0fr 技巧） */
+html{interpolate-size:allow-keywords}
+.fold-body{display:block;height:0;overflow:hidden;padding:0;interpolate-size:allow-keywords;transition:height .34s var(--spring-sheet)}
+.fold.open>.fold-body{height:auto}
+.fold-inner{padding:0 0 18px}
+/* 4) scroll-driven：消息滚出顶部时轻微虚化（不支持则原地不动） */
+@keyframes msgExitBlur{from{filter:blur(0)}to{filter:blur(1px)}}
+@supports (animation-timeline: view()){.msg{animation:msgExitBlur linear both;animation-timeline:view();animation-range:exit 0% exit 35%}}
+/* 5) field-sizing：输入框原生随字长高 */
+#input{field-sizing:content}
+/* 6) text-box-trim：按字形裁掉上下留白（先用时间/来源这类数字与拉丁文本） */
+.meta,.ti .tt{text-box-trim:trim-both;text-box-edge:text}
 </style>
 </head>
 <body>
-<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;if(w>=700){document.body.classList.add('posture-wide');return;}var sw=(window.screen&&window.screen.width)||0,sh=(window.screen&&window.screen.height)||0;var ar=(sw>0&&sh>0)?sw/sh:(w/(window.innerHeight||1));if(w>=360&&w<=599&&ar>=0.6)document.body.classList.add('posture-cover');}catch(e){}})();</script>
+<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
 
 <div class="edge-tint edge-tint-r" aria-hidden="true"></div>
 <div class="edge-tint edge-tint-b" aria-hidden="true"></div>
 
 <div id="app">
+<div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
-<header class="top">
-  <button id="btnTasks" class="icon" type="button" aria-label="任务队列">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.6" cy="7" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.6" cy="17" r="1.3" fill="currentColor" stroke="none"/></svg>
-  </button>
-</header>
 
 <div id="duoHint" role="note">
   <svg class="dh-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
@@ -854,13 +892,6 @@ body.today-open .top{display:none}
   <button id="exStripDone" class="ex-strip-done" type="button" hidden>✓ <b id="exStripDoneText"></b><span id="exStripStreak"></span></button>
 </div>
 
-<div id="healthNudge" class="today" hidden>
-  <span class="tdot" aria-hidden="true"></span>
-  <span id="healthNudgeText" style="flex:1">健康数据还没同步</span>
-  <button id="healthUploadBtn" class="mini-btn on" type="button">一键上传</button>
-  <button id="healthLaterBtn" class="mini-btn" type="button">稍后</button>
-</div>
-
 <main id="chat" class="chat">
   <div id="empty" class="empty">
     <svg class="brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
@@ -874,13 +905,7 @@ body.today-open .top{display:none}
 
 <div class="dock">
   <div class="ctrlrow">
-    <button id="btnMode" class="mode-chip" type="button" aria-haspopup="dialog">
-      <span class="mc-dot" id="modeDot"></span>
-      <span class="mc-name" id="modeModel">免费接口</span>
-      <span class="mc-sep">·</span>
-      <span id="modeMask">默契老友</span>
-      <span class="mc-caret">⌄</span>
-    </button>
+    <span class="mc-status" id="mcStatus">免费接口</span>
     <span class="spacer"></span>
     <button id="btnPlus" class="plus-chip" type="button" aria-label="更多操作" aria-haspopup="dialog">＋</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
@@ -932,7 +957,7 @@ body.today-open .top{display:none}
 </div><!-- /main-col：内容列，外屏时保持 16:9 -->
 <div class="rail">
   <button id="btnToday" class="rail-btn" type="button" aria-label="今天" title="今天">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/><circle cx="12" cy="14.5" r="1.3" fill="currentColor" stroke="none"/></svg>
     <span class="dot-badge"></span>
   </button>
   <button id="btnRefresh" class="rail-btn" type="button" aria-label="刷新" title="刷新页面">
@@ -1047,22 +1072,6 @@ body.today-open .top{display:none}
   </div>
 </div>
 
-<div id="taskChatModal" class="modal" aria-hidden="true">
-  <div class="modal-card">
-    <div class="modal-h"><span>任务对话</span><button id="taskChatClose" class="icon" type="button" aria-label="关闭">✕</button></div>
-    <div class="modal-body">
-      <p class="subtle">描述你要电脑执行的任务。DeepSeek 会先理解并给出方案，再提交到「待完成」悬赏池；电脑端领取执行后回传结果。</p>
-      <textarea id="taskChatText" rows="4" placeholder="例如：把 2026 年 1-10 月的支付宝账单按类别汇总，输出一张 Markdown 表。"></textarea>
-      <div id="taskChatStatus" class="subtle"></div>
-      <div id="taskChatPlan" class="cc-quote" style="display:none;max-height:220px;margin-top:10px"></div>
-    </div>
-    <div class="modal-foot">
-      <button id="taskChatCancel" class="btn ghost" type="button">取消</button>
-      <button id="taskChatSubmit" class="btn" type="button">生成方案并提交</button>
-    </div>
-  </div>
-</div>
-
 <div id="logModal" class="modal" aria-hidden="true">
   <div class="modal-card">
     <div class="modal-h">
@@ -1091,10 +1100,6 @@ body.today-open .top{display:none}
 
 <div id="sheetScrim" class="scrim2"></div>
 <script type="application/json" id="changelogData">__LIFEOS_CHANGELOG__</script>
-<div id="modeSheet" class="sheet" aria-hidden="true">
-  <div class="sheet-grab"></div>
-  <div id="modeSheetBody"></div>
-</div>
 <div id="plusSheet" class="sheet" aria-hidden="true">
   <div class="sheet-grab"></div>
   <div id="plusSheetBody"></div>
@@ -1122,12 +1127,17 @@ body.today-open .top{display:none}
 
     <div class="fold" id="quotaFold">
       <button class="fold-h" type="button" aria-expanded="false">
-        <span>模型额度</span>
+        <span>每日额度</span>
         <span class="caret" aria-hidden="true"></span>
       </button>
       <div class="fold-body"><div class="fold-inner">
-        <div id="costBox"><p class="quiet">加载中…</p></div>
-        <div id="quotaList" style="margin-top:4px"><p class="quiet">加载中…</p></div>
+        <p class="subtle" id="dailySummary">今天用免费额度跑了哪些「变准」的活。</p>
+        <button id="dailyRun" class="mini-btn on" type="button">跑一次</button>
+        <span id="dailyRunStatus" class="subtle"></span>
+        <div class="dq-block"><div class="dq-h">今天跑的任务</div><div id="dailyJobs"><p class="quiet">展开时加载…</p></div></div>
+        <div class="dq-block"><div class="dq-h">免费额度</div><div id="dailyModels"><p class="quiet">展开时加载…</p></div></div>
+        <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
+        <div class="dq-block"><div class="dq-h">今天产出的洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
       </div>
       </div>
     </div>
@@ -1139,7 +1149,7 @@ body.today-open .top{display:none}
       </button>
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle">每天同步昨天 + 昨晚睡眠；只做趋势、相关性和提醒，不做诊断。</p>
-        <button id="healthUpload2" class="mini-btn on" type="button">上传昨天数据</button>
+        <button id="healthUpload2" class="mini-btn on" type="button">一键上传</button>
         <div id="healthBox"><p class="quiet">加载中…</p></div>
       </div>
       </div>
@@ -1169,7 +1179,7 @@ body.today-open .top{display:none}
     </div>
 
     <div class="fold" id="bigFold">
-      <button class="fold-h" type="button" aria-expanded="false"><span>后台任务</span><span class="caret" aria-hidden="true"></span></button>
+      <button class="fold-h" type="button" aria-expanded="false"><span>电脑任务</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner"><div id="bigTasks"></div></div>
       </div>
     </div>
@@ -1181,7 +1191,7 @@ body.today-open .top{display:none}
       </div>
     </div>
 
-    <div class="fold" id="insightFold">
+    <div class="fold" id="insightFold" style="display:none">
       <button class="fold-h" type="button" aria-expanded="false"><span>模型洞察</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
         <div id="insightKinds" style="display:flex;gap:6px;flex-wrap:wrap"></div>
@@ -1192,7 +1202,7 @@ body.today-open .top{display:none}
       </div>
     </div>
 
-    <div class="fold" id="timelineFold">
+    <div class="fold" id="timelineFold" style="display:none">
       <button class="fold-h" type="button" aria-expanded="false"><span>时间线</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner"><div id="timelineBox"></div></div>
       </div>
@@ -1208,13 +1218,13 @@ body.today-open .top{display:none}
     </div>
 
     <div class="set-group">界面与接入</div>
-    <div class="fold" id="moduleFold">
+    <div class="fold" id="moduleFold" style="display:none">
       <button class="fold-h" type="button" aria-expanded="false"><span>模块开关</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner"><div id="moduleSwitches"></div></div>
       </div>
     </div>
 
-    <div class="fold" id="uiFold">
+    <div class="fold" id="uiFold" style="display:none">
       <button class="fold-h" type="button" aria-expanded="false"><span>界面编排</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle">顺序、显示、默认展开都存在云端，改完立刻生效，不用部署、不用电脑。</p>
@@ -1445,9 +1455,11 @@ body.today-open .top{display:none}
   }
   function posture() {
     var w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
-    if (w >= 700) return 'wide';                                        // 内屏横屏 / 大窗
-    if (w >= 360 && w <= 599 && screenAspect() >= 0.6) return 'cover';  // 折叠外屏（整屏或 Safari 挤窄）
-    return 'narrow';
+    var h = window.innerHeight || 1;
+    // 内屏横 / 大窗：横屏且够宽 → 独立宽栏（后续单独调）
+    if (w >= 700 && w > h) return 'wide';
+    // 其余竖屏（外屏 + 内屏竖 + 普通竖屏）统一走外屏形态：右下轨 + 左滑设置 + 满宽
+    return 'cover';
   }
   // 外屏挤窄提示：折叠态且视口明显窄于整屏（Safari 右侧控件占位）时，给一条可永久关闭的全屏指引。
   // 真机实测：整屏 screen.width=457，Safari 挤窄 innerWidth=373；全屏 PWA/扩展时两者相等 → 不提示。
@@ -1576,41 +1588,12 @@ body.today-open .top{display:none}
     document.addEventListener('touchcancel', finish, { passive: true });
   })();
 
-  // ---------- AI 模式：一枚胶囊开一个面板（模型 + 角色两节） ----------
-  // Owner 2026-11-05：五枚等权按钮「抓不住主要矛盾」。
-  // 现在的层级是：输入框（主）→ 模式胶囊（唯一的设置入口）→ ＋（低频动作）。
-  var MODELS = [
-    { v: 'auto', name: '免费接口', sub: '不花钱，优先用它', free: true },
-    { v: 'radeon-deepseek', name: 'Radeon DeepSeek-V4', sub: '免费 · 档案问答', free: true },
-    { v: 'radeon-qwen', name: 'Radeon Qwen3.8', sub: '免费 · 通用/代码', free: true },
-    { v: 'glm-5.3-flash', name: 'GLM-5.3-Flash', sub: '付费 · 主力', free: false },
-    { v: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', sub: '付费 · 备用', free: false },
-    { v: 'deepseek', name: 'DeepSeek', sub: '付费 · 长文与方案', free: false }
-  ];
-  var MASKS_UI = [
-    { v: 'default', name: '默契老友', sub: '说话直接，不客套' },
-    { v: 'analyst', name: '理智分析师', sub: '讲证据、讲逻辑' },
-    { v: 'coach', name: '心理教练', sub: '先接住情绪，再讲办法' },
-    { v: 'intimate', name: '私密教练', sub: '需要打开「私密」模块' },
-    { v: 'bazi', name: '八字命理师', sub: '需要打开「命理」模块' },
-    { v: 'clone', name: '我的口吻', sub: '照你说话的样子回' }
-  ];
-  var MODEL_VALUES = MODELS.map(function (m) { return m.v; });
-  if (MODEL_VALUES.indexOf(modelPref) < 0) modelPref = 'auto';
-
-  function findModel(v) {
-    for (var i = 0; i < MODELS.length; i++) if (MODELS[i].v === v) return MODELS[i];
-    return MODELS[0];
-  }
-  function findMask(v) {
-    for (var i = 0; i < MASKS_UI.length; i++) if (MASKS_UI[i].v === v) return MASKS_UI[i];
-    return MASKS_UI[0];
-  }
+  // ---------- AI 模式收成「自动免费池」：不再手动选模型/角色（2026-11-14 所有者决定）----------
+  // 意图判断才是主路；手动选模型既落后，又把付费模型摆到「严格免费」的产品里。
+  // 底部只留一个静态状态；发给服务端的偏好固定 auto + default。
   function renderModeChip() {
-    var m = findModel(modelPref), k = findMask(maskPref);
-    $('modeModel').textContent = m.name;
-    $('modeMask').textContent = k.name;
-    $('modeDot').className = 'mc-dot' + (m.free ? '' : ' paid');
+    var s = $('mcStatus');
+    if (s) s.textContent = '免费接口 · 自动';
   }
 
   // ---------- 底部面板（AI 模式 / ＋ 共用一套开合） ----------
@@ -1641,56 +1624,23 @@ body.today-open .top{display:none}
     return b;
   }
 
-  function openModeSheet() {
-    var body = $('modeSheetBody');
-    body.textContent = '';
-    body.appendChild(el('div', 'sheet-h', '用哪个模型'));
-    MODELS.forEach(function (m) {
-      body.appendChild(sheetRow(m.name, m.sub, function () {
-        modelPref = m.v;
-        try { localStorage.setItem(MODEL_STORE, modelPref); } catch (e) {}
-        renderModeChip();
-      }, m.v === modelPref));
-    });
-    body.appendChild(el('div', 'sheet-h', '用哪种口气'));
-    MASKS_UI.forEach(function (k) {
-      body.appendChild(sheetRow(k.name, k.sub, function () {
-        maskPref = k.v;
-        try { localStorage.setItem(MASK_STORE, maskPref); } catch (e) {}
-        renderModeChip();
-        var need = MASK_MODULE[maskPref];
-        var mods = {};
-        try { mods = JSON.parse(localStorage.getItem(MOD_STORE) || '{}') || {}; } catch (e) {}
-        if (need && !mods[need]) setConn('角色：' + k.name + '（要在「模块开关」里打开才生效）');
-      }, k.v === maskPref));
-    });
-    showSheet($('modeSheet'));
-  }
-  $('btnMode').addEventListener('click', openModeSheet);
   renderModeChip();
 
-  // ---------- 「＋」面板：低频动作收在这儿，不占主界面 ----------
+  // ---------- 「＋」面板：只留两个真正低频的动作 ----------
   function openPlusSheet() {
     var body = $('plusSheetBody');
     body.textContent = '';
     body.appendChild(sheetRow('增补文件', '选文件即入库，原文一字不改', function () {
       $('fileInput').click();
     }));
-    body.appendChild(sheetRow('任务对话', '描述要电脑做的活儿，先出方案进「待完成」', function () {
-      openTaskChat();
-    }));
-    body.appendChild(sheetRow('上一条不对', '放进「待确认」，不用解释前因后果', function () {
-      markWrong();
-    }));
     body.appendChild(sheetRow('一页小抄', '改一条核心事实，回答立刻跟着变', function () {
       openFactsModal();
-    }));
-    body.appendChild(sheetRow('任务队列', '待确认 / 待完成 / 已完成', function () {
-      openDrawer(taskDrawer); loadTasks();
     }));
     showSheet($('plusSheet'));
   }
   $('btnPlus').addEventListener('click', openPlusSheet);
+  var dailyRunBtn = $('dailyRun');
+  if (dailyRunBtn) dailyRunBtn.addEventListener('click', runDailyOnce);
 
   // ---------- 消息渲染 ----------
   function hideEmpty() {
@@ -1709,8 +1659,22 @@ body.today-open .top{display:none}
 
   // 理解条：每条回答上面先说「我把它当成什么」，判错了当场点回来。
   // 参照 ChatGPT / Claude 的意图回显，加上「一处可点 = 一次纠正」的最小闭环。
-  var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答', task: '执行' };
+  var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答', task: '任务' };
   var RECORD_RETRY = { past: '往事', now: '当下', idea: '妙想', todo: '待办' };
+  // 只做显示：把后端 intent 映射成三色模块标签（查询 / 记录·子类 / 问答）
+  function undInfo(info) {
+    var it = info.intent || '';
+    if (it === 'record' || it === 'remind' || info.recordKind) {
+      var sub = info.recordKind ? (RECORD_RETRY[info.recordKind] || '') : '';
+      return { cls: 'record', label: '记录' + (sub ? ' · ' + sub : '') };
+    }
+    if (it === 'query') return { cls: 'query', label: '查询' };
+    if (it === 'task') return { cls: 'kind-task', label: '任务' };
+    if (it === 'ask') return { cls: 'ask', label: '问答' };
+    var u = String(info.understanding || '');
+    if (/查|档案|检索|出处|哪年|什么时候|多少|谁|名字/.test(u) && !/记/.test(u)) return { cls: 'query', label: '查询' };
+    return { cls: 'ask', label: '问答' };
+  }
   function addAi(text, sources, meta, noSave, info) {
     hideEmpty();
     var row = el('div', 'msg ai');
@@ -1718,51 +1682,79 @@ body.today-open .top{display:none}
     b.appendChild(el('span', 'label', 'LifeOS'));
     info = info || {};
 
-    if (info.understanding) {
+    if (info.understanding || info.intent || info.recordKind) {
       var und = el('div', 'und');
-      var tag = el('span', 'und-tag', '我理解成：' + info.understanding);
+      var uinfo = undInfo(info);
+      var tag = el('span', 'und-tag kind-chip ' + uinfo.cls, uinfo.label);
       tag.title = '判错了？点这里换成别的做法';
       var lastQ = info.question || '';
-      tag.addEventListener('click', function () {
-        Array.prototype.forEach.call(und.querySelectorAll('.und-tag'), function (x) {
-          x.className = 'und-tag';
+      function undClear() {
+        Array.prototype.forEach.call(und.querySelectorAll('[data-opt]'), function (x) {
+          if (x.parentNode) x.parentNode.removeChild(x);
         });
-        tag.className = 'und-tag on';
-        if (info.recordKind && info.inboxId) {
-          Object.keys(RECORD_RETRY).forEach(function (k) {
-            if (und.querySelector('[data-k=' + k + ']')) return;
-            var t2 = el('span', 'und-tag', '改成' + RECORD_RETRY[k]);
-            t2.setAttribute('data-k', k);
-            t2.addEventListener('click', function () {
-              kit('records/reclassify', { method: 'POST', body: JSON.stringify({ inbox_id: info.inboxId, record_kind: k }) })
-                .then(function (r) {
-                  if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
-                  if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
-                  info.recordKind = r.record_kind;
-                  tag.textContent = '我理解成：' + (r.understanding || ('记录 · ' + RECORD_RETRY[k]));
-                  Array.prototype.forEach.call(und.querySelectorAll('.und-tag'), function (x) {
-                    if (x !== tag && x.parentNode) x.parentNode.removeChild(x);
-                  });
-                  tag.className = 'und-tag';
-                  setConn(r.message || '已重新处理');
-                  tLoad();
-                })
-                .catch(function () { setConn('改判失败，稍后再试'); });
-            });
-            und.appendChild(t2);
-          });
-          return;
+      }
+      function undOpt(label, cls, attr, onClick) {
+        var s = el('span', 'und-tag kind-chip ' + cls, label);
+        s.setAttribute('data-opt', '1');
+        s.setAttribute(attr, '1');
+        s.addEventListener('click', function (ev) { ev.stopPropagation(); onClick(); });
+        und.appendChild(s);
+      }
+      function undReclassify(k) {
+        if (info.inboxId) {
+          kit('records/reclassify', { method: 'POST', body: JSON.stringify({ inbox_id: info.inboxId, record_kind: k }) })
+            .then(function (r) {
+              if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
+              if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
+              info.recordKind = r.record_kind;
+              tag.textContent = '记录 · ' + (RECORD_RETRY[r.record_kind] || RECORD_RETRY[k] || '');
+              tag.className = 'und-tag kind-chip record';
+              undClear();
+              setConn(r.message || '已重新处理');
+              tLoad();
+            })
+            .catch(function () { setConn('改判失败，稍后再试'); });
+        } else {
+          if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
+          kit('records/commit', { method: 'POST', body: JSON.stringify({ text: lastQ, record_kind: k }) })
+            .then(function (r) {
+              if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
+              if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
+              info.recordKind = r.record_kind;
+              tag.textContent = '记录 · ' + (RECORD_RETRY[r.record_kind] || RECORD_RETRY[k] || '');
+              tag.className = 'und-tag kind-chip record';
+              undClear();
+              setConn(r.message || ('已记入 记录 · ' + (RECORD_RETRY[k] || '')));
+              tLoad();
+            })
+            .catch(function () { setConn('改判失败，稍后再试'); });
         }
-        ['query', 'ask', 'record', 'task'].forEach(function (iv) {
-          if (und.querySelector('[data-i=' + iv + ']')) return;
-          var t2 = el('span', 'und-tag', '改成' + INTENT_RETRY[iv]);
-          t2.setAttribute('data-i', iv);
-          t2.addEventListener('click', function () {
-            if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
-            handleSend(lastQ, { forceIntent: iv });
-          });
-          und.appendChild(t2);
+      }
+      function undSubtypes() {
+        undClear();
+        Object.keys(RECORD_RETRY).forEach(function (k) {
+          undOpt(RECORD_RETRY[k], 'record', 'data-k', (function (kk) {
+            return function () { undReclassify(kk); };
+          })(k));
         });
+      }
+      function undIntents() {
+        undClear();
+        var cur = uinfo.cls === 'kind-task' ? 'task' : uinfo.cls;
+        ['query', 'record', 'ask', 'task'].forEach(function (iv) {
+          if (iv === cur) return;
+          undOpt(INTENT_RETRY[iv], iv === 'task' ? 'kind-task' : iv, 'data-i', (function (v) {
+            return function () {
+              if (v === 'record') { undSubtypes(); return; }
+              if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
+              handleSend(lastQ, { forceIntent: v });
+            };
+          })(iv));
+        });
+      }
+      tag.addEventListener('click', function () {
+        if (und.querySelector('[data-opt]')) { undClear(); return; }
+        if (uinfo.cls === 'record') { undSubtypes(); } else { undIntents(); }
       });
       und.appendChild(tag);
       b.appendChild(und);
@@ -1852,11 +1844,6 @@ body.today-open .top{display:none}
       } else fb();
     };
     b.appendChild(cp);
-    // 收起了「＋」面板，但纠错入口不能丢：每条回答下面留一个很小的「不对」。
-    var wr = el('button', 'mini-btn', '不对');
-    wr.type = 'button';
-    wr.onclick = function () { markWrong(info.question || '', text || ''); };
-    b.appendChild(wr);
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
@@ -1960,7 +1947,7 @@ body.today-open .top{display:none}
 
     if (typeof textOverride !== 'string') {
       input.value = '';
-      input.style.height = 'auto';
+      if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) input.style.height = 'auto';
       syncSend();
       addUser(text);
       pendingOp = 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -1972,7 +1959,7 @@ body.today-open .top{display:none}
     streamOrApi('/m/api/ai-chat/stream', {
       method: 'POST',
       body: JSON.stringify({
-        content: text, model_preference: modelPref, mask: maskPref,
+        content: text, model_preference: 'auto', mask: 'default',
         history: historyForModel,
         session_id: sessionId, operation_id: op, force_intent: opts.forceIntent || ''
       })
@@ -1982,6 +1969,7 @@ body.today-open .top{display:none}
       if (d.type === 'record') {
         addAi(d.msg || '已记下。', [], '', false, {
           understanding: d.understanding, question: text,
+          intent: d.intent || 'record',
           recordKind: d.record_kind, inboxId: d.inbox_id
         });
         loadToday();
@@ -2002,6 +1990,7 @@ body.today-open .top{display:none}
         if (d.retrieval_tier === 'deck') meta += ' · 出处来自索引';
       }
       var info = { understanding: d.understanding, question: text,
+        intent: d.intent,
         recordKind: d.record_kind, inboxId: d.inbox_id,
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
         plan: d.plan || '', task_id: d.task_id || 0 };
@@ -2022,8 +2011,10 @@ body.today-open .top{display:none}
     }
   });
   input.addEventListener('input', function () {
-    this.style.height = 'auto';
-    this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+    if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) {
+      this.style.height = 'auto';
+      this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+    }
     syncSend();
   });
   syncSend();
@@ -2125,64 +2116,8 @@ body.today-open .top{display:none}
     return row;
   }
 
-  // ---------- 任务对话：DeepSeek 出方案 → 写入悬赏池 ----------
-  var taskChatCreatedId = 0;
-  var taskChatBusy = false;
-  function openTaskChat() {
-    taskChatCreatedId = 0; taskChatBusy = false;
-    $('taskChatText').value = '';
-    $('taskChatStatus').textContent = '';
-    $('taskChatPlan').style.display = 'none';
-    $('taskChatPlan').textContent = '';
-    var btn = $('taskChatSubmit');
-    btn.textContent = '生成方案并提交';
-    btn.disabled = false;
-    $('taskChatModal').classList.add('on');
-    $('taskChatModal').setAttribute('aria-hidden', 'false');
-    setTimeout(function () { $('taskChatText').focus(); }, 50);
-  }
-  function closeTaskChat() {
-    $('taskChatModal').classList.remove('on');
-    $('taskChatModal').setAttribute('aria-hidden', 'true');
-  }
-  $('taskChatClose').addEventListener('click', closeTaskChat);
-  $('taskChatCancel').addEventListener('click', closeTaskChat);
-  $('taskChatModal').addEventListener('click', function (e) { if (e.target === this) closeTaskChat(); });
-  $('taskChatSubmit').addEventListener('click', function () {
-    if (taskChatCreatedId) {
-      closeTaskChat();
-      openDrawer(taskDrawer);
-      setTaskTab('open');
-      loadTasks();
-      return;
-    }
-    if (taskChatBusy) return;
-    var text = ($('taskChatText').value || '').trim();
-    if (!text) { window.alert('先描述一下要让电脑做什么。'); return; }
-    taskChatBusy = true;
-    var btn = $('taskChatSubmit');
-    btn.disabled = true;
-    btn.textContent = 'DeepSeek 正在理解…';
-    $('taskChatStatus').textContent = '正在生成任务方案，请稍等…';
-    $('taskChatPlan').style.display = 'none';
-    api('/m/api/tasks/plan', { method: 'POST', body: JSON.stringify({ content: text }) })
-      .then(function (d) {
-        taskChatBusy = false;
-        btn.disabled = false;
-        taskChatCreatedId = d && d.task ? d.task.id : 0;
-        var plan = (d && d.plan) || '';
-        $('taskChatPlan').textContent = plan;
-        $('taskChatPlan').style.display = plan ? '' : 'none';
-        $('taskChatStatus').textContent = '已提交到「待完成」#' + taskChatCreatedId + '，电脑端会领取执行。';
-        btn.textContent = '去待完成查看';
-      })
-      .catch(function (e) {
-        taskChatBusy = false;
-        btn.disabled = false;
-        btn.textContent = '生成方案并提交';
-        $('taskChatStatus').textContent = '提交失败：' + ((e && e.message) || '未知错误');
-      });
-  });
+  // ---------- 任务对话弹窗已删除（2026-11-14）：要电脑做的活儿直接在对话里说，
+  // 命中交付物硬信号才建任务；任务只在设置「电脑任务」一处看。----------
 
   function decideCard(id, action, edit, supplement) {
     post('cards', {
@@ -3070,7 +3005,7 @@ body.today-open .top{display:none}
 
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
-    quotaFold: function () { loadCost(); loadQuota(); loadFreeQuotaPlan(); },
+    quotaFold: function () { loadDaily(); },
     healthFold: loadHealthReport, archiveFold: loadArchive,
     bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
@@ -3091,11 +3026,8 @@ body.today-open .top{display:none}
     });
   });
 
-  $('btnTasks').addEventListener('click', function () {
-    openDrawer(taskDrawer);
-    loadTasks();
-  });
-  $('btnTasks').addEventListener('click', function () { setTaskTab('confirm'); });
+  // 「任务队列」独立入口已删（2026-11-14）：任务只在设置「电脑任务」一处看。
+  // 原来挂在这里的两个 btnTasks 监听指向已删除的顶栏按钮，一并去掉。
 
   $('tabOpen').addEventListener('click', function () { setTaskTab('open'); });
   $('tabDone').addEventListener('click', function () { setTaskTab('done'); });
@@ -3195,6 +3127,87 @@ body.today-open .top{display:none}
     });
   }
 
+  // ---------- 每日额度：今天榨了多少免费额度、跑了哪些任务 ----------
+  function dqStatus(zh) {
+    return { ok: 'ok', partial: '部分', skipped: '跳过', error: '失败' }[zh] || zh;
+  }
+  function loadDaily() {
+    if (!activeKey) return;
+    api('/m/api/daily/status').then(function (d) {
+      d = d || {};
+      var sum = $('dailySummary');
+      if (sum) sum.textContent = d.ran_today
+        ? ('今天：' + (d.summary || '') + '（调用 ' + ((d.totals && d.totals.calls) || 0) + ' 次，写派生 ' + ((d.totals && d.totals.rows) || 0) + ' 条）')
+        : '今天还没自动跑过点「跑一次」，或等明早 06:00 自动跑。' + (d.summary ? ' ' + d.summary : '');
+      var jb = $('dailyJobs');
+      if (jb) {
+        jb.textContent = '';
+        var jobs = d.jobs || [];
+        if (!jobs.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
+        jobs.forEach(function (j) {
+          var r = el('div', 'krow');
+          r.appendChild(el('span', 'dot ' + (j.status === 'error' ? 'bad' : j.status === 'partial' ? 'warn' : 'ok')));
+          r.appendChild(el('span', 'kmain', j.job));
+          r.appendChild(el('span', 'knum', dqStatus(j.status) + ' · ' + (j.calls || 0) + ' 次' + (j.rows_written ? ' · 写 ' + j.rows_written : '')));
+          jb.appendChild(r);
+        });
+      }
+      var mb = $('dailyModels');
+      if (mb) {
+        mb.textContent = '';
+        (d.models || []).forEach(function (m) {
+          var r = el('div', 'krow');
+          r.appendChild(el('span', 'dot ' + (m.state === 'exhausted' ? 'bad' : m.state === 'limited' ? 'warn' : 'ok')));
+          var lab = m.display + (m.limit ? ('：' + m.used + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || '可用'));
+          r.appendChild(el('span', 'kmain', lab));
+          r.appendChild(el('span', 'knum', m.reset_text || ''));
+          mb.appendChild(r);
+        });
+      }
+      var ib = $('dailyIntent');
+      if (ib) {
+        ib.textContent = '';
+        if (d.intent && typeof d.intent.accuracy === 'number') {
+          var rr = el('div', 'krow');
+          rr.appendChild(el('span', 'dot ' + (d.intent.accuracy >= 85 ? 'ok' : 'warn')));
+          rr.appendChild(el('span', 'kmain', '线上样本复核 ' + d.intent.hit + '/' + d.intent.n));
+          rr.appendChild(el('span', 'knum', d.intent.accuracy + '%'));
+          ib.appendChild(rr);
+          (d.intent.miss || []).slice(0, 6).forEach(function (x) {
+            ib.appendChild(el('p', 'subtle', '「' + x.t + '」期望 ' + x.want + '，实得 ' + x.got));
+          });
+        } else {
+          ib.appendChild(el('p', 'quiet', '今天还没跑意图复核（每日 06:00 自动跑，或跑一次）。'));
+        }
+      }
+      var nb = $('dailyInsights');
+      if (nb) {
+        nb.textContent = '';
+        var ins = d.insights || {};
+        ['weekly', 'health'].forEach(function (k) {
+          var c = ins[k];
+          if (c) { var b = el('p', 'subtle', '· ' + (c.title || '') + '：' + String(c.body || '').split('\n')[0].slice(0, 60)); nb.appendChild(b); }
+        });
+        if (!ins.weekly && !ins.health) nb.appendChild(el('p', 'quiet', '还没有洞察卡。'));
+      }
+    }).catch(function (e) {
+      var s = $('dailySummary'); if (s) s.textContent = '每日额度读取失败：' + ((e && e.message) || '');
+    });
+  }
+  function runDailyOnce() {
+    if (!activeKey) return;
+    var st = $('dailyRunStatus'); if (st) st.textContent = '正在用免费额度跑一小步…';
+    var btn = $('dailyRun'); if (btn) btn.disabled = true;
+    var payload = { jobs: ['insights', 'record_extract', 'doc_digest'], budget: 8 };
+    api('/m/api/daily/run', { method: 'POST', body: JSON.stringify(payload) })
+      .then(function (r) {
+        if (btn) btn.disabled = false;
+        if (st) st.textContent = '跑完了 · 本次调用 ' + ((r && r.calls) || 0) + ' 次';
+        loadDaily();
+      })
+      .catch(function (e) { if (btn) btn.disabled = false; if (st) st.textContent = '失败：' + ((e && e.message) || ''); });
+  }
+
   // 逐个请求、回来一个刷新一个，不互相等待
   function loadQuota() {
     if (!activeKey) {
@@ -3276,29 +3289,13 @@ body.today-open .top{display:none}
     setConn('正在打开 Shortcuts…');
     window.location.href = healthShortcutUrl();
   }
-  function loadHealthStatus() {
-    if (!activeKey) return;
-    api('/m/api/health/status').then(function (d) {
-      if (!d || !d.ok) return;
-      if (!d.needs_upload) {
-        $('healthNudge').hidden = true;
-        if (d.analysis_pending) analyzeHealth();
-        return;
-      }
-      $('healthNudgeText').textContent = d.last_sync_date
-        ? ('健康数据还没同步（上次 ' + d.last_sync_date + '）')
-        : '健康数据还没同步';
-      $('healthNudge').hidden = false;
-    }).catch(function () { /* 表还没建好时不打扰 */ });
-  }
   function analyzeHealth() {
     if (healthAnalyzing) return;
     healthAnalyzing = true;
-    $('healthNudgeText').textContent = '健康数据已同步，正在生成日报…';
+    setConn('正在生成健康日报…');
     api('/m/api/health/analyze', { method: 'POST', body: JSON.stringify({}) }).then(function (d) {
       healthAnalyzing = false;
       if (d && d.ok) {
-        $('healthNudge').hidden = true;
         setConn('健康日报已生成');
         loadHealthReport();
       } else {
@@ -3318,7 +3315,7 @@ body.today-open .top{display:none}
       box.textContent = '';
       if (!d || !d.ok) { box.appendChild(el('p', 'subtle', '健康日报暂不可用。')); return; }
       if (!d.day) {
-        box.appendChild(el('p', 'subtle', '还没有健康数据。先点上面的「上传昨天数据」。'));
+        box.appendChild(el('p', 'subtle', '还没有健康数据。先点上面的「一键上传」。'));
         return;
       }
       if (!d.insight) {
@@ -3356,9 +3353,7 @@ body.today-open .top{display:none}
       box.appendChild(el('p', 'subtle', '健康日报读取失败。'));
     });
   }
-  $('healthUploadBtn').addEventListener('click', openHealthShortcut);
   $('healthUpload2').addEventListener('click', openHealthShortcut);
-  $('healthLaterBtn').addEventListener('click', function () { $('healthNudge').hidden = true; });
 
   // ---------- 运动微习惯：点一下计 1 次，停 3 秒自动存一组（2026-11-12） ----------
   // 微习惯原则：1 个就算当天达标；达标后按钮变 ✓，可继续点着加练；
@@ -3492,17 +3487,17 @@ body.today-open .top{display:none}
   });
   // ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30）+ q弹弹出 ----
   var arcPanel = $('exPanel'), btnEx = $('btnExercise'), arcOpen = false;
-  var ARC_ANG = [135, 180, 225];   // 俯卧撑(左上) / 深蹲(左) / 高抬腿(左下)
+  var ARC_ANG = [155, 110, 65];   // 逆时针转 20°：俯卧撑(左上) / 深蹲(上偏左) / 高抬腿(右上偏正)，避开右边缘被裁
   function arcLayout(final) {
     if (!btnEx || !arcPanel) return;
-    var r = btnEx.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 86;
+    var r = btnEx.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 94;
     var btns = arcPanel.querySelectorAll('.ex-btn');
     for (var i = 0; i < btns.length; i++) {
       var b = btns[i], a = ARC_ANG[i] * Math.PI / 180;
       var dx = Math.cos(a) * R, dy = -Math.sin(a) * R;
       b.style.left = cx + 'px'; b.style.top = cy + 'px';
       if (final) {
-        b.style.transform = 'translate(calc(-50% + ' + dx.toFixed(1) + 'px), calc(-50% + ' + dy.toFixed(1) + 'px)) scale(1)';
+        b.style.transform = 'translate(calc(-50% + ' + dx.toFixed(1) + 'px), calc(-50% + ' + dy.toFixed(1) + 'px)) scale(1.12)';
         b.style.transitionDelay = (i * 55) + 'ms';
       } else {
         b.style.transform = 'translate(-50%, -50%) scale(.2)';
@@ -3567,8 +3562,7 @@ body.today-open .top{display:none}
     activeKey = v;
     try { localStorage.setItem(KEY_STORE, v); } catch (e) {}
     connect();
-    loadQuota();
-    loadHealthStatus();
+    loadDaily();
     exLoad();
   });
 
@@ -3969,7 +3963,7 @@ body.today-open .top{display:none}
     }).catch(function () {});
   }
   setTimeout(showWeekly, 600);
-  loadUiConfig();
+  // 云端「界面编排」已停用：面板顺序改成写死在页面里，不再从 KV 拉配置重排（也就不再产 ui_change 卡）。
 
   // ---------- 恢复上次对话（本机） ----------
   if (chatHistory.length) {
@@ -4199,7 +4193,37 @@ body.today-open .top{display:none}
       return;
     }
     if (open) closeDrawers();
-    tpage.classList.toggle('on', !!open);
+    if (open) { try { if (typeof arcCloseFn === 'function') arcCloseFn(); } catch (e) {} }
+    // 圆形展开：以「今天」按钮为圆心，clip-path circle 展开/收回（替换原来的右侧滑入）
+    var br = btnToday.getBoundingClientRect();
+    var cx = Math.round(br.left + br.width / 2), cy = Math.round(br.top + br.height / 2);
+    var W = window.innerWidth, H = window.innerHeight;
+    var R = Math.ceil(Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy))) + 4;
+    var at = ' at ' + cx + 'px ' + cy + 'px)';
+    if (open) {
+      tpage.style.transition = 'none';
+      tpage.style.clipPath = 'circle(0px' + at;
+      tpage.classList.add('on');
+      void tpage.offsetWidth;
+      tpage.style.transition = '';
+      tpage.style.clipPath = 'circle(' + R + 'px' + at;
+      try {
+        var rp = $('tRipple');
+        if (rp) {
+          rp.style.setProperty('--rx', cx + 'px'); rp.style.setProperty('--ry', cy + 'px');
+          rp.style.setProperty('--rr', '0px');
+          rp.classList.add('run');
+          void rp.offsetWidth;
+          rp.style.setProperty('--rr', R + 'px');
+          clearTimeout(rp._t); rp._t = setTimeout(function () { rp.classList.remove('run'); }, 420);
+        }
+      } catch (e) {}
+    } else {
+      tpage.style.transition = '';
+      tpage.style.clipPath = 'circle(0px' + at;
+      tpage.classList.remove('on');
+      try { var rp2 = $('tRipple'); if (rp2) { rp2.classList.remove('run'); rp2.style.setProperty('--rr', '0px'); } } catch (e) {}
+    }
     tpage.setAttribute('aria-hidden', open ? 'false' : 'true');
     document.body.classList.toggle('today-open', !!open);
     btnToday.classList.toggle('on', !!open);
@@ -4236,11 +4260,6 @@ body.today-open .top{display:none}
       })
       .catch(function (e) { setConn('操作失败：' + ((e && e.message) || '稍后再试')); });
   }
-  function tOpenCards() {
-    openDrawer(taskDrawer);
-    setTaskTab('confirm');
-    loadTasks();
-  }
   function tRender(d) {
     d = d || {};
     var h = d.health || {};
@@ -4259,17 +4278,16 @@ body.today-open .top{display:none}
       var tier = h.tier === 'good' ? 'good' : h.tier === 'mid' ? 'mid' : h.tier === 'low' ? 'low' : 'plain';
       a.appendChild(el('span', 'ttier ' + tier, '● ' + (h.label || '数据不全')));
       a.appendChild(document.createTextNode(' ' + (h.analysis || '')));
-      if (h.sleep_missing) {
-        var up = el('button', 'mini-btn on', '一键上传');
-        up.type = 'button';
-        up.onclick = function () { openHealthShortcut(); };
-        a.appendChild(document.createTextNode(' '));
-        a.appendChild(up);
-      }
     } else {
       a.appendChild(el('span', 'ttier plain', '● 读取失败'));
       a.appendChild(document.createTextNode(' 健康数据暂时读不到，稍后再试。'));
     }
+    // 只保留手动入口：点一次 = 调「强制」快捷指令，不再自动同步。
+    var upHealth = el('button', 'mini-btn on', '一键上传');
+    upHealth.type = 'button';
+    upHealth.onclick = function () { openHealthShortcut(); };
+    a.appendChild(document.createTextNode(' '));
+    a.appendChild(upHealth);
 
     var obs = d.state && d.state.content ? String(d.state.content) : '';
     var stline = $('tstate');
@@ -4314,32 +4332,66 @@ body.today-open .top{display:none}
     $('tcardBadge').textContent = String(cardTotal);
     var cb = $('tcardList');
     cb.textContent = '';
-    cards.slice(0, 3).forEach(function (c) {
+    function buildTCard(c) {
       var row = el('div', 'tcard');
-      row.appendChild(el('div', 'tcard-q', String(c.ai_claim || c.original_text || '待确认').slice(0, 90)));
+      row.appendChild(el('div', 'tcard-q', String(c.ai_claim || c.original_text || '待确认').slice(0, 120)));
       var src = tBaseName(c.doc_path);
-      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src) : (c.kind === 'record_fact' ? '来自记录 · 待确认' : (c.kind === 'user_report' ? '你标记了不对' : '待确认'))));
+      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src)
+        : (c.kind === 'record_fact' ? '来自记录 · 待你确认'
+          : c.kind === 'user_report' ? '你说那条回答不对' : '待确认')));
       var aa = el('div', 'tcard-a');
-      var ok = el('button', 'mini-btn on', '确认'); ok.type = 'button';
-      ok.onclick = function () { tDecideCard(c.id, 'accept', row); };
-      var edit = el('button', 'mini-btn', '修改'); edit.type = 'button';
-      edit.onclick = function () {
-        var seed = String(c.original_text || c.ai_claim || '');
-        var v = window.prompt('把这条事实改成什么？', seed);
-        if (v && v.trim()) tDecideCard(c.id, 'edit', row, v.trim());
-      };
-      var no = el('button', 'mini-btn', '不是'); no.type = 'button';
-      no.onclick = function () { tDecideCard(c.id, 'reject', row); };
-      aa.appendChild(ok); aa.appendChild(edit); aa.appendChild(no);
+      if (c.kind === 'user_report') {
+        // 纠错卡：主操作是「把正确答案改掉」，不是给错答案盖章；另一个是「算了」。
+        var fix = el('button', 'mini-btn on', '改答案'); fix.type = 'button';
+        fix.onclick = function () {
+          var v = window.prompt('那条回答正确应该怎么说？', '');
+          if (v && v.trim()) tDecideCard(c.id, 'edit', row, v.trim());
+        };
+        var drop = el('button', 'mini-btn', '算了'); drop.type = 'button';
+        drop.onclick = function () { tDecideCard(c.id, 'reject', row); };
+        aa.appendChild(fix); aa.appendChild(drop);
+      } else {
+        var ok = el('button', 'mini-btn on', '确认'); ok.type = 'button';
+        ok.onclick = function () { tDecideCard(c.id, 'accept', row); };
+        var edit = el('button', 'mini-btn', '修改'); edit.type = 'button';
+        edit.onclick = function () {
+          var seed = String(c.original_text || c.ai_claim || '');
+          var v = window.prompt('把这条事实改成什么？', seed);
+          if (v && v.trim()) tDecideCard(c.id, 'edit', row, v.trim());
+        };
+        var no = el('button', 'mini-btn', '不是'); no.type = 'button';
+        no.onclick = function () { tDecideCard(c.id, 'reject', row); };
+        aa.appendChild(ok); aa.appendChild(edit); aa.appendChild(no);
+      }
       row.appendChild(aa);
-      cb.appendChild(row);
-    });
+      return row;
+    }
+    cards.slice(0, 3).forEach(function (c) { cb.appendChild(buildTCard(c)); });
     $('tcardEmpty').hidden = cards.length > 0;
     var cm = $('tcardMore');
+    cm.setAttribute('data-open', '0');
     if (cardTotal > 3) {
       cm.hidden = false;
       cm.textContent = '还有 ' + (cardTotal - 3) + ' 条 ›';
-      cm.onclick = tOpenCards;
+      cm.onclick = function () {
+        var open = cm.getAttribute('data-open') === '1';
+        if (open) {
+          cb.textContent = '';
+          cards.slice(0, 3).forEach(function (c) { cb.appendChild(buildTCard(c)); });
+          cm.setAttribute('data-open', '0');
+          cm.textContent = '还有 ' + (cardTotal - 3) + ' 条 ›';
+          return;
+        }
+        kit('cards?status=pending').then(function (r) {
+          var all = ((r && r.cards) || []).filter(function (c) {
+            return c.kind === 'record_fact' || c.kind === 'user_report';
+          });
+          cb.textContent = '';
+          all.forEach(function (c) { cb.appendChild(buildTCard(c)); });
+          cm.setAttribute('data-open', '1');
+          cm.textContent = '收起 ‹';
+        }).catch(function () { setConn('待确认没加载出来，稍后再试'); });
+      };
     } else {
       cm.hidden = true;
     }
@@ -4429,12 +4481,15 @@ body.today-open .top{display:none}
 
   btnToday.addEventListener('click', function () { tShow(!tpage.classList.contains('on')); });
   $('tpageBack').addEventListener('click', function () { tShow(false); });
+  // 从 Shortcuts 传完数据回到页面时，今天页自动重读一次（只读，不触发上传）。
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && $('tpage') && $('tpage').classList.contains('on')) tLoad();
+  });
 
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
     loadToday();
-    loadHealthStatus();
     exLoad();
     tLoad();
     setTimeout(pullSession, 1200);
@@ -4444,5 +4499,6 @@ body.today-open .top{display:none}
   }
 })();
 </script>
+<script type="text/javascript">(function(){try{if(!/[?&]ruler=1/.test(location.search))return;var b=document.createElement('div');b.style.cssText='position:fixed;left:0;top:0;bottom:0;width:96px;z-index:99998;pointer-events:none;';for(var i=0;i<=16;i++){var y=i*10,mj=(i%5===0);var ln=document.createElement('div');ln.style.cssText='position:absolute;left:0;top:'+y+'px;width:'+(mj?'44px':'22px')+'px;height:0;border-top:1px solid '+(mj?'#e5484d':'rgba(229,72,77,.45)');b.appendChild(ln);if(mj){var t=document.createElement('span');t.textContent=y+'px';t.style.cssText='position:absolute;left:46px;top:'+(y-6)+'px;font:10px ui-monospace,monospace;color:#e5484d;';b.appendChild(t);}}document.body.appendChild(b);}catch(e){}})();</script>
 </body>
 </html>`;

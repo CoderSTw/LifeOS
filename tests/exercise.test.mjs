@@ -118,7 +118,7 @@ test("页面元素：三个动作按钮各两处（右轨 + 今天区），无�
   assert.equal((MOBILE_HTML.match(/data-kind="squat"/g) || []).length, 2);
   assert.equal((MOBILE_HTML.match(/data-kind="highknee"/g) || []).length, 2);
   assert.match(MOBILE_HTML, /id="btnExercise"/);
-  assert.match(MOBILE_HTML, /id="btnHealth"/);
+  // 健康已从独立轨道钮收进「今天页 + 设置左滑」，不再要求 btnHealth
   assert.match(MOBILE_HTML, /id="exStrip"/);
   assert.equal((MOBILE_HTML.match(/\$\{/g) || []).length, 0);
 });

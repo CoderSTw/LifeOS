@@ -141,6 +141,10 @@ export async function healthIngest(env, input) {
       JSON.stringify(w).slice(0, 2000), now).run();
   }
 
+  // 数据变了，当天旧的规则/模型日报就过期了：删掉，下次读日报时按新数字重算。
+  // 不加这一步，昨天下午上传的半天数据生成的「活动量偏低」会一直挂在日报上不更新。
+  try { await env.DB.prepare("DELETE FROM health_insights WHERE date=?1 AND kind='daily'").bind(date).run(); } catch {}
+
   return { ok: true, date, metrics_saved: Object.keys(metrics).length, workouts_saved: workouts.length, dropped, analysis_pending: true };
 }
 
@@ -766,16 +770,18 @@ export async function healthLatest(env, url) {
 }
 
 // 今天页用的健康摘要：只读、不调模型、不写库。
-// 睡眠看今天这行（昨晚睡到今天早上），步数/静息心率看昨天这行。
+// 睡眠按入睡开始日入库（sleepNightDate）：昨晚的睡眠在「昨天」这行，不在今天。
+// 今天这行可能只有午睡，绝不能当成昨晚睡眠。步数/静息心率同样看昨天整天的数据。
 export async function healthTodaySummary(env, nowMs = Date.now()) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const today = beijingDate(nowMs);
   const yesterday = new Date(Date.parse(today + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
-  let tRow = null, yRow = null, base = null;
+  let yRow = null, base = null;
   try {
-    const [a, b, c] = await Promise.all([
-      env.DB.prepare("SELECT date, sleep_total_min, updated_at FROM health_daily WHERE date=?1").bind(today).first(),
-      env.DB.prepare("SELECT date, steps, resting_hr, hrv_ms, updated_at FROM health_daily WHERE date=?1").bind(yesterday).first(),
+    const [a, b] = await Promise.all([
+      env.DB.prepare(
+        "SELECT date, sleep_total_min, steps, resting_hr, hrv_ms, updated_at FROM health_daily WHERE date=?1"
+      ).bind(yesterday).first(),
       env.DB.prepare(
         "SELECT COUNT(*) AS n, " +
         "SUM(CASE WHEN sleep_total_min IS NOT NULL THEN 1 ELSE 0 END) AS sleep_n, " +
@@ -785,12 +791,12 @@ export async function healthTodaySummary(env, nowMs = Date.now()) {
         "FROM health_daily WHERE date < ?1 AND date >= date(?1, '-28 days')"
       ).bind(today).first()
     ]);
-    tRow = a; yRow = b; base = c;
+    yRow = a; base = b;
   } catch (e) {
     return { ok: false, code: "read_failed", detail: String(e).slice(0, 160), date: today, yesterday };
   }
 
-  const sleep = tRow && tRow.sleep_total_min != null ? Number(tRow.sleep_total_min) : null;
+  const sleep = yRow && yRow.sleep_total_min != null ? Number(yRow.sleep_total_min) : null;
   const steps = yRow && yRow.steps != null ? Number(yRow.steps) : null;
   const rhr = yRow && yRow.resting_hr != null ? Number(yRow.resting_hr) : null;
   const hrv = yRow && yRow.hrv_ms != null ? Number(yRow.hrv_ms) : null;
@@ -840,10 +846,11 @@ export async function healthTodaySummary(env, nowMs = Date.now()) {
     resting_hr: rhr,
     hrv_ms: hrv,
     sleep_missing: sleep == null,
+    sleep_date: yesterday,
     steps_missing: steps == null,
     hr_missing: rhr == null,
     tier, label, analysis,
-    as_of: "睡眠 " + today.slice(5) + " · 步数/心率 " + yesterday.slice(5),
+    as_of: "睡眠/步数/心率 " + yesterday.slice(5),
     baseline_days: { sleep: sleepN, hr: hrN, hrv: hrvN }
   };
 }
@@ -860,6 +867,15 @@ function normalizeStoredInsight(row) {
   };
 }
 
+function isPartialDay(day, date, nowMs = Date.now()) {
+  // 只有「第二天早上之后再写回」的这一行才算完整。当天 17:41 那种半天上传，
+  // updated 的北京日期等于当天，说明全天数字还没同步，不能拿去下「活动量偏低」的结论。
+  if (!day || !day.updated_at) return true;
+  if (date >= beijingDate(nowMs)) return true;
+  const updDay = beijingDate(Date.parse(String(day.updated_at)));
+  return updDay <= date;
+}
+
 export async function healthAnalyze(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const body = input && typeof input === "object" ? input : {};
@@ -867,6 +883,7 @@ export async function healthAnalyze(env, input) {
   if (!isDate(date)) return { ok: false, code: "invalid_date" };
   const day = await env.DB.prepare("SELECT * FROM health_daily WHERE date=?1").bind(date).first();
   if (!day) return { ok: false, code: "no_data", date };
+  const partial = isPartialDay(day, date);
 
   // 基线按指标分别计有效天数：只有睡眠的日期不能证明步数基线，43 步的半同步日也不能进均值。
   const baseline = await env.DB.prepare(
@@ -885,7 +902,7 @@ export async function healthAnalyze(env, input) {
   ).bind(date).all();
   const weather = await ensureWeather(env, date);
 
-  const prompt = buildAnalysisPrompt(day, baseline || {}, (week && week.results) || [], weather);
+  const prompt = buildAnalysisPrompt(day, baseline || {}, (week && week.results) || [], weather, partial);
   const r = await callModel(env, {
     messages: [
       { role: "system", content: "你是 LifeOS 的个人健康数据分析助手。只做趋势、相关性和提醒，不做诊断。" },
@@ -919,7 +936,7 @@ export async function healthAnalyze(env, input) {
   return { ok: true, date, insight: Object.assign({ id, date }, insight), model: r.ok ? r.model : null, provider: r.ok ? r.provider : null, degraded };
 }
 
-function buildAnalysisPrompt(day, baseline, week, weather) {
+function buildAnalysisPrompt(day, baseline, week, weather, partial) {
   const pick = (o, keys) => keys.reduce((a, k) => { if (o && o[k] !== null && o[k] !== undefined) a[k] = o[k]; return a; }, {});
   const MIN_DAYS = 7;
   const hasBaseline = Number(baseline.n) >= MIN_DAYS;
@@ -937,7 +954,8 @@ function buildAnalysisPrompt(day, baseline, week, weather) {
     baseline_note: usable
       ? "baseline_28d 只包含有效天数≥7 的指标；没出现的指标就是历史基线不足，不要写它的平均值/均值/28 天对比"
       : "历史基线不足（各指标有效天数少于 7 天）：不要写平均值、均值、达标、目标、近 7 天平均",
-    data_quality: "steps 小于 1000 的日期视为同步不完整，不要解释为活动量下降；某字段缺失就是没有数据，不要推断。",
+    data_quality: "steps 小于 1000 的日期视为同步不完整，不要解释为活动量下降；某字段缺失就是没有数据，不要推断。" +
+      (partial ? " 特别注意：这一天的数据是在当天结束前写入的，很可能只统计到白天，步数/活动偏低是同步时点造成的，不是真的活动量下降——只报已确认的数字，不要下「活动量偏低」的结论。" : ""),
     weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null
   };
   if (hasBaseline) {

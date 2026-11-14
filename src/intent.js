@@ -31,10 +31,17 @@ export const INTENT_LABELS = {
   remind: "记录 · 待办"
 };
 
-const IDEA_RE = /(我突然想到|我想到|想到|我觉得|我认为|我感觉|我意识到|我发现|原来|也许|或许|如果|是不是|应该|可能|我有个想法|一个想法|点子|复盘|反思)/;
+const IDEA_RE = /(我突然想到|我想到|想到|我觉得|我认为|我感觉|我意识到|我发现|原来|也许|或许|如果|是不是|应该|可能|我有个想法|一个想法|点子|复盘|反思|我不想|我不喜欢|不喜欢|讨厌|再也不|以后不|我猜|依我看|我看)/;
 const PAST_RE = /(昨天|前天|上周|上个月|去年|前年|大学时|小时候|当时|后来|那年|20\d{2}年|20\d{2}[-/])/;
 const STATE_RE = /(很累|累|困|疲惫|没劲|烦|焦虑|难受|心情|状态|压力|失眠|睡不好|身体不舒服|不舒服)/;
+// 句末疑问标记：吗/呢/？ 结尾就是问句，绝不能默认记成日记（「你说世界上有鬼吗」教训）。
+const QUESTION_TAIL_RE = /(吗|呢|吧)[。！!]?$|[？?]$/;
 const RECORD_LABELS = { past: "往事", now: "当下", idea: "妙想", todo: "待办" };
+
+export function isQuestionText(text) {
+  const s = String(text == null ? "" : text).trim();
+  return QUESTION_TAIL_RE.test(s) || QUERY_RE.some((re) => re.test(s));
+}
 
 export function detectRecordKind(text, nowMs = Date.now()) {
   const s = String(text || "");
@@ -61,17 +68,30 @@ export function normalizeUtterance(text) {
 }
 
 // ---------------- 确定性判据 ----------------
-const TASK_RE = [
-  /帮我?(整理|汇总|统计|归纳|导出|生成|做成|制作|列(一)?(份|张)?|建)/,
-  /把.{0,24}(表|报告|清单|汇总|csv|xlsx|excel|pdf|md|markdown)/i,
-  /(导出|下载|打包|压缩|转成|转换).{0,10}(文件|表|格式|excel|csv|pdf)/i,
-  /任务/,
-  /(每周|每天|每月).{0,6}(自动|提醒|跑)/,
-  /写(一)?(个|份|篇).{0,8}(程序|脚本|工具|页面|app)/i,
-  /写(一)?(份|篇).{0,8}(报告|方案|总结|文档|材料|清单)/i
+// task = 要交给电脑慢慢做的「交付物」。必须命中硬信号，否则一律不当 task。
+// 2026-11-14 实测：「今天是几号」「我多少岁了」「帮我写个方案」被免费模型判成 task，
+// 建了 system_tasks #14/#15。根因是旧 TASK_RE 里有光杆「任务」和宽泛「写份方案」，
+// 且模型结果无门禁。现在 task 必须过 taskHard()，模型判 task 但没硬信号一律降级。
+const TASK_HARD_RE = [
+  // 明确的文件 / 表格 / 脚本类交付物
+  /(导出|下载|打包|压缩|转成|转换)\s*(成|为)?\s*(一)?(份|个|张)?\s*(文件|表格|excel|csv|pdf|md|markdown|zip|清单)/i,
+  /把.{0,28}(表|清单|报告|汇总|csv|xlsx|excel|pdf|md|markdown|账单|流水|数据)/i,
+  /(整理|汇总|统计|归纳|做成|生成|输出|导出)\s*(一)?(份|张|个)?\s*.{0,10}(表|表格|excel|csv|报告|清单|pdf|md|markdown)/i,
+  /(写|生成|做)\s*(一)?(个|份)?\s*.{0,6}(程序|脚本|代码|工具|网页|页面|app)/i,
+  // 用户明确说要派给电脑执行
+  /(交给电脑|派给电脑|让电脑(做|跑|执行)|建(个|立)?(任务)|派(个|立)?任务|排(个|入)?任务队列)/
 ];
+// 光要一份「方案/总结/文档」而没有文件/表格信号，是聊天里先问清楚，不是电脑交付物。
+const SOFT_WRITE_RE = /(写|做|出|整|来|想)\s*(一)?(个|份|篇|下)?\s*(方案|计划|规划|报告|总结|汇报|提纲|大纲|文档|材料|稿子|发言稿|周报|月报)/;
+
 // 短写作/翻译/润色是聊天能力，不是交给电脑的交付物。
 const WRITE_RE = /(写|改|润色|翻译|总结|续写|起个|想个).{0,16}(文案|句子|一段|短文|标题|祝福|邮件|话术|名字|开头|结尾|朋友圈|这段话|这段|这句|这段文字|这段内容|以下|下面)/;
+
+// task 唯一硬门禁：命中交付物信号才算 task。给分类器与主链路共用，避免两处口径漂移。
+export function taskHardSignal(text) {
+  const s = String(text == null ? "" : text);
+  return TASK_HARD_RE.some((re) => re.test(s));
+}
 
 const QUERY_RE = [
   /(什么|啥|哪|多少|多大|多高|几岁|几个|几位|多久|多钱|几|谁|是否|有没有|是不是|怎么|为什么|咋)/,
@@ -128,9 +148,11 @@ export function ruleClassify(text) {
   const howTo = /(怎么做|如何做|怎么才能|怎样才|怎么弄)/.test(s) &&
     !/(我的|我今年|我去|我过去|我那次|我曾经|我这|我家)/.test(s);
   const writeChat = WRITE_RE.test(s);
+  const hardTask = taskHardSignal(s);
+  const softWrite = SOFT_WRITE_RE.test(s);
   const hits = [];
-  if (TASK_RE.some((re) => re.test(s))) hits.push("task");
-  const isQuestion = QUERY_RE.some((re) => re.test(s)) || personalQuery;
+  if (hardTask) hits.push("task");
+  const isQuestion = QUERY_RE.some((re) => re.test(s)) || personalQuery || QUESTION_TAIL_RE.test(s);
   const isAsk = ASK_RE.some((re) => re.test(s));
   const possess = POSSESSIVE_RE.test(s);
   const personalRef = PERSONAL_REF.test(s);
@@ -138,9 +160,10 @@ export function ruleClassify(text) {
   const long = s.length >= 45;
 
   // 判定顺序刻意是「任务 > 查询 > 聊观点 > 记一笔」：
-  // 任务词最硬（"帮我整理成表"），问句式其次，情绪词再次，剩下的默认记录。
+  // 任务必须过硬信号（"把账单整理成表"），光「写份方案」先当聊天问清楚，问句式其次。
   let intent = "record";
-  if (hits[0] === "task") intent = "task";
+  if (hardTask) intent = "task";
+  else if (softWrite && !isQuestion && !isAsk) intent = "ask";
   else if (writeChat) intent = "ask";
   else if (howTo) intent = "ask";
   else if (isQuestion && (possess || personalRef || long || /档案|哪年|哪一年|哪一天|什么时候|多少|多大|几岁|多久|名字|谁/.test(s))) intent = "query";
@@ -155,6 +178,7 @@ export function ruleClassify(text) {
   else if (intent === "query" && personalQuery) confidence = 0.82;
   else if (intent === "query" && personalRef) confidence = 0.82;
   else if (intent === "ask" && writeChat) confidence = 0.82;
+  else if (intent === "ask" && softWrite) confidence = 0.8;
   else if (intent === "ask" && howTo) confidence = 0.8;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
@@ -254,7 +278,8 @@ export async function classifyIntent(env, text, opts = {}) {
   // v6：键必须带原文哈希。2026-11-06 曾把 `+ simpleHash(normalized)` 误写进行尾注释，
   // 使 cacheKey 退化成常量，一小时内全站共用第一次的理解结果（问 2023 年经历却答「团团是谁」）。
   // 回归测试：tests/v3-pipeline.test.mjs「不同提问必须落在不同 KV 键」。
-  const cacheKey = "intent:v6:" + simpleHash(normalized);
+  // v7：task 改成必须过硬信号门禁；旧缓存里被判成 task 的句子必须作废，否则会继续误建任务。
+  const cacheKey = "intent:v7:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -293,20 +318,30 @@ export async function classifyIntent(env, text, opts = {}) {
     : [];
   // 硬问句不被模型降级成 record：
   // 「我记得我考公考过几次来着」线上实测被 glm 判成 record，问题就被吞掉了。
-  // 含疑问词 + 规则已判 query 时，以规则为准（与 aiChatStream 里同一处门禁同一口径）。
-  if (rule.why.isQuestion && rule.intent === "query" && j.intent === "record") {
+  // 「你说世界上有鬼吗」被判 record 后存成一条“当下”，还生成了候选事实——问句永远不该进账本。
+  // 只要规则识别出这是问句，模型说 record 一律以规则为准。
+  if (rule.why.isQuestion && (rule.intent === "query" || rule.intent === "ask") && j.intent === "record") {
     return { ...base, source: "rule_override_model", confidence: 0.8,
       keywords: Array.from(new Set(fallbackKeywords(normalized).concat(kws))).slice(0, 6),
       model: r.model || null, provider: r.provider || null, ms };
   }
+  // task 硬门禁：模型判成 task 但句子里没有交付物信号 → 一律降级为 ask。
+  // 「今天是几号 / 我多少岁 / 帮我写个方案」都是这一类被模型带跑的例子。
+  // 真正的交付物（"把账单导出成 Excel"）有硬信号，保持 task 不变。
+  let finalIntent = String(j.intent);
+  let source = "model";
+  if (finalIntent === "task" && !taskHardSignal(normalized)) {
+    finalIntent = "ask";
+    source = "task_gate";
+  }
   const out = {
-    intent: String(j.intent),
-    record_kind: j.intent === "remind" ? "todo" : (rule.record_kind || (j.intent === "record" ? "now" : undefined)),
-    record_date: rule.record_date || ((j.intent === "record" || j.intent === "remind") ? beijingDate(Date.now()) : undefined),
-    is_state: j.intent === "record" ? !!rule.is_state : false,
+    intent: finalIntent,
+    record_kind: finalIntent === "remind" ? "todo" : (rule.record_kind || (finalIntent === "record" ? "now" : undefined)),
+    record_date: rule.record_date || ((finalIntent === "record" || finalIntent === "remind") ? beijingDate(Date.now()) : undefined),
+    is_state: finalIntent === "record" ? !!rule.is_state : false,
     keywords: Array.from(new Set(kws.concat(fallbackKeywords(normalized)))).slice(0, 6),
     rewritten: String(j.rewritten || "").slice(0, 400),
-    source: "model",
+    source,
     confidence: 0.75,
     model: r.model || null,
     provider: r.provider || null,

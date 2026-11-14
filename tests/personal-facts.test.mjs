@@ -2,6 +2,7 @@
 // 全部用合成数据 + 假 DB，不碰生产；年龄由传入的"今天"算出，绝不写死结果。
 import assert from "node:assert/strict";
 import { computeAge, birthFromIdNumber, birthFromText, detectFactIntent, factTerms, createPersonalFacts } from "../src/personal-facts.js";
+import { ageAnswerFromPinned, tryFactAnswer } from "../src/lifeos-kit.js";
 
 let n = 0, bad = 0;
 const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; console.log("  ok - " + name); },
@@ -53,6 +54,44 @@ await t("正文里的「出生于1995年8月11日」能被识别", () => {
   assert.equal(birthFromText("我出生于1995年").precision, "year");
 });
 
+// —— 年龄直答：小抄出生日期优先于检索片段 ——
+function fakePinnedEnv(rows) {
+  return {
+    DB: {
+      prepare() {
+        return {
+          bind() { return this; },
+          async all() { return { results: rows }; },
+          async first() { return null; }
+        };
+      }
+    }
+  };
+}
+await t("年龄：小抄的出生日期 + 今天 = 31 周岁，旧聊天里的 26 不能采信", async () => {
+  const rows = [{ fact_key: "出生|生日|哪年出生|生于",
+    value: "你生于 1995-08-11（公历，北京海淀，酉时）。身份证上写 1995-07-16，写的是当天的阴历生日。" }];
+  const hit = ageAnswerFromPinned(rows, "2026-11-14");
+  assert.ok(hit);
+  assert.match(hit.answer, /31 周岁/);
+  assert.doesNotMatch(hit.answer, /26/);
+  const r = await tryFactAnswer(fakePinnedEnv(rows), "我多少岁了");
+  assert.equal(r.retrieval, "pinned_fact_age");
+  assert.equal(r.model_used, "none");
+  assert.match(r.answer, /31 周岁/);
+});
+await t("年龄：不把「房子多大」误当成年龄", async () => {
+  const rows = [{ fact_key: "出生|生日|生于", value: "1995-08-11" }];
+  const r = await tryFactAnswer(fakePinnedEnv(rows), "我买的房子多大");
+  assert.equal(r, null);
+});
+await t("年龄：不把「我老婆多少岁」答成用户自己的年龄", async () => {
+  const rows = [{ fact_key: "出生|生日|生于", value: "1995-08-11" }];
+  const r = await tryFactAnswer(fakePinnedEnv(rows), "我老婆多少岁");
+  assert.notEqual(r && r.retrieval, "pinned_fact_age");
+  assert.doesNotMatch(String(r && r.answer || ""), /31 周岁/);
+});
+
 // —— 意图识别 ——
 await t("年龄类问法识别为 age，而不是靠关键词碰运气", () => {
   for (const q of ["我今年多少岁？", "我现在几岁了", "我的年龄多大", "我多大年纪了"]) {
@@ -81,9 +120,10 @@ await t("检索词用档案里真实存在的说法，不是用户原词", () =>
 function fakeDb(rows) {
   return {
     async all(sql) {
+      if (/FROM pinned_facts/.test(sql)) return rows.pf || [];
       if (/FROM lifeos_event/.test(sql)) return rows.events || [];
       if (/FROM lifeos_evidence/.test(sql)) return rows.evidences || [];
-      if (/FROM lifeos_document/.test(sql)) return rows.docs || [];
+      if (/FROM lifeos_document/.test(sql) || /FROM documents/.test(sql)) return rows.docs || [];
       if (/FROM lifeos_person/.test(sql)) return rows.persons || [];
       return [];
     },
@@ -92,6 +132,16 @@ function fakeDb(rows) {
 }
 const mk = (rows, todayISO) => createPersonalFacts({
   all: (sql) => fakeDb(rows).all(sql), first: (sql) => fakeDb(rows).first(sql), today: () => todayISO
+});
+
+await t("一页小抄的出生日期（lifeos_event 空壳时）仍能算出周岁", async () => {
+  const pf = mk({ pf: [{ fact_key: "出生|生日|哪年出生|生于",
+    value: "你生于 1995-08-11（公历，北京海淀，酉时）。身份证上写 1995-07-16，写的是当天的阴历生日。" }] }, "2026-11-02");
+  const r = await pf.answerAge(false);
+  assert.equal(r.tier, "confirmed");
+  assert.match(r.statement, /31 周岁/);
+  assert.equal(r.computed.birth, "1995-08-11");
+  assert.ok(r.searched.some((s) => s.table === "pinned_facts" && s.matched >= 1));
 });
 
 await t("已确认出生事件 → 直接给周岁并附计算依据与来源 ID", async () => {
@@ -131,7 +181,7 @@ await t("完全没有出生证据 → 说未命中而不是让用户提供已有
   const pf = mk({}, "2026-11-02");
   const r = await pf.answerAge(false);
   assert.equal(r.tier, "not_found");
-  assert.match(r.statement, /本次在事件、证据、文档三层都没有检索到/);
+  assert.match(r.statement, /本次在一页小抄、事件、证据、文档四层都没有检索到/);
   assert.match(r.uncertainty, /本次检索未命中/);
   assert.doesNotMatch(r.statement + r.uncertainty, /请提供你的出生日期/);
 });

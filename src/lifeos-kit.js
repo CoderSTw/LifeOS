@@ -18,7 +18,8 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
-import { listRecentIdeas, latestObservation, reclassifyRecord } from "./records.js";
+import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord } from "./records.js";
+import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
@@ -875,6 +876,36 @@ export function looksLikeFactQuestion(text) {
 // 任何含「钱」的问句都会被它截胡。
 const KIN_SINGLE = new Set(["妈", "爸", "哥", "姐", "弟", "妹", "爷", "奶", "姥", "叔", "舅", "姨", "婶", "嫂", "娃", "儿", "女"]);
 
+// 年龄必须由「一页小抄里的出生日期 + 今天」算，不能靠检索。
+// 实测 2026-11-14：问「我多少岁了」，检索命中 2021 年微信里一句「我今年26岁」，
+// 模型照抄成 26；而小抄里的出生日期 1995-08-11 算出来是 31 周岁。
+function birthDateFromFact(value) {
+  const b = birthFromText(value);
+  if (b && b.date) return b.date;
+  const m = String(value || "").match(/(19\d{2})[-年.\/](\d{1,2})[-月.\/](\d{1,2})/);
+  if (!m) return null;
+  return m[1] + "-" + String(m[2]).padStart(2, "0") + "-" + String(m[3]).padStart(2, "0");
+}
+
+/** 从一页小抄的出生条目算周岁；没有可解析的出生日期时返回 null。 */
+export function ageAnswerFromPinned(rows, todayISO) {
+  const list = Array.isArray(rows) ? rows : [];
+  const birth = list.find((r) => /出生|生日|生于|生辰/.test(String(r.fact_key || "")));
+  if (!birth) return null;
+  const date = birthDateFromFact(birth.value);
+  if (!date) return null;
+  const age = computeAge(date, todayISO);
+  if (!age) return null;
+  if (age.kind === "range") {
+    return { answer: "档案只记了出生年份 " + age.birth_year + "，按今天算在 " + age.min + "–" + age.max + " 岁之间。", birth: date, age };
+  }
+  return {
+    answer: "你今年 " + age.years + " 周岁（出生日期 " + date + "，" +
+      (age.hadBirthday ? "今年生日已过" : "今年生日还没到") + "）。",
+    birth: date, age
+  };
+}
+
 export async function tryFactAnswer(env, question) {
   const q = s(question, 300);
   if (!q) return null;
@@ -882,6 +913,22 @@ export async function tryFactAnswer(env, question) {
   try { rows = await all(env, "SELECT fact_key, value FROM pinned_facts WHERE active=1"); }
   catch { return null; }
   if (!rows.length) return null;
+
+  // 年龄类问题先算，0 token，且优先于任何检索片段。
+  // 只认「我今年多大 / 我几岁 / 多少岁 / 我的年龄 / 周岁 / 虚岁」，
+  // 不把「房子多大」「我老婆多少岁」这类问题误当成用户自己的年龄。
+  const ageQuestion = /(我|俺|咱)(今年|现在|目前|的)?(多少岁|几岁|多大|年龄|周岁|虚岁)/.test(q);
+  if (ageQuestion) {
+    const hit = ageAnswerFromPinned(rows, beijingDate(Date.now()));
+    if (hit) {
+      return {
+        ok: true, type: "query", answer: hit.answer, sources: [],
+        keywords: ["年龄", "出生日期"], retrieval: "pinned_fact_age",
+        model_used: "none", cached: true, birth: hit.birth,
+        age_years: hit.age && hit.age.years != null ? hit.age.years : null
+      };
+    }
+  }
   const keys = (k) => String(k)
     .split(/[|/,，、\s]+/)
     .filter((x) => x.length >= 2 || KIN_SINGLE.has(x));
@@ -957,184 +1004,17 @@ export async function tryFactAnswer(env, question) {
 // ---------------------------------------------------------------- 确认卡
 const CARD_DAILY_LIMIT = 10;
 
-// 确认卡只从「用户自己的口水原话」里抽：回忆录的口述原话 / 段落索引 / 后来补记的经历。
-// 微信是双人聊天、账单/足迹/健康/Apple/OCR 是死数据，都不需要人确认；
-// 便签里混着论文草稿、党建总结、工资方案，也不适合自动推给人确认；
-// 分析报告是派生摘要，同样不作为切片来源。
-// 抽错源 = 每天让人确认一堆无关噪声（2026-11-05 Owner 投诉）。
-const CARD_SOURCE_WHERE = "category = '回忆录' AND title NOT LIKE '%分析报告%'";
-
-// 文件头元数据行：YAML front matter、会话/时间范围/涉及人物这类块。
-// 它们天生日期密集，旧逻辑「第一条含日期的行」必然选中它们，于是确认卡里
-// 全是「时间范围: 2026-06-19 ～ …」这种垃圾断言。
-function isMetaLine(line) {
-  const raw = String(line || "").trim();
-  if (!raw) return false;
-  if (/^-{3,}$/.test(raw)) return true;
-  // 去掉列表符号 / 引用符号 / 表格竖线再判断：
-  // 实测遗漏形态是 "- 时间范围：…"（前面多一个 "- "）。
-  const t = raw.replace(/^[\s|>*+\-]+/, "");
-  if (/^(category|source|time_range|status|created|updated)\s*:/i.test(t)) return true;
-  return /^(会话|时间范围|涉及人物|涉及地点|涉及事件|情绪高点|关键词|原始文件|数据源|文件|生成时间|修改时间|字数|正文字数|文件夹|条目数|总条数|清洗后消息数|参与者|并入时间|导出时间)\s*[:：]/.test(t);
-}
-
-// 账单型行：数字多、中文少，或明显是还款/账单流水。
-// 这些是「死数据」，不该拿来让人点「对」——Owner 2026-11-05 明确要求。
-function looksLikeLedger(t) {
-  const s2 = String(t || "");
-  if (/欠款|还款|账单|余额|转账|分期|借款|贷款|信用卡|花呗|借呗|白条|还款日/.test(s2)) return true;
-  const cn = (s2.match(/[\u4e00-\u9fff]/g) || []).length;
-  const digits = (s2.match(/\d/g) || []).length;
-  return digits >= 12 && cn < 25;
-}
-
-function chineseLen(t) {
-  return (String(t || "").match(/[\u4e00-\u9fff]/g) || []).length;
-}
-
-function claimFromLine(line) {
-  // 规则生成"AI 想记成"，不调模型：把补录/记录类日期误当成事件日期，是最典型的坑。
-  // 找不到具体日期就返回 null——旧版用「这」兜底，生成过一句没有主语的
-  // 「系统可能把「这」当成事件发生日」，用户点「对」后直接污染事实层。
-  const m = String(line).match(/(20\d{2}[-/]\d{1,2}[-/]\d{1,2})/);
-  if (!m) return null;
-  if (/补录|记录于|登记于|便签/.test(line)) {
-    return "系统可能把「" + m[1] + "」当成事件发生日（其实是补录/记录日）";
-  }
-  return null;
-}
-
-// 切片确认：只从「用户自己的话」里抽，不调模型。
-//   段落索引 → 每一条 P 行就是一段口述原话；
-//   便签     → 只取「未分类 / 备忘录」里的叙事句，读书笔记和事业单位资料跳过；
-//   其他     → 取一段有上下文的叙事行。
-// 账单流水（数字多、中文少，或含欠款/还款/余额等）一律不进确认池——那是死数据。
-// 人点一次「对」，只往结构化索引写一条；小抄不再自动增长（Owner 2026-11-05 定）。
-export async function factSliceSeed(env, max) {
-  if (max <= 0) return 0;
-  const docs = await all(env,
-    "SELECT doc_id, path, title, category, content FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND " + CARD_SOURCE_WHERE + " " +
-    "ORDER BY RANDOM() LIMIT 10");
-  let n = 0;
-  for (const d of docs) {
-    if (n >= max) break;
-    const content = String(d.content || "");
-    const title = String(d.title || "");
-    const candidates = [];
-
-    if (/段落索引/.test(title)) {
-      // 口述原话索引：P 行是用户的口水原话；切片带前后各 2 行上下文，
-      // 否则卡片里「原文」和「AI 挑出的那句」是同一句，人看不出哪句是哪句。
-      const rawLines = content.split(/\n/);
-      for (let i = 0; i < rawLines.length; i++) {
-        const m = rawLines[i].trim().match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
-        if (!m) continue;
-        const claim = m[1].replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
-        if (chineseLen(claim) < 12 || looksLikeLedger(claim)) continue;
-        const ctx = [];
-        for (let j = Math.max(0, i - 2); j <= Math.min(rawLines.length - 1, i + 2); j++) {
-          const raw = rawLines[j].trim();
-          const pm = raw.match(/^[-*\s]*P\d+\s+L\d+(?:-L\d+)?\s+\d+字\s+(.+)$/);
-          if (pm) { ctx.push(pm[1].replace(/\*\*/g, "").trim()); continue; }
-          if (/^\[锚点\]/.test(raw) || /^#{1,6}\s/.test(raw) || isMetaLine(raw)) continue;
-          if (!/[\u4e00-\u9fff]/.test(raw)) continue;
-          ctx.push(raw.replace(/\*\*/g, "").replace(/^[\s|#>*+\-]+/, "").trim());
-        }
-        candidates.push({ claim: claim.slice(0, 160), slice: ctx.join("\n").slice(0, 700) });
-      }
-    } else if (d.category === "便签") {
-      // 一条便签一个候选；只留生活类文件夹，跳过读书笔记/事业单位/歌词/APP
-      const parts = content.split(/\n(?=### \[\d+\])/);
-      for (const p of parts) {
-        if (!/^### \[\d+\]/.test(p.trim())) continue;
-        const folder = (p.match(/-\s*文件夹[:：]\s*(.+)/) || [])[1] || "";
-        if (!/未分类|备忘录/.test(folder)) continue;
-        const body = p.split(/\n/).map((x) => x.trim()).filter((x) =>
-          x && !isMetaLine(x) && !/^#{1,6}\s/.test(x) && !/^[-|]/.test(x) &&
-          !/^---$/.test(x) && /[\u4e00-\u9fff]/.test(x));
-        const picks = body.filter((x) => chineseLen(x) >= 15 && !looksLikeLedger(x));
-        if (!picks.length) continue;
-        // 取这条便签里最长的一句做断言，原文只给正文（去掉文件夹/修改时间等元数据）
-        picks.sort((a, b) => b.length - a.length);
-        candidates.push({ claim: picks[0].slice(0, 160), slice: body.join("\n").slice(0, 700) });
-      }
-    } else {
-      const lines = content.split(/\n/).map((x) => x.trim()).filter((t) =>
-        t.length > 10 && !isMetaLine(t) && !/^\[锚点\]/.test(t) && !/^#{1,6}\s/.test(t) &&
-        !/^\|/.test(t) && /[\u4e00-\u9fff]/.test(t) &&
-        !/^\*{0,2}(证据|特征|置信度|判断|说明|备注|结论)\*{0,2}\s*[:：]/.test(t.replace(/^[\s|>*+\-]+/, "")));
-      for (let i = 0; i < lines.length; i++) {
-        const claim = lines[i].replace(/\*\*/g, "").replace(/^[\s|#>*+\-]+/, "").slice(0, 160);
-        if (chineseLen(claim) < 15 || looksLikeLedger(claim)) continue;
-        const from = Math.max(0, i - 2), to = Math.min(lines.length, i + 3);
-        candidates.push({ claim, slice: lines.slice(from, to).join("\n").slice(0, 700) });
-      }
-    }
-
-    // 打散候选顺序，避免每天总是同一批切片
-    for (let k = candidates.length - 1; k > 0; k--) {
-      const j = Math.floor(Math.random() * (k + 1));
-      const tmp = candidates[k]; candidates[k] = candidates[j]; candidates[j] = tmp;
-    }
-    for (const c of candidates) {
-      if (n >= max) break;
-      if (!c.claim || !c.slice) continue;
-      const dup = await one(env, "SELECT id FROM confirm_cards WHERE original_text=? LIMIT 1", c.slice);
-      if (dup) continue;
-      await run(env,
-        "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, doc_id, doc_path, status) " +
-        "VALUES ('fact_slice', ?, ?, ?, ?, ?, 'pending')",
-        c.slice, c.claim, "点「对」只写进结构化索引，不写小抄", d.doc_id, d.path);
-      n++;
-    }
-  }
-  return n;
-}
-
+// 旧确认卡「自动补池」已停用（2026-11-14 所有者决定）。
+// 原因：这里每天会从回忆录里再抽最多 4 张 fact_slice + date_ambiguity，
+// 你手动删掉 8 张旧卡后，下一次点确认又会补回来——删不干净。
+// 现在确认池只由「记录·往事/当下」的候选事实（record_fact）与 user_report 主动产生。
+// 保留 7 天自动收起，避免僵尸 pending 卡占名额；不再生成任何新卡。
 export async function confirmSeed(env) {
-  const pend = await one(env, "SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending'");
-  let need = CARD_DAILY_LIMIT - Number(pend && pend.n || 0);
-  if (need <= 0) return { ok: true, added: 0, reason: "pool_full" };
-
-  // 7 天没碰的自动收起来，不占名额
-  await run(env,
-    "UPDATE confirm_cards SET status='shelved' WHERE status='pending' AND created_at < datetime('now','-7 days')");
-
-  // 来源一：补录/记录日期型歧义（"青岛买房"那类幻觉的根因）
-  const docs = await all(env,
-    "SELECT doc_id, path, title, content FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND " + CARD_SOURCE_WHERE + " " +
-    "AND (content LIKE '%补录%' OR content LIKE '%记录于%') ORDER BY updated DESC LIMIT 8");
-  const added = [];
-
-  // 每天留最多 4 张给"随机切片建索引"，其余给冲突与抽检
-  const sliced = await factSliceSeed(env, Math.min(4, need));
-  need -= sliced;
-  for (let i = 0; i < sliced; i++) added.push("fact_slice");
-
-  for (const d of docs) {
-    if (need <= 0) break;
-    const lines = String(d.content || "").split(/\n/).filter((l) => /补录|记录于|登记于/.test(l) && l.length < 300);
-    for (const line of lines.slice(0, 2)) {
-      if (need <= 0) break;
-      const claim = claimFromLine(line);
-      if (!claim) continue;
-      const dup = await one(env, "SELECT id FROM confirm_cards WHERE original_text=? LIMIT 1", line.trim().slice(0, 500));
-      if (dup) continue;
-      await run(env,
-        "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, doc_id, doc_path, status) " +
-        "VALUES ('date_ambiguity', ?, ?, ?, ?, ?, 'pending')",
-        line.trim().slice(0, 500), claim, "来自档案原文，点开可看上下文", d.doc_id, d.path);
-      added.push("date_ambiguity");
-      need--;
-    }
-  }
-
-  // 不再生产 random_audit 卡：随机窗口会把「文件夹/修改时间」这种元数据
-  // 当成原话推给人确认（2026-11-05 实测）。要抽检，用「上一条不对」主动报。
-  // 确认池只留：fact_slice（自己的口述/便签切片）、date_ambiguity、user_report、ui_change。
-  return { ok: true, added: added.length, kinds: added };
+  try {
+    await run(env,
+      "UPDATE confirm_cards SET status='shelved' WHERE status='pending' AND created_at < datetime('now','-7 days')");
+  } catch {}
+  return { ok: true, added: 0, kinds: [], reason: "auto_seed_disabled" };
 }
 
 export async function confirmList(env, status) {
@@ -1222,7 +1102,14 @@ export async function confirmDecide(env, body) {
     } catch {}
     await run(env, "UPDATE confirm_cards SET status='accepted', decided_at=?, user_edit=? WHERE id=?",
       nowIso(), value, id);
-    await confirmSeed(env);
+    // 确认过就把这条记录从「等你处理」里销账，别让 inbox 永远停在 awaiting_user。
+    if (ctx.inbox_id) {
+      try {
+        await run(env,
+          "UPDATE lifeos_inbox SET status='organized', needs_user_action=0, processed_at=?, user_action=?, user_action_at=? WHERE inbox_id=?",
+          nowIso(), action === "edit" ? "corrected" : "confirmed", nowIso(), ctx.inbox_id);
+      } catch {}
+    }
     return { ok: true, accepted: true, indexed: true, note: "已写入结构化索引（记录确认）" };
   }
 
@@ -1284,17 +1171,9 @@ export async function confirmDecide(env, body) {
 
 // ---------------------------------------------------------------- 洞察卡（一个生成器，九种卡片）
 // 全部用 SQL / 正则算出来，不调模型：便宜小模型做事实提炼是最差办法。
-export const INSIGHT_KINDS = [
-  "weekly", "money", "bazi_review", "relationship", "replay",
-  "wordfreq", "health", "clone", "socratic"
-];
-
-const BAZI_BASE = {
-  bazi: "乙亥 甲申 甲戌 癸酉",
-  dayMaster: "甲木", month: "申月身弱", likes: "喜水木",
-  dayun: "庚辰（2026.9 - 2036.9）",
-  note: "命理只作辅助参照，用于解释窗口与倾向，不给未来吉凶预测；与真实经历冲突时以经历为准。"
-};
+// 洞察只保留两类：每周一条 + 精力/健康一条。其余七类（金钱/八字/关系/重演/词频/口吻/盘问）
+// 2026-11-14 所有者决定不再用，生成器与卡片一并删掉，历史 insight_cards 行留着不影响主链路。
+export const INSIGHT_KINDS = ["weekly", "health"];
 
 function topN(map, n) {
   return Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, n);
@@ -1310,22 +1189,6 @@ async function docsOf(env, category, limit = 3) {
     "SELECT title, content FROM documents WHERE COALESCE(deleted_at,'')='' AND category=? " +
     "AND " + DOC_CANONICAL_SQL + " " +
     "ORDER BY canonical DESC, LENGTH(content) DESC LIMIT " + Number(limit), category);
-}
-
-function moneyFromText(text) {
-  const out = [];
-  const re = /(20\d{2}[-/]\d{1,2}[-/]\d{1,2})[^\n]{0,80}?(\d{2,9}(?:\.\d{2})?)/g;
-  let m;
-  while ((m = re.exec(text)) !== null && out.length < 400) out.push({ date: m[1], amount: Number(m[2]) });
-  return out;
-}
-
-function yearFromText(text) {
-  const years = new Map();
-  const re = /(20\d{2})[-/年](\d{1,2})?/g;
-  let m;
-  while ((m = re.exec(text)) !== null) years.set(m[1], (years.get(m[1]) || 0) + 1);
-  return years;
 }
 
 async function cardWeekly(env) {
@@ -1345,78 +1208,6 @@ async function cardWeekly(env) {
   };
 }
 
-async function cardMoney(env) {
-  const docs = await docsOf(env, "账单", 2);
-  const items = docs.flatMap((d) => moneyFromText(String(d.content || "").slice(0, 400000)));
-  const byMonth = new Map();
-  for (const it of items) {
-    const k = it.date.slice(0, 7);
-    byMonth.set(k, (byMonth.get(k) || 0) + it.amount);
-  }
-  const top = topN(byMonth, 6).map(([k, v]) => k + "：" + Math.round(v).toLocaleString() + " 元").join("\n");
-  return {
-    title: "金钱心理图谱 · 按月的数字", body:
-      "从账单原文里按日期抓到 " + items.length + " 笔金额。\n" + (top || "未抓到可对齐的日期与金额") +
-      "\n\n这些只是流水，不是评价。要不要结合当时的记录看情绪，由你决定。",
-    evidence: "documents.category=账单"
-  };
-}
-
-async function cardBaziReview(env) {
-  const docs = await docsOf(env, "时间线", 1);
-  const years = docs.length ? yearFromText(String(docs[0].content || "").slice(0, 300000)) : new Map();
-  const list = topN(years, 8).map(([y, n]) => y + " 年：" + n + " 条记载").join("\n");
-  return {
-    title: "八字流年 · 与真实经历的对齐", body:
-      "排盘：" + BAZI_BASE.bazi + "；日主" + BAZI_BASE.dayMaster + "，" + BAZI_BASE.month + "，" +
-      BAZI_BASE.likes + "；当前大运 " + BAZI_BASE.dayun + "。\n\n" +
-      "档案里各年份的记载条数：\n" + (list || "未解析到年份") +
-      "\n\n" + BAZI_BASE.note,
-    evidence: "documents.category=时间线 + 用户档案"
-  };
-}
-
-async function cardRelationship(env) {
-  const docs = await docsOf(env, "微信", 1);
-  const text = docs.length ? String(docs[0].content || "").slice(0, 200000) : "";
-  const hits = ["分手", "吵架", "冷战", "生气", "喜欢", "在吗", "算了"].filter((w) => text.indexOf(w) >= 0);
-  return {
-    title: "关系风控 · 先看投入再看结论", body:
-      "在一份微信档案里出现的信号词：" + (hits.join("、") || "无") +
-      "。\n\n这里不做劝分劝合，只提醒一句：投入的时间、钱和情绪是可以数出来的，" +
-      "要不要继续，是你自己的决定。需要时可以在对话里点开「理智分析师」。",
-    evidence: "documents.category=微信"
-  };
-}
-
-async function cardReplay(env) {
-  const docs = await docsOf(env, "时间线", 1);
-  const text = docs.length ? String(docs[0].content || "").slice(0, 300000) : "";
-  const risky = ["全部身家", "借钱", "冲动", "赌", "一定要", "必须拿下"].filter((w) => text.indexOf(w) >= 0);
-  return {
-    title: "历史重演雷达 · 事中提醒", body:
-      "档案里出现过的高风险措辞：" + (risky.join("、") || "暂未命中") +
-      "。\n\n以后你写下类似的话时，系统会把它和这段历史并排给你看，不替你做判断。",
-    evidence: "documents.category=时间线"
-  };
-}
-
-async function cardWordfreq(env) {
-  const logs = await chatTexts(env);
-  const freq = new Map();
-  const stop = new Set(["我们", "你们", "他们", "这个", "那个", "可以", "什么", "怎么", "因为", "所以", "就是", "没有", "一个", "自己", "现在", "觉得"]);
-  for (const t of logs) {
-    const clean = t.replace(/[^\u4e00-\u9fa5]/g, "");
-    for (let i = 0; i + 2 <= clean.length; i++) {
-      const w = clean.slice(i, i + 2);
-      if (!stop.has(w)) freq.set(w, (freq.get(w) || 0) + 1);
-    }
-  }
-  const top = topN(freq, 10).map(([w, n]) => w + " " + n).join("、");
-  return { title: "潜意识词频 · 数出来的", body: "最近记录里最高频的双字词：" + (top || "样本不足") +
-    "\n\n只是统计，不是诊断。", evidence: "chat_logs 双字滑窗" };
-}
-
 async function cardHealth(env) {
   const docs = await docsOf(env, "健康", 1);
   const text = docs.length ? String(docs[0].content || "").slice(0, 300000) : "";
@@ -1433,25 +1224,9 @@ async function cardHealth(env) {
   return { title: "精力曲线 · 原始数据点", body, evidence: "documents.category=健康 + chat_logs" };
 }
 
-async function cardClone(env) {
-  const logs = await chatTexts(env);
-  const samples = logs.filter((t) => t.length >= 8 && t.length <= 80).slice(0, 12);
-  return { title: "你的语言样本 · 原话", body: samples.join("\n") || "样本不足，多说几句就有了。" +
-    "\n\n以后想让我用你的口吻写东西，就以这些为样例，不凭空模仿。", evidence: "chat_logs 用户原话" };
-}
-
-async function cardSocratic(env) {
-  return { title: "苏格拉底盘问 · 默认关闭", body:
-    "重大决定前可开启。开启后我不安慰、不建议，只连续追问：\n" +
-    "1. 这件事最坏的结果是什么，你扛得住吗？\n2. 有没有证据支持你现在这个判断？\n" +
-    "3. 如果一年后回头看，你会怎么评价今天？\n\n" +
-    "回答之前先看档案里有没有类似的过去。", evidence: "模式预设" };
-}
-
 const CARD_BUILDERS = {
-  weekly: cardWeekly, money: cardMoney, bazi_review: cardBaziReview,
-  relationship: cardRelationship, replay: cardReplay, wordfreq: cardWordfreq,
-  health: cardHealth, clone: cardClone, socratic: cardSocratic
+  weekly: cardWeekly,
+  health: cardHealth
 };
 
 export async function insightGenerate(env, kind) {
@@ -1485,15 +1260,9 @@ export async function tryInsightAnswer(env, question) {
   const q = s(question, 300);
   // 明确的“提醒我…”先归待办；不要被“提醒我”这个洞察关键词抢走。
   if (parseReminder(q).matched) return null;
-  if (!/建议|怎么办|该不该|帮我分析|怎么看|给我点|复盘|洞察|提醒我|注意什么/.test(q)) return null;
-  let kind = "weekly";
-  if (/钱|花|消费|账单|买房|财务/.test(q)) kind = "money";
-  else if (/身体|累|睡|精力|健康|状态/.test(q)) kind = "health";
-  else if (/八字|命理|流年|大运/.test(q)) kind = "bazi_review";
-  else if (/她|他|关系|感情|相处|喜欢/.test(q)) kind = "relationship";
-  else if (/以前|过去|重演|又|历史/.test(q)) kind = "replay";
-  else if (/词|口头|总说|老说/.test(q)) kind = "wordfreq";
-  else if (/盘问|追问|问问我|别哄/.test(q)) kind = "socratic";
+  if (!/建议|怎么办|该不该|帮我分析|怎么看|给我点|复盘|洞察|注意什么/.test(q)) return null;
+  // 洞察只剩两类：身体/精力走 health，其它复盘/建议走 weekly。
+  const kind = /身体|累|睡|精力|健康|状态|作息/.test(q) ? "health" : "weekly";
   try {
     const c = await one(env,
       "SELECT title, body, evidence FROM insight_cards WHERE kind=? ORDER BY id DESC LIMIT 1", kind);
@@ -1879,7 +1648,7 @@ export async function todaySummary(env, date) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) ? String(date) : beijingDate(Date.now());
   let quote = { ok: false }, health = { ok: false }, exercise = { ok: false };
   let reminders = { ok: false, todos: [], total: 0 };
-  let cards = { ok: false, cards: [], counts: [] };
+  let cards = { ok: false, rows: [] };
   let ideas = { ok: false, ideas: [] };
   let state = null;
   let cron = null;
@@ -1888,15 +1657,20 @@ export async function todaySummary(env, date) {
     healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
     exerciseYesterday(env).then((x) => { exercise = x; }).catch(() => {}),
     todayReminders(env, d).then((x) => { reminders = x; }).catch(() => {}),
-    confirmList(env, "pending").then((x) => { cards = x; }).catch(() => {}),
+    // 确认只留两类新卡：候选事实 record_fact + 用户纠错 user_report。
+    // 旧 fact_slice/date_ambiguity/random_audit/ui_change 不再进今天页。
+    env.DB.prepare(
+      "SELECT id, kind, original_text, ai_claim, context_text, doc_id, doc_path, created_at " +
+      "FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report') " +
+      "ORDER BY created_at DESC LIMIT 30").all().then((r) => { cards = { ok: true, rows: (r && r.results) || [] }; }).catch(() => {}),
     listRecentIdeas(env, 3).then((x) => { ideas = x; }).catch(() => {}),
     latestObservation(env, d).then((x) => { state = x; }).catch(() => {}),
     one(env, "SELECT scheduled_for, ok, inbox_done, error FROM lifeos_cron_run WHERE cron='*/10 * * * *' ORDER BY scheduled_for DESC LIMIT 1")
       .then((x) => { cron = x || null; }).catch(() => {})
   ];
   await Promise.all(jobs);
-  const cardRows = (cards && cards.cards || []).slice(0, 5);
-  const pendingCount = (cards && cards.counts || []).filter((x) => x.status === "pending")[0];
+  const cardRows = (cards && cards.rows || []).slice(0, 5);
+  const cardTotal = (cards && cards.rows || []).length;
   return {
     ok: true,
     date: d,
@@ -1905,7 +1679,7 @@ export async function todaySummary(env, date) {
     todos: (reminders && reminders.todos) || [],
     todo_total: Number((reminders && reminders.total) || 0),
     cards: cardRows,
-    card_total: Number((pendingCount && pendingCount.n) || cardRows.length),
+    card_total: cardTotal,
     ideas: (ideas && ideas.ideas) || [],
     state: state || null,
     exercise,
@@ -1945,6 +1719,9 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "ideas/recent" && method === "GET") return ok(await listRecentIdeas(env, q("limit") || 3));
     if (action === "records/reclassify" && method === "POST") {
       return ok(await reclassifyRecord(env, { inboxId: body.inbox_id, kind: body.record_kind }));
+    }
+    if (action === "records/commit" && method === "POST") {
+      return ok(await commitRecord(env, { text: body.text, kind: body.record_kind, date: body.date }));
     }
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));
@@ -1990,10 +1767,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "daily/delete" && method === "POST") return ok(await dailyDelete(env, body));
     if (action === "exercise/today" && method === "GET") return ok(await exerciseToday(env));
     if (action === "exercise/log" && method === "POST") return ok(await exerciseLog(env, body));
-    if (action === "facts/seed" && method === "POST") {
-      const n = await factSliceSeed(env, Number(body.max || 4));
-      return ok({ ok: true, added: n });
-    }
+    if (action === "facts/seed" && method === "POST") return ok({ ok: true, added: 0, reason: "auto_seed_disabled" });
     if (action === "upload" && method === "POST") return ok(await uploadIntake(env, body));
     if (action === "tasks" && method === "GET") return ok(await bigTasks(env));
     if (action === "timeline" && method === "GET") return ok(await timelineYears(env));

@@ -28,7 +28,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, beijingDate } from "./health.js";
-import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord } from "./records.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -55,7 +55,8 @@ import {
 } from "./assistant-tools.js";
 import { credibility, documentCredibility } from "./credibility.js";
 // v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
-import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS } from "./intent.js";
+import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
+import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionLoad, sessionList,
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
@@ -5405,14 +5406,17 @@ async function applyRecordArtifacts(env, { content, recordKind, recordDate, inbo
   const rk = recordKind || "now";
   let out = null;
   let status = "organized", needs = 0;
-  if (rk === "idea") {
+  const question = isQuestionText(content) || isQuestionLike(content);
+  const opinion = isOpinionLike(content);
+  if (rk === "idea" || question || opinion) {
+    // 问句 / 观点 / 偏好都不该进事实账本；问句理论上不会走到 record，这里是双保险。
     out = await saveIdea(env, { content, date: recordDate, inboxId });
   } else if (rk === "past" || rk === "now") {
     if (isState || isStateText(content)) {
       out = await saveObservation(env, { content, date: recordDate, inboxId });
     } else {
       out = await createFactCandidate(env, { content, date: recordDate, kind: rk, inboxId });
-      status = "awaiting_user"; needs = 1;
+      if (out && out.ok && !out.duplicate) { status = "awaiting_user"; needs = 1; }
     }
   }
   // 已经按四类派生过，就不再让 10 分钟 Inbox 整理器重复处理。
@@ -5613,6 +5617,7 @@ async function aiChatStream(request, env) {
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
@@ -5848,6 +5853,7 @@ async function aiChatRouter(request, env) {
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
@@ -6216,6 +6222,20 @@ export default {
         run.error = (run.error ? run.error + "; " : "") + "insightRefresh:" + String(e).slice(0, 160);
       }
     }
+    // 每日 06:00（北京）：把免费额度用在「变准」上——补候选事实抽取、意图复核、档案摘要。
+    // 放 waitUntil 里后台跑，别把这次 cron 的墙上时间撑爆；每个 job 各自落 lifeos_daily_job。
+    if (String(event.cron) === "0 22 * * *") {
+      try {
+        ctx.waitUntil(runDailyBatch(env, {
+          jobs: ["insights", "record_extract", "intent_hardening", "doc_digest"], budget: 40
+        }).then((r) => console.log("daily_batch", JSON.stringify({
+          day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
+        }))).catch((e) => console.log("daily_batch_err", String(e).slice(0, 200))));
+        run.cursor = (run.cursor ? run.cursor + "; " : "") + "daily_batch=queued";
+      } catch (e) {
+        run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "dailyBatch:" + String(e).slice(0, 160);
+      }
+    }
     // 知识层：每周最多一条主动洞察 + 领一张上传整理任务（都用规则，不调模型）
     try {
       // 先补传被额度挡在原话缓冲里的话：他说的话永远排在派生工作前面。
@@ -6258,6 +6278,15 @@ export default {
       }
     } catch (e) {
       run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "inboxProcess:" + String(e).slice(0, 160);
+    }
+    // 每 10 分钟顺手推一小步「榨额度」增量：只跑能自我续跑、幂等的抽取/摘要，预算 4 次，
+    // 靠 extracted 标记与 KV 摘要键去重，绝不重复烧额度；重的 insights/intent 只在每日 06:00 那档跑。
+    if (String(event.cron) === "*/10 * * * *") {
+      try {
+        ctx.waitUntil(runDailyBatch(env, { jobs: ["record_extract", "doc_digest"], budget: 4 })
+          .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
+          .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
+      } catch (e) { /* 增量失败下一轮再来 */ }
     }
 
     run.finished_at = new Date().toISOString();
@@ -6532,6 +6561,16 @@ async function handleRequest(request, env, requestId) {
         return json(await healthAnalyze(env, b.value));
       }
       if (path === "/m/api/health/latest" && method === "GET") return json(await healthLatest(env, url));
+      // 每日额度：视图只读；「跑一次」走手机密钥，一次只推一小步（预算默认 8，够 UI 不超时）。
+      if (path === "/m/api/daily/status" && method === "GET") return json(await dailyOverview(env));
+      if (path === "/m/api/daily/run" && method === "POST") {
+        const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
+        const v = (b && b.value) || {};
+        return json(await runDailyBatch(env, {
+          jobs: Array.isArray(v.jobs) ? v.jobs : ["insights", "record_extract", "doc_digest"],
+          budget: v.budget != null ? Number(v.budget) : 8
+        }));
+      }
       if (path === "/m/api/archive/overview" && method === "GET") return archive.overview(env);
       if (path === "/m/api/archive/timeline" && method === "GET") return archive.timeline(env, url);
       if (path === "/m/api/archive/search" && method === "GET") return archive.search(env, url);
@@ -6714,6 +6753,18 @@ async function handleRequest(request, env, requestId) {
     }
     if (path === "/api/insights/refresh" && method === "POST") {
       return json(await insightGenerate(env, "all"));
+    }
+    // 每日免费额度批处理：桌面端/本机验收可直接触发一次（无需手机密钥）；status 只读回看。
+    if (path === "/api/daily/run" && method === "POST") {
+      const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
+      const v = (b && b.value) || {};
+      return json(await runDailyBatch(env, {
+        jobs: Array.isArray(v.jobs) ? v.jobs : undefined,
+        budget: v.budget != null ? Number(v.budget) : 40
+      }));
+    }
+    if (path === "/api/daily/status" && method === "GET") {
+      return json(await dailyOverview(env));
     }
     if (path === "/api/quotes/import" && method === "POST") {
       try {

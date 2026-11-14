@@ -50,12 +50,20 @@ t("记录四类：往事/当下/妙想/待办", () => {
   assert.match(understandingLine(a, "今天在排练厅过了两遍词"), /记录 · 当下/);
 });
 
-t("普通知识/短写作留在聊天，不误判成查档案或任务", () => {
+t("普通知识/短写作留在聊天；只有交付物硬信号才算任务", () => {
   assert.equal(ruleClassify("什么是量子力学").intent, "ask");
   assert.equal(ruleClassify("为什么天是蓝的").intent, "ask");
   assert.equal(ruleClassify("帮我写一段文案").intent, "ask");
   assert.equal(ruleClassify("帮我翻译这段话").intent, "ask");
-  assert.equal(ruleClassify("写一份报告").intent, "task");
+  // 光「写份报告/写个方案」没有文件/表格信号 → 先在聊天里问清楚，不误建任务（#14/#15 的教训）
+  assert.equal(ruleClassify("写一份报告").intent, "ask");
+  assert.equal(ruleClassify("帮我写个方案").intent, "ask");
+  assert.equal(ruleClassify("今天是几号").intent, "ask");
+  assert.equal(ruleClassify("我多少岁了").intent, "query");
+  // 明确的交付物才算 task
+  assert.equal(ruleClassify("把 2026 年账单按类别整理成一张 Excel 表").intent, "task");
+  assert.equal(ruleClassify("把这些记录导出成 csv 文件").intent, "task");
+  assert.equal(ruleClassify("帮我写个统计脚本").intent, "task");
   assert.equal(ruleClassify("我今年运势怎么样").intent, "query");
 });
 
@@ -98,6 +106,21 @@ t("模型判成 record 也不许吃掉硬问句", async () => {
   });
   assert.equal(r.intent, "query");
   assert.equal(r.source, "rule_override_model");
+});
+
+t("模型判成 task 但没有交付物硬信号，必须降级为 ask（#14/#15 教训）", async () => {
+  const bad = await classifyIntent({ KV: null }, "今天是几号", {
+    force: true,
+    callModel: async () => ({ ok: true, text: '{"intent":"task","keywords":["今天"]}', model: "glm", provider: "zhipu" })
+  });
+  assert.equal(bad.intent, "ask", "无硬信号的 task 不能保留");
+  assert.equal(bad.source, "task_gate");
+  const good = await classifyIntent({ KV: null }, "把这些记录导出成 csv 文件", {
+    force: true,
+    callModel: async () => ({ ok: true, text: '{"intent":"task","keywords":["导出","csv"]}', model: "glm", provider: "zhipu" })
+  });
+  assert.equal(good.intent, "task", "有硬信号的 task 必须保留");
+  assert.equal(good.source, "model");
 });
 
 // 2026-11-06 事故回归：cacheKey 一度是常量 "intent:v5:"（`+ simpleHash(normalized)`

@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-14T16:10Z";
+export const MOBILE_BUILD = "2026-11-15T02:30Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -488,6 +488,8 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:7px;background:var(--ink3)}
 .dot.ok{background:var(--green)}.dot.warn{background:var(--yellow)}.dot.bad{background:var(--red)}
 .dq-block{margin-top:12px}.dq-h{font-size:12px;color:var(--ink3);margin:0 0 4px;letter-spacing:.02em}
+.drain-bar{height:6px;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:2px 0 6px}
+.drain-bar i{display:block;height:100%;width:0;background:var(--ink2);transition:width .3s ease}
 .dot.green{background:var(--green)}
 .dot.yellow{background:var(--yellow)}
 .dot.red{background:var(--red)}
@@ -810,6 +812,12 @@ body.today-open .top{display:none}
 .tcard-q{font-size:13.5px;color:var(--ink);line-height:1.5}
 .tcard-w{font-size:11px;color:var(--ink3);margin-top:2px}
 .tcard-a{display:flex;gap:7px;margin-top:7px}
+.gap{padding:10px 0;border-bottom:1px solid var(--line)}
+.gap:last-child{border-bottom:0;padding-bottom:0}
+.gap-kind{font-size:10.5px;color:var(--ink3);letter-spacing:.04em}
+.gap-q{font-size:13.5px;color:var(--ink);line-height:1.5;margin-top:2px}
+.gap-a{width:100%;margin-top:7px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-family:inherit;font-size:13px}
+.gap-actions{display:flex;gap:7px;margin-top:7px}
 .texercise{font-size:13.5px;color:var(--ink2);line-height:1.6}
 .tstate{font-size:12px;color:var(--ink3);margin-top:6px}
 .idea{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
@@ -943,6 +951,10 @@ html{interpolate-size:allow-keywords}
       <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
       <button class="tmore" id="tcardMore" type="button" hidden></button>
     </div>
+    <div class="tsec" id="tgapSec" hidden>
+      <div class="tsec-h"><span class="tlabel">想问你几件事</span><span class="tmeta" id="tgapMeta"></span></div>
+      <div id="tgapList"></div>
+    </div>
     <div class="tsec" id="texerciseSec">
       <div class="tsec-h"><span class="tlabel">运动</span><span class="tmeta">昨天</span></div>
       <div class="texercise" id="texercise"></div>
@@ -1020,6 +1032,11 @@ html{interpolate-size:allow-keywords}
       <div class="fact-intro">
         这是你的「核心事实」：回答前先查这里，命中就 <b>0 token 直接答</b>，不调模型、不检索。
         多个问法用 <code>|</code> 分隔，例如 <code>老婆|妻子|配偶</code>。这里不是聊天记录，只放你确认过的硬事实。
+      </div>
+      <div id="factProp" hidden>
+        <div class="dq-h">AI 从档案里找到、且多处对照的候选事实</div>
+        <div class="subtle" style="margin:0 0 6px">点「采纳」才会写进小抄；不点就不动。</div>
+        <div id="propList"></div>
       </div>
       <div id="factList"></div>
     </div>
@@ -1132,8 +1149,13 @@ html{interpolate-size:allow-keywords}
       </button>
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle" id="dailySummary">今天用免费额度跑了哪些「变准」的活。</p>
-        <button id="dailyRun" class="mini-btn on" type="button">跑一次</button>
+        <button id="dailyRun" class="mini-btn on" type="button">全部跑一次</button>
         <span id="dailyRunStatus" class="subtle"></span>
+        <div class="dq-block"><div class="dq-h">额度榨干进度（重置前还剩多少没用）</div>
+          <div class="drain-bar"><i id="drainFill"></i></div>
+          <div id="dailyDrain" class="subtle"></div>
+        </div>
+        <div class="dq-block"><div class="dq-h">等你处理</div><div id="dailyPending"><p class="quiet">展开时加载…</p></div></div>
         <div class="dq-block"><div class="dq-h">今天跑的任务</div><div id="dailyJobs"><p class="quiet">展开时加载…</p></div></div>
         <div class="dq-block"><div class="dq-h">免费额度</div><div id="dailyModels"><p class="quiet">展开时加载…</p></div></div>
         <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
@@ -2841,6 +2863,41 @@ html{interpolate-size:allow-keywords}
         box.appendChild(row);
       });
     }).catch(function (e) { $('factList').textContent = '读取失败：' + (e && e.message); });
+    loadProposals();
+  }
+
+  // AI 攒的小抄候选：点「采纳」走后端 pinnedSet 正式入库，点「不用」只搁置。
+  function loadProposals() {
+    kit('proposals').then(function (d) {
+      var wrap = $('factProp'), box = $('propList');
+      if (!wrap || !box) return;
+      var ps = (d && d.proposals) || [];
+      box.textContent = '';
+      wrap.hidden = ps.length === 0;
+      ps.forEach(function (p) {
+        var row = el('div', 'fact-row');
+        row.appendChild(el('div', 'fact-value', String(p.value).slice(0, 80)));
+        row.appendChild(el('div', 'fact-keys', '问法：' + p.fact_key));
+        var src = (p.evidence || []).map(function (e) { return e.category || e.title || ''; }).filter(Boolean).slice(0, 3).join(' ｜ ');
+        row.appendChild(el('div', 'fact-meta', '对照 ' + (p.sources || 0) + ' 个来源' + (src ? '：' + src : '')));
+        var acts = el('div', 'fact-actions');
+        var yes = el('button', 'mini-btn on', '采纳'); yes.type = 'button';
+        yes.onclick = function () { decideProposal(p.id, 'accept', row); };
+        var no = el('button', 'mini-btn', '不用'); no.type = 'button';
+        no.onclick = function () { decideProposal(p.id, 'reject', row); };
+        acts.appendChild(yes); acts.appendChild(no);
+        row.appendChild(acts);
+        box.appendChild(row);
+      });
+    }).catch(function () { /* 候选读不到不影响小抄本体 */ });
+  }
+  function decideProposal(id, action, row) {
+    post('proposals/decide', { id: id, action: action }).then(function () {
+      if (row && row.parentNode) row.parentNode.removeChild(row);
+      var box = $('propList');
+      if (box && !box.children.length) { var w = $('factProp'); if (w) w.hidden = true; }
+      if (action === 'accept') { loadFacts(); loadArchive(); setConn('已采纳进小抄'); }
+    }).catch(function (e) { setConn('操作失败：' + ((e && e.message) || '稍后再试')); });
   }
 
   $('factAdd').addEventListener('click', function () { openFactModal(null); });
@@ -3152,6 +3209,35 @@ html{interpolate-size:allow-keywords}
           jb.appendChild(r);
         });
       }
+      // 榨干进度：把有日限额的池子加总，给一条进度条 + 每个池子的「已用/上限」。
+      var dr = d.drain || {};
+      var fill = $('drainFill');
+      var pct = dr.limit > 0 ? Math.min(100, Math.round((dr.used / dr.limit) * 100)) : 0;
+      if (fill) fill.style.width = pct + '%';
+      var db = $('dailyDrain');
+      if (db) {
+        db.textContent = '';
+        if (dr.pools && dr.pools.length) {
+          db.appendChild(el('p', 'subtle', '总体已用 ' + dr.used + ' / ' + dr.limit + '（' + pct + '%）· 到点重置前还剩 ' + Math.max(0, dr.limit - dr.used) + ' 次没用'));
+          dr.pools.forEach(function (p) {
+            var r = el('div', 'krow');
+            r.appendChild(el('span', 'dot ' + (p.remaining <= 0 ? 'bad' : p.remaining <= p.limit * 0.1 ? 'ok' : 'warn')));
+            r.appendChild(el('span', 'kmain', p.display));
+            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + (p.unit || '次') + (p.reset ? ' · ' + p.reset : '')));
+            db.appendChild(r);
+          });
+        } else {
+          db.appendChild(el('p', 'quiet', '今天没有带日限额的池子。'));
+        }
+      }
+      var pb = $('dailyPending');
+      if (pb) {
+        pb.textContent = '';
+        var pn = Number(d.pending_proposals || 0), gn = Number(d.pending_gaps || 0);
+        if (!pn && !gn) pb.appendChild(el('p', 'quiet', '没有等你处理的。'));
+        if (pn) pb.appendChild(el('p', 'subtle', '· 小抄候选待采纳 ' + pn + ' 条 —— 去「一页小抄」看'));
+        if (gn) pb.appendChild(el('p', 'subtle', '· 想问你的事 ' + gn + ' 件 —— 去「今天」页回答'));
+      }
       var mb = $('dailyModels');
       if (mb) {
         mb.textContent = '';
@@ -3198,7 +3284,7 @@ html{interpolate-size:allow-keywords}
     if (!activeKey) return;
     var st = $('dailyRunStatus'); if (st) st.textContent = '正在用免费额度跑一小步…';
     var btn = $('dailyRun'); if (btn) btn.disabled = true;
-    var payload = { jobs: ['insights', 'record_extract', 'doc_digest'], budget: 8 };
+    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 60 };
     api('/m/api/daily/run', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         if (btn) btn.disabled = false;
@@ -4237,6 +4323,55 @@ html{interpolate-size:allow-keywords}
       $('thealthStats').textContent = '读取失败，稍后再试。';
       $('thealthAnalysis').textContent = (e && e.message) || '';
     });
+    tLoadGaps();
+  }
+  // 「想问你几件事」：系统从时间线缺口、以及你以前随口说要做的里挑出来的问题。
+  // 回答一句就走统一写入口记一笔（缺口=往事，追问=当下），不必离开这一页。
+  function tLoadGaps() {
+    kit('gaps').then(function (d) {
+      var sec = $('tgapSec'), box = $('tgapList'), meta = $('tgapMeta');
+      if (!sec || !box) return;
+      var gs = (d && d.gaps) || [];
+      box.textContent = '';
+      sec.hidden = gs.length === 0;
+      if (meta) meta.textContent = gs.length ? ('共 ' + gs.length + ' 件') : '';
+      gs.slice(0, 6).forEach(function (g) { box.appendChild(buildGap(g)); });
+    }).catch(function () { /* 缺口读不到不影响今天页 */ });
+  }
+  function buildGap(g) {
+    var row = el('div', 'gap');
+    row.appendChild(el('div', 'gap-kind', g.kind === 'followup' ? '后来做了吗' : '时间线'));
+    row.appendChild(el('div', 'gap-q', String(g.question || '').slice(0, 160)));
+    var inp = el('input', 'gap-a');
+    inp.type = 'text';
+    inp.placeholder = g.kind === 'followup' ? '一句话回我后来怎么样了…' : '补一句那段时间的事…';
+    var acts = el('div', 'gap-actions');
+    var send = el('button', 'mini-btn on', '记下'); send.type = 'button';
+    function answer() {
+      var v = String(inp.value || '').trim();
+      if (!v) { setConn('先写一句再记。'); return; }
+      send.disabled = true;
+      post('gaps/answer', { id: g.id, text: v }).then(function (r) {
+        if (r && r.ok) {
+          if (row.parentNode) row.parentNode.removeChild(row);
+          setConn(r.message || '已记下');
+        } else {
+          send.disabled = false;
+          setConn((r && r.message) || '这条没记上，再试一次');
+        }
+      }).catch(function () { send.disabled = false; setConn('这条没记上，稍后再试'); });
+    }
+    send.onclick = answer;
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
+    var skip = el('button', 'mini-btn', '不用问'); skip.type = 'button';
+    skip.onclick = function () {
+      post('gaps/dismiss', { id: g.id }).then(function () {
+        if (row.parentNode) row.parentNode.removeChild(row);
+      }).catch(function () { setConn('这条没跳过，稍后再试'); });
+    };
+    acts.appendChild(send); acts.appendChild(skip);
+    row.appendChild(inp); row.appendChild(acts);
+    return row;
   }
   function tComplete(item, row) {
     kit('reminders/done', { method: 'POST', body: JSON.stringify({ id: item.id }) })

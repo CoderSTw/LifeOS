@@ -820,6 +820,85 @@ export async function pinnedSet(env, body) {
   return { ok: true, saved: true };
 }
 
+// —— 每日额度产出 A：小抄候选（pinned_proposal）——
+// AI 从档案里抽出、且至少被 2 个来源对照的简短事实先进这里，绝不自动进小抄；
+// 只有你在 UI 点「采纳」，才经 pinnedSet 正式写进 pinned_facts（带版本账本与审计）。
+function proposalEvidence(raw) {
+  try { const j = JSON.parse(String(raw || "[]")); return Array.isArray(j) ? j : []; } catch { return []; }
+}
+
+export async function proposalsList(env) {
+  const pending = await all(env,
+    "SELECT id, fact_key, value, evidence_json, sources, created_at FROM pinned_proposal " +
+    "WHERE status='pending' ORDER BY sources DESC, id DESC LIMIT 40");
+  return {
+    ok: true,
+    proposals: pending.map((p) => ({
+      id: p.id, fact_key: p.fact_key, value: p.value, sources: Number(p.sources || 0),
+      evidence: proposalEvidence(p.evidence_json)
+    }))
+  };
+}
+
+export async function proposalDecide(env, body) {
+  const id = Number(body.id);
+  const action = s(body.action, 20).trim();
+  if (!id) return fail("id_required");
+  const p = await one(env, "SELECT id, fact_key, value, status FROM pinned_proposal WHERE id=?", id);
+  if (!p) return fail("not_found", 404);
+  if (action === "accept") {
+    if (p.status === "pending") {
+      // 复用 pinnedSet：走和手动添加完全一样的入库路径（覆盖检查、版本账本、审计）。
+      const r = await pinnedSet(env, { fact_key: p.fact_key, value: p.value, source: "ai_proposal" });
+      if (r instanceof Response) return r;         // key_exists 等冲突原样回传
+      await run(env, "UPDATE pinned_proposal SET status='accepted', decided_at=? WHERE id=?", nowIso(), id);
+    }
+    return { ok: true, accepted: true, fact_key: p.fact_key };
+  }
+  if (action === "reject") {
+    await run(env, "UPDATE pinned_proposal SET status='rejected', decided_at=? WHERE id=?", nowIso(), id);
+    return { ok: true, rejected: true };
+  }
+  return fail("bad_action");
+}
+
+// —— 每日额度产出 B：想问你的事（lifeos_gap：timeline 缺口 + followup 开放回路）——
+// 你回答后走统一写入口记一笔（缺口补的是往事，追问补的是当下近况），问题标 answered。
+export async function gapsList(env, kind) {
+  const k = s(kind, 20).trim();
+  if (k === "timeline" || k === "followup")
+    return { ok: true, gaps: await all(env,
+      "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
+      "WHERE status='pending' AND kind=? ORDER BY id DESC LIMIT 30", k) };
+  return { ok: true, gaps: await all(env,
+    "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
+    "WHERE status='pending' ORDER BY id DESC LIMIT 30") };
+}
+
+export async function gapAnswer(env, body) {
+  const id = Number(body.id);
+  const text = s(body.text, 2000).trim();
+  if (!id) return fail("id_required");
+  if (!text) return fail("text_required");
+  const g = await one(env, "SELECT id, kind, status FROM lifeos_gap WHERE id=?", id);
+  if (!g) return fail("not_found", 404);
+  const kind = g.kind === "timeline" ? "past" : "now";
+  const commit = await commitRecord(env, { text, kind, date: body.date || undefined });
+  if (!commit || commit.ok === false)
+    return ok({ ok: false, code: (commit && commit.code) || "record_failed", message: (commit && commit.message) || "这条没能记上。" });
+  await run(env,
+    "UPDATE lifeos_gap SET status='answered', answer_inbox_id=?, answered_at=? WHERE id=? AND status='pending'",
+    commit.inbox_id || null, nowIso(), id);
+  return { ok: true, answered: true, inbox_id: commit.inbox_id || null, kind, message: commit.message || "已记下。" };
+}
+
+export async function gapDismiss(env, body) {
+  const id = Number(body.id);
+  if (!id) return fail("id_required");
+  const r = await run(env, "UPDATE lifeos_gap SET status='dismissed', answered_at=? WHERE id=? AND status='pending'", nowIso(), id);
+  return { ok: true, dismissed: Number((r && r.meta && r.meta.changes) || 0) > 0 };
+}
+
 // 运行时拼核心背景，替代写死在源码里的 IMPORTANT_FACTS（会过期）
 export async function pinnedPrefix(env) {
   try {
@@ -1733,6 +1812,11 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "facts/history" && method === "GET") return ok(await pinnedHistory(env, q("key")));
     if (action === "facts/rollback" && method === "POST") return ok(await pinnedRollback(env, body));
     if (action === "facts/conflicts" && method === "GET") return ok(await factConflicts(env));
+    if (action === "proposals" && method === "GET") return ok(await proposalsList(env));
+    if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
+    if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
+    if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
+    if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));
     if (action === "index/build" && method === "POST") {
       return ok(await kitIndexBuild(env, Number(body.max_chunks || 400)));

@@ -6222,12 +6222,13 @@ export default {
         run.error = (run.error ? run.error + "; " : "") + "insightRefresh:" + String(e).slice(0, 160);
       }
     }
-    // 每日 06:00（北京）：把免费额度用在「变准」上——补候选事实抽取、意图复核、档案摘要。
-    // 放 waitUntil 里后台跑，别把这次 cron 的墙上时间撑爆；每个 job 各自落 lifeos_daily_job。
+    // 每日 06:00（北京）：把免费额度用在「变准」上——补候选事实、攒小抄、找时间线缺口、追开放回路、写本周回顾、档案摘要。
+    // 放 waitUntil 后台跑，别把这次 cron 的墙上时间撑爆；每个 job 各自落 lifeos_daily_job，自带幂等/每日锁不会重复烧额度。
     if (String(event.cron) === "0 22 * * *") {
       try {
         ctx.waitUntil(runDailyBatch(env, {
-          jobs: ["insights", "record_extract", "intent_hardening", "doc_digest"], budget: 40
+          jobs: ["insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+          budget: 60
         }).then((r) => console.log("daily_batch", JSON.stringify({
           day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
         }))).catch((e) => console.log("daily_batch_err", String(e).slice(0, 200))));
@@ -6279,11 +6280,13 @@ export default {
     } catch (e) {
       run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "inboxProcess:" + String(e).slice(0, 160);
     }
-    // 每 10 分钟顺手推一小步「榨额度」增量：只跑能自我续跑、幂等的抽取/摘要，预算 4 次，
-    // 靠 extracted 标记与 KV 摘要键去重，绝不重复烧额度；重的 insights/intent 只在每日 06:00 那档跑。
+    // 每 10 分钟顺手推一小步「榨额度」增量：在额度到点重置之前把它榨干。
+    // 跑的都是能自我续跑、幂等、自带每日锁的 job（proposals/gaps/followups 每天最多问一次，
+    // record_extract/doc_digest 靠 extracted 标记与 KV 摘要键去重），绝不重复烧额度；
+    // 最重的 insights/intent_hardening 只在每日 06:00 那档跑。
     if (String(event.cron) === "*/10 * * * *") {
       try {
-        ctx.waitUntil(runDailyBatch(env, { jobs: ["record_extract", "doc_digest"], budget: 4 })
+        ctx.waitUntil(runDailyBatch(env, { jobs: ["proposals", "gaps", "followups", "record_extract", "doc_digest"], budget: 8 })
           .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
           .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
       } catch (e) { /* 增量失败下一轮再来 */ }
@@ -6567,7 +6570,7 @@ async function handleRequest(request, env, requestId) {
         const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
         const v = (b && b.value) || {};
         return json(await runDailyBatch(env, {
-          jobs: Array.isArray(v.jobs) ? v.jobs : ["insights", "record_extract", "doc_digest"],
+          jobs: Array.isArray(v.jobs) ? v.jobs : ["insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
           budget: v.budget != null ? Number(v.budget) : 8
         }));
       }

@@ -47,6 +47,37 @@ function newId() {
 }
 function nowIso() { return new Date().toISOString(); }
 
+function parseJsonArray(text) {
+  const raw = String(text == null ? "" : text).trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  const a = raw.indexOf("["), b = raw.lastIndexOf("]");
+  if (a < 0 || b <= a) return [];
+  try { const j = JSON.parse(raw.slice(a, b + 1)); return Array.isArray(j) ? j : []; } catch { return []; }
+}
+function parseJsonObject(text) {
+  const raw = String(text == null ? "" : text).trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(raw.slice(a, b + 1)); } catch { return null; }
+}
+// 用来做「多方对照」检索的核心词：优先具体人名，否则取最长中文串；限长避免超过 D1 的 50 字节 LIKE 上限。
+function coreToken(value, person) {
+  const p = String(person || "").trim();
+  if (p && p.length >= 2 && p.length <= 12) return p;
+  const runs = String(value || "").match(/[一-龥]{2,}/g) || [];
+  runs.sort((a, b) => b.length - a.length);
+  return (runs[0] || "").slice(0, 12);
+}
+function beijingYear(ms) {
+  try { return Number(beijingDate(ms || Date.now()).slice(0, 4)); } catch { return 2026; }
+}
+function isoWeekStart(ms) {
+  const d = new Date((ms || Date.now()) + 8 * 3600000);
+  const day = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - day);
+  return d.toISOString().slice(0, 10);
+}
+
+
 // 造一个只走免费链、并会计数的调用器；签名与 callModel(env, args) 对齐，
 // 这样 classifyIntent 直接拿它当 opts.callModel 也能用。超过 maxCalls 直接返回不可用。
 function makeFreeCaller(env, state, maxCalls) {
@@ -186,8 +217,184 @@ async function jobDocDigest(env, ctx, limit = 6) {
     detail: JSON.stringify({ scanned, made, capped }) };
 }
 
+// —— 任务 A：从档案抽「多方对照」的简短事实，进 pinned_proposal 待你确认后才入小抄 ——
+// 一页小抄会整表注入每次提示词，所以绝不自动写 active；只攒候选，人来点「采纳」。
+const PROPOSE_SYSTEM = [
+  "你在从一个人的中文档案里抽取「确定、简短、可被别人核对」的事实。",
+  "只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",
+  '{"key":"这个事实的别名，用|分隔2~4个，如 母亲|妈妈|我妈","value":"一句话事实，≤40字，有具体时间/人名就保留","person":"涉及的具体人名，没有就空串"}',
+  "只抽这段明确写到的；不推测、不合并、不抽观点/情绪/计划。没有可抽的就返回 []。"
+].join("\n");
+
+async function jobPinnedProposals(env, ctx, maxNew = 6) {
+  if (!env.KV) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"no_kv"}' };
+  const docs = await env.DB.prepare(
+    "SELECT doc_id, title, category, substr(content,1,3000) body FROM documents " +
+    "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') " +
+    "AND category IN ('回忆录','时间线','画像','便签','日常记录','OCR') ORDER BY LENGTH(content) DESC LIMIT 30"
+  ).all().then((r) => (r && r.results) || []).catch(() => []);
+  let made = 0, scanned = 0, capped = 0, dups = 0;
+  for (const d of docs) {
+    if (made >= maxNew) break;
+    try { if (await env.KV.get("dq:propdoc:" + d.doc_id)) continue; } catch {}
+    const r = await ctx.call(env, {
+      messages: [
+        { role: "system", content: PROPOSE_SYSTEM },
+        { role: "user", content: ("【来源：" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "")).slice(0, 2600) }
+      ],
+      maxTokens: 600, temperature: 0, timeoutMs: 20000, role: "small", task: "extract"
+    });
+    if (!r || !r.ok) { if (r && r.over_limit) { capped++; } continue; }
+    try { await env.KV.put("dq:propdoc:" + d.doc_id, nowIso(), { expirationTtl: 60 * 60 * 24 * 45 }); } catch {}
+    scanned++;
+    for (const f of parseJsonArray(r.text)) {
+      const value = String((f && f.value) || "").trim().replace(/\s+/g, " ").slice(0, 80);
+      if (!value || value.length < 4) continue;
+      const key = (String((f && f.key) || "").trim().slice(0, 120)) || value.slice(0, 12);
+      const token = coreToken(value, (f && f.person) || "");
+      if (!token || token.length < 2) continue;
+      const like = "%" + token + "%";
+      const dupActive = await env.DB.prepare(
+        "SELECT 1 FROM pinned_facts WHERE active=1 AND (value LIKE ?1 OR fact_key LIKE ?1) LIMIT 1").bind(like).first().catch(() => null);
+      if (dupActive) { dups++; continue; }
+      const dupProp = await env.DB.prepare(
+        "SELECT 1 FROM pinned_proposal WHERE status='pending' AND value LIKE ?1 LIMIT 1").bind(like).first().catch(() => null);
+      if (dupProp) { dups++; continue; }
+      // 多方对照：跨 ≥2 个不同 category，或 ≥3 篇不同文档命中，才认；单源不提议。
+      const cor = await env.DB.prepare(
+        "SELECT COUNT(DISTINCT category) AS cats, COUNT(DISTINCT doc_id) AS docs FROM documents " +
+        "WHERE COALESCE(deleted_at,'')='' AND content LIKE ?1").bind(like).first().catch(() => null);
+      const cats = Number((cor && cor.cats) || 0), ndocs = Number((cor && cor.docs) || 0);
+      if (!(cats >= 2 || ndocs >= 3)) continue;
+      const srcs = await env.DB.prepare(
+        "SELECT doc_id, title, category FROM documents WHERE COALESCE(deleted_at,'')='' AND content LIKE ?1 GROUP BY category LIMIT 4"
+      ).bind(like).all().then((r2) => (r2 && r2.results) || []).catch(() => []);
+      await env.DB.prepare(
+        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) VALUES (?1,?2,?3,?4,'pending',?5)"
+      ).bind(key, value, JSON.stringify(srcs), cats, nowIso()).run();
+      made++;
+      if (made >= maxNew) break;
+    }
+  }
+  return { status: capped && !made ? "partial" : (made ? "ok" : "skipped"), calls: ctx.state.calls, rows: made,
+    detail: JSON.stringify({ scanned, made, dups, capped }) };
+}
+
+// —— 任务 B：补全人生时间线。算已知年份锚点→找缺口→让模型写成好回答的提问 ——
+async function jobTimelineGaps(env, ctx, maxNew = 3) {
+  const guard = "dq:gapsday:" + ctx.day;
+  try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"day_done"}' }; } catch {}
+  const known = new Set();
+  const harvest = async (sql) => {
+    const r = await env.DB.prepare(sql).all().catch(() => ({ results: [] }));
+    (r.results || []).forEach((x) => {
+      const m = String(x.t || "").match(/(19|20)\d{2}/g);
+      if (m) m.forEach((y) => { const n = Number(y); if (n >= 1970 && n <= beijingYear()) known.add(n); });
+    });
+  };
+  await harvest("SELECT group_concat(content) t FROM documents WHERE COALESCE(deleted_at,'')='' AND category IN ('时间线','回忆录','日常记录','便签')");
+  await harvest("SELECT group_concat(value) t FROM pinned_facts WHERE active=1");
+  const years = Array.from(known).sort((a, b) => a - b);
+  if (years.length < 2) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: '{"anchors":' + years.length + '}' }; }
+  const min = years[0], max = beijingYear();
+  const present = new Set(years);
+  const missing = [];
+  for (let y = min; y <= max; y++) if (!present.has(y)) missing.push(y);
+  // 问过的年份不再问
+  const asked = await env.DB.prepare("SELECT hint FROM lifeos_gap WHERE kind='timeline'").all().catch(() => ({ results: [] }));
+  const askedYears = new Set();
+  (asked.results || []).forEach((g) => { const m = String(g.hint || "").match(/(19|20)\d{2}/g); if (m) m.forEach((y) => askedYears.add(Number(y))); });
+  const fresh = missing.filter((y) => !askedYears.has(y));
+  if (!fresh.length) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ missing: missing.length, fresh: 0 }) }; }
+  const r = await ctx.call(env, {
+    messages: [
+      { role: "system", content: "你在帮一个成年人补全他的人生时间线。给出他已知的年份锚点、以及完全没有记录的缺失年份。挑最多 3 个最值得补的缺口，各写成一句口语、具体、好回答的中文提问（带上那个年份和当时他大概的人生阶段，别机械）。只输出 JSON 数组，每项 {\"year\":数字,\"question\":\"问题\"}，不要多余文字。" },
+      { role: "user", content: JSON.stringify({ anchors: years.slice(0, 40), missing: fresh.slice(0, 40), now: max }) }
+    ],
+    maxTokens: 400, temperature: 0.4, timeoutMs: 20000, role: "small", task: "extract"
+  });
+  if (!r || !r.ok) return { status: (r && r.over_limit) ? "partial" : "error", calls: ctx.state.calls, rows: 0, detail: "{}" };
+  let made = 0;
+  for (const it of parseJsonArray(r.text)) {
+    const year = Number(it && it.year), q = String((it && it.question) || "").trim().slice(0, 200);
+    if (!q) continue;
+    const dup = await env.DB.prepare("SELECT 1 FROM lifeos_gap WHERE kind='timeline' AND (hint=?1 OR question=?2) LIMIT 1").bind(String(year), q).first().catch(() => null);
+    if (dup) continue;
+    await env.DB.prepare("INSERT INTO lifeos_gap (kind,domain,question,hint,status,created_at) VALUES ('timeline',NULL,?1,?2,'pending',?3)")
+      .bind(q, String(year || ""), nowIso()).run();
+    made++; if (made >= maxNew) break;
+  }
+  try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {}
+  return { status: made ? "ok" : "skipped", calls: ctx.state.calls, rows: made,
+    detail: JSON.stringify({ missing: missing.length, fresh: fresh.length, made }) };
+}
+
+// —— 任务 C：以前随口说要做、却没下文的事，挑出来追问进度 ——
+const OPENLOOP_RE = /(打算|准备|改天|下次|回头|有空|以后再|以后得|争取|考虑要|得去|要去|想去做|一定要)/;
+async function jobFollowups(env, ctx, maxNew = 2) {
+  const guard = "dq:folday:" + ctx.day;
+  try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"day_done"}' }; } catch {}
+  const rows = await env.DB.prepare("SELECT content FROM chat_logs WHERE role='user' ORDER BY id DESC LIMIT 100").all().catch(() => ({ results: [] }));
+  const cands = (rows.results || []).map((r) => String(r.content || "").trim()).filter((t) => t.length >= 4 && t.length <= 60 && OPENLOOP_RE.test(t));
+  const asked = await env.DB.prepare("SELECT hint FROM lifeos_gap WHERE kind='followup'").all().catch(() => ({ results: [] }));
+  const askedSet = new Set((asked.results || []).map((a) => a.hint));
+  const fresh = cands.filter((t) => !askedSet.has(t)).slice(0, 10);
+  if (!fresh.length) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: '{"cands":0}' }; }
+  const r = await ctx.call(env, {
+    messages: [
+      { role: "system", content: "下面是这个人以前随口说过、可能没下文的话。挑出最多 2 件「确实像待办、值得追问进度」的，各写成一句自然的中文问句（问后来做没做）。只输出 JSON 数组，每项 {\"from\":\"原话\",\"question\":\"问句\"}；都不像待办就输出 []。" },
+      { role: "user", content: JSON.stringify(fresh) }
+    ],
+    maxTokens: 300, temperature: 0.3, timeoutMs: 18000, role: "small", task: "extract"
+  });
+  if (!r || !r.ok) return { status: (r && r.over_limit) ? "partial" : "error", calls: ctx.state.calls, rows: 0, detail: "{}" };
+  let made = 0;
+  for (const it of parseJsonArray(r.text)) {
+    const from = String((it && it.from) || "").slice(0, 80), q = String((it && it.question) || "").trim().slice(0, 200);
+    if (!q) continue;
+    const dup = await env.DB.prepare("SELECT 1 FROM lifeos_gap WHERE kind='followup' AND (hint=?1 OR question=?2) LIMIT 1").bind(from, q).first().catch(() => null);
+    if (dup) continue;
+    await env.DB.prepare("INSERT INTO lifeos_gap (kind,domain,question,hint,status,created_at) VALUES ('followup',NULL,?1,?2,'pending',?3)")
+      .bind(q, from, nowIso()).run();
+    made++; if (made >= maxNew) break;
+  }
+  try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {}
+  return { status: made ? "ok" : "skipped", calls: ctx.state.calls, rows: made, detail: JSON.stringify({ cands: fresh.length, made }) };
+}
+
+// —— 任务 D：把关键词式周报升级成模型写的「本周回顾」，一周只生成一次 ——
+async function jobWeeklyRecap(env, ctx) {
+  const wk = isoWeekStart();
+  const guard = "dq:weekly:" + wk;
+  try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"week_done"}' }; } catch {}
+  const rows = await env.DB.prepare(
+    "SELECT role, content FROM chat_logs WHERE created_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 200"
+  ).all().catch(() => ({ results: [] }));
+  const mine = (rows.results || []).filter((r) => r.role === "user").map((r) => String(r.content || "").trim()).filter(Boolean);
+  if (mine.length < 3) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 900000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: '{"lines":' + mine.length + '}' }; }
+  const r = await ctx.call(env, {
+    messages: [
+      { role: "system", content: "用中文把这个人过去一周记下的话汇总成一份简短回顾。只输出 JSON：{\"summary\":\"两三句话，≤90字\",\"bullets\":[\"≤3条，每条一件具体事\"],\"watch\":\"值得留意或该跟进的一件事，没有就空串\"}。只依据给的句子，不编造。" },
+      { role: "user", content: JSON.stringify(mine.slice(0, 80)) }
+    ],
+    maxTokens: 500, temperature: 0.3, timeoutMs: 20000, role: "small", task: "batch_summary"
+  });
+  if (!r || !r.ok) return { status: (r && r.over_limit) ? "partial" : "error", calls: ctx.state.calls, rows: 0, detail: "{}" };
+  const j = parseJsonObject(r.text) || {};
+  const body = [j.summary, (j.bullets || []).map((b) => "· " + b).join("\n"), j.watch ? ("要留意：" + j.watch) : ""].filter(Boolean).join("\n").slice(0, 2000);
+  if (!body) return { status: "skipped", calls: ctx.state.calls, rows: 0, detail: '{"reason":"empty"}' };
+  await env.DB.prepare("INSERT INTO insight_cards (kind,title,body,evidence,created_at) VALUES ('weekly',?1,?2,'chat_logs 近 7 天',?3)")
+    .bind("本周回顾", body, nowIso()).run();
+  try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 900000 }); } catch {}
+  return { status: "ok", calls: ctx.state.calls, rows: 1, detail: '{"lines":' + mine.length + '}' };
+}
+
 const JOBS = [
   { name: "insights", run: jobInsights },
+  { name: "proposals", run: jobPinnedProposals },
+  { name: "gaps", run: jobTimelineGaps },
+  { name: "followups", run: jobFollowups },
+  { name: "weekly_recap", run: jobWeeklyRecap },
   { name: "record_extract", run: jobRecordExtract },
   { name: "intent_hardening", run: jobIntentHardening },
   { name: "doc_digest", run: jobDocDigest }
@@ -261,6 +468,20 @@ export async function dailyOverview(env, opts = {}) {
   const totals = jobs.reduce((a, j) => { a.calls += Number(j.calls || 0); a.rows += Number(j.rows_written || 0); return a; }, { calls: 0, rows: 0 });
   const at_cap = (plan.models || []).filter((m) => m.state === "limited" || m.state === "exhausted").length;
 
+  // 榨干进度：只统计有明确日限额的池子，给出「已用/上限/还剩」，让你看清重置前还有多少没用完。
+  const capped = (plan.models || []).filter((m) => m.limit);
+  const drain = {
+    pools: capped.map((m) => ({ display: m.display, used: m.used, limit: m.limit, unit: m.limit_unit || "次", remaining: Math.max(0, m.limit - m.used), reset: m.reset_text || "" })),
+    used: capped.reduce((a, m) => a + Number(m.used || 0), 0),
+    limit: capped.reduce((a, m) => a + Number(m.limit || 0), 0),
+    pools_at_cap: at_cap
+  };
+
+  const pendingProposals = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
+  const pendingGaps = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM lifeos_gap WHERE status='pending'").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
+
   let intent = null;
   try { intent = env.KV ? await env.KV.get("dq:intent:" + day, "json") : null; } catch {}
 
@@ -274,6 +495,9 @@ export async function dailyOverview(env, opts = {}) {
     time_slots: plan.time_slots,
     jobs,
     insights,
+    drain,
+    pending_proposals: pendingProposals,
+    pending_gaps: pendingGaps,
     intent,
     totals: { calls: totals.calls, rows: totals.rows, providers_at_cap: at_cap }
   };

@@ -946,6 +946,35 @@ export async function gapDismiss(env, body) {
   return { ok: true, dismissed: Number((r && r.meta && r.meta.changes) || 0) > 0 };
 }
 
+// —— 事件主干（批次2）：draft → confirmed / rejected ——
+// 各源汇入的候选事件默认 draft，只有你在「确认事件」里点确认才升 confirmed。
+export async function eventsList(env, status) {
+  const st = s(status, 20).trim() || "draft";
+  const rows = await all(env,
+    "SELECT event_id, title, date, date_precision, category, life_stage, sensitive, source_grade, status " +
+    "FROM lifeos_event WHERE status=? AND COALESCE(deleted_at,'')='' " +
+    "ORDER BY (date IS NULL), date DESC, event_id DESC LIMIT 40", st);
+  return { ok: true, events: rows };
+}
+
+export async function eventDecide(env, body) {
+  const id = s(body.event_id, 60).trim();
+  const action = s(body.action, 20).trim();
+  if (!id) return fail("event_id_required");
+  if (action !== "confirm" && action !== "reject") return fail("bad_action");
+  const now = nowIso();
+  if (action === "confirm") {
+    await run(env,
+      "UPDATE lifeos_event SET status='confirmed', review_status='confirmed', confirmed_by='mobile_api', confirmed_at=?, reviewed_at=?, updated_at=? WHERE event_id=?",
+      now, now, now, id);
+    return { ok: true, event_id: id, status: "confirmed" };
+  }
+  await run(env,
+    "UPDATE lifeos_event SET status='rejected', review_status='rejected', reviewed_at=?, updated_at=? WHERE event_id=?",
+    now, now, id);
+  return { ok: true, event_id: id, status: "rejected" };
+}
+
 // 运行时拼核心背景，替代写死在源码里的 IMPORTANT_FACTS（会过期）
 export async function pinnedPrefix(env) {
   try {
@@ -1887,6 +1916,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
+    if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
+    if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));
     if (action === "index/build" && method === "POST") {
       return ok(await kitIndexBuild(env, Number(body.max_chunks || 400)));

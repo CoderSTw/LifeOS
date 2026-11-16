@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-15T02:30Z";
+export const MOBILE_BUILD = "2026-11-16T10:10Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -50,6 +50,7 @@ export const MOBILE_HTML = String.raw`<!doctype html>
   --bg:#FFFFFF; --card:#FFFFFF; --ink:#14161C; --ink2:#5A6172; --ink3:#9AA0AE;
   --line:#ECEEF2; --soft:#EDEFF2; --blue:#4D6BFE;
   --green:#22A06B; --yellow:#D89614; --red:#E5484D;
+  --group:#F4F5F7; --sub:#FFFFFF;
   --ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
   --safe-b:env(safe-area-inset-bottom);
 }
@@ -350,7 +351,7 @@ body.posture-cover #exPanel .ex-btn{
 body.posture-cover .main-col{transition:transform .34s var(--spring-sheet),filter .34s ease}
 body.posture-cover.ex-open .main-col{transform:scale(.98);filter:blur(1.6px);-webkit-filter:blur(1.6px)}
 /* 训练钮打开变×（45°旋入）+ 放大+柔光 */
-#btnExercise{transition:transform .3s var(--spring-sheet),box-shadow .3s ease}
+#btnExercise{transition:transform .3s var(--spring-sheet),box-shadow .3s ease,opacity .24s ease,filter .24s ease}
 #btnExercise .ex-ico{transition:transform .32s var(--spring-sheet),opacity .2s ease}
 #btnExercise .ex-x{position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%) rotate(-90deg);opacity:0;pointer-events:none;transition:transform .32s var(--spring-sheet),opacity .2s ease}
 body.ex-open #btnExercise .ex-ico{transform:rotate(90deg);opacity:0}
@@ -358,10 +359,14 @@ body.ex-open #btnExercise .ex-x{transform:translate(-50%,-50%) rotate(0deg);opac
 body.ex-open #btnExercise{transform:scale(1.1);box-shadow:0 0 0 1.5px rgba(77,107,254,.30),0 2px 8px rgba(77,107,254,.16);z-index:17}
 body.ex-open #btnExercise .ex-done{display:none}
 /* 其它轨钮：模糊+压暗，仍可点（点了先收起弧再执行） */
-body.posture-cover #btnRefresh,body.posture-cover #btnToday{transition:filter .3s ease,opacity .3s ease}
+body.posture-cover #btnRefresh,body.posture-cover #btnToday{transition:filter .3s ease,opacity .3s ease,transform .34s var(--spring-sheet)}
 body.posture-cover.ex-open #btnRefresh,body.posture-cover.ex-open #btnToday{filter:blur(1.6px);opacity:.45}
-/* 进入今天页：只保留「今天」钮，刷新/运动隐藏 */
-body.posture-cover.today-open #btnRefresh,body.posture-cover.today-open #btnExercise{display:none}
+/* 进入今天页：只保留「今天」钮。刷新/运动不再瞬间消失，而是像被圆形展开“吸走”——
+   朝今天钮方向缩小淡出、轻模糊（Telegram 暗色模式按钮的收拢感） */
+body.posture-cover #btnRefresh,body.posture-cover #btnExercise{transform-origin:120% 50%}
+body.posture-cover.today-open #btnRefresh,body.posture-cover.today-open #btnExercise{
+  opacity:0;filter:blur(3px);transform:scale(.42);pointer-events:none;
+}
 /* 弧动作钮的小文字 */
 .ex-panel .ex-btn .ex-label{position:absolute;left:50%;top:calc(100% + 3px);transform:translateX(-50%);font-size:10px;line-height:1.1;color:var(--ink2);white-space:nowrap;pointer-events:none}
 /* 点动作：数字徽标弹跳 */
@@ -643,6 +648,7 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .md-tool{display:flex;align-items:center;gap:6px}
 .mini-btn{border:0.5px solid var(--line);background:transparent;color:var(--ink2);font-family:inherit;font-size:12px;padding:4px 9px;border-radius:8px;cursor:pointer}
 .mini-btn.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.mini-btn.tint{background:rgba(77,107,254,.10);border-color:transparent;color:var(--blue)}
 .ui-row{display:flex;align-items:center;gap:6px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
 .ui-row:last-child{border-bottom:0}
 
@@ -701,9 +707,12 @@ body{background:var(--bg)}
     --bg:#000000; --card:#161920; --raise:#1A1E26; --float:#1E222B;
     --ink:#E9EBF0; --ink2:#A7AEBC; --ink3:#6F7787;
     --line:rgba(255,255,255,.075); --soft:#232833;
+    --group:#15181F; --sub:#1E222B;
   }
   body{font-weight:300}
   body.set-open{background:#0B0D11}
+  .tcheck{border-color:rgba(255,255,255,.18)}
+  .tbadge{background:rgba(255,255,255,.08)}
   .today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16)}
   .md th{background:#20252F}
 }
@@ -761,70 +770,85 @@ body.today-open .top{display:none}
 .tpage{
   position:absolute;inset:0;background:var(--bg);z-index:14;display:flex;flex-direction:column;
   visibility:hidden;clip-path:circle(0px at 50% 100%);will-change:clip-path;
-  transition:clip-path .42s var(--spring-sheet),visibility .42s;
+  /* Telegram 式：匀速铺满（cubic-bezier(.4,0,.2,1)），比 spring 更稳更慢 */
+  transition:clip-path .56s cubic-bezier(.4,0,.2,1),visibility .56s;
 }
 .tpage.on{visibility:visible}
+/* 内容随圆形展开“落定”：轻微上浮+放大后再归位，避免整页在圆里硬出现 */
+.tpage .tpage-top,.tpage .tpage-scroll{opacity:0;transform:translateY(7px) scale(.985);transition:opacity .22s ease,transform .34s var(--spring-sheet)}
+.tpage.on .tpage-top,.tpage.on .tpage-scroll{opacity:1;transform:none;transition-delay:.05s,.05s}
 /* 水波晕染：贴在圆形展开边缘的一圈柔光，随半径外扩、随后淡出（不是整页变色） */
 @property --rr{syntax:'<length>';inherits:false;initial-value:0px}
 #tRipple{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:15;opacity:0;
   background:radial-gradient(circle at var(--rx,50%) var(--ry,100%),transparent calc(var(--rr,0px) - 26px),rgba(77,107,254,.20) var(--rr,0px),transparent calc(var(--rr,0px) + 26px));
-  transition:opacity .5s ease,--rr .42s var(--spring-sheet);
+  transition:opacity .5s ease,--rr .56s cubic-bezier(.4,0,.2,1);
 }
 #tRipple.run{opacity:1}
-.tpage-top{height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;position:relative;z-index:2;background:var(--bg)}
-.tpage-back{border:0;background:none;color:var(--ink2);font-family:inherit;font-size:13.5px;padding:6px 0;cursor:pointer;display:flex;align-items:center;gap:4px}
-.tpage-back span{font-size:18px;line-height:1;color:var(--ink3)}
-.tpage-title{font-size:14px;font-weight:600;letter-spacing:.2px}
-.tpage-date{font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
-.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:8px 20px calc(24px + var(--safe-b))}
-.tquote-wrap{display:flex;align-items:flex-start;gap:8px;padding:0 0 14px;border-bottom:1px solid var(--line)}
-.tback{flex:0 0 26px;width:26px;height:26px;border:0;background:none;color:var(--ink3);font-family:inherit;font-size:20px;line-height:1;padding:0;margin-top:0;cursor:pointer}
-.tquote{padding:0;border:0;flex:1;font-size:16px;color:var(--ink);font-weight:600;line-height:1.6}
-.tquote-wrap .mini-btn{flex:0 0 auto;margin-top:2px;white-space:nowrap}
-.tsec{padding:14px 0 15px;border-bottom:1px solid var(--line)}
-.tsec-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}
-.tlabel{font-size:11.5px;color:var(--ink3);font-weight:600;letter-spacing:.04em}
+.tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:4px 16px calc(30px + var(--safe-b))}
+/* 顶部名言：不做卡片，直接当页首大字号（iOS 的 title 层级） */
+.thero{display:block;padding:12px 4px 20px}
+.thero-row{display:flex;align-items:flex-start;gap:10px}
+.thero-line{font-size:12.5px;color:var(--ink3);margin-top:7px;line-height:1.45}
+.tquote{flex:1;min-width:0;font-size:17px;color:var(--ink);font-weight:600;line-height:1.55;letter-spacing:.1px;text-wrap:pretty}
+.tquote:empty{display:none}
+.thero .mini-btn{flex:0 0 auto;margin-top:0;border-color:transparent;background:var(--group);color:var(--ink2);padding:5px 10px;border-radius:999px}
+/* 模块 = 分组卡：圆角容器 + 留白分隔，不用任何分割线（iOS 26/27 grouped 版式） */
+.tsec{background:var(--group);border-radius:24px;padding:14px 15px 13px;margin:0 0 12px;corner-shape:squircle}
+.tsec-h{display:flex;align-items:center;gap:7px;width:100%;border:0;background:none;padding:0;margin:0 0 10px;font-family:inherit;text-align:left;color:inherit;cursor:default}
+button.tsec-h{cursor:pointer;-webkit-tap-highlight-color:transparent}
+button.tsec-h:active{opacity:.7}
+.tsec-ico{display:flex;width:16px;height:16px;flex:0 0 16px;color:var(--ink3)}
+.tsec-ico svg{width:16px;height:16px}
+.tlabel{flex:1;min-width:0;font-size:13px;color:var(--ink2);font-weight:600;letter-spacing:.01em}
 .tmeta{font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
-.tstats{font-size:13.5px;color:var(--ink);line-height:1.6}
-.tanalysis{font-size:12.5px;color:var(--ink2);line-height:1.6;margin-top:4px}
+.tbadge{background:rgba(20,22,28,.06);color:var(--ink2);font-size:11px;border-radius:999px;padding:1.5px 7px;font-weight:600;font-variant-numeric:tabular-nums}
+.chev{width:13px;height:13px;flex:0 0 13px;color:var(--ink3);transition:transform .3s var(--spring-sheet)}
+.tsec.open .chev{transform:rotate(90deg)}
+/* 折叠体：默认收起，height 0 → auto（interpolate-size） */
+.tsec-body{display:block;height:0;overflow:hidden;interpolate-size:allow-keywords;transition:height .36s var(--spring-sheet)}
+.tsec.open>.tsec-body{height:auto}
+.tstats{font-size:15px;color:var(--ink);line-height:1.5;font-weight:500;letter-spacing:-.01em}
+.tanalysis{font-size:13px;color:var(--ink2);line-height:1.6;margin-top:6px}
 .ttier{font-weight:600}
 .ttier.good{color:var(--green)}
 .ttier.mid{color:var(--yellow)}
 .ttier.low{color:var(--red)}
 .ttier.plain{color:var(--ink3)}
-.tbadge{background:rgba(77,107,254,.10);color:var(--blue);font-size:11px;border-radius:999px;padding:2px 7px;font-weight:600}
-.todo{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
-.todo:last-child{border-bottom:0;padding-bottom:0}
+.todo{display:flex;gap:11px;align-items:flex-start;padding:10px 0}
+.todo:first-child{padding-top:0}
+.todo:last-child{padding-bottom:0}
 .todo[hidden]{display:none}
-.tcheck{flex:0 0 20px;width:20px;height:20px;border-radius:50%;border:1px solid #D5D9E2;background:#fff;margin-top:2px;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.tcheck{flex:0 0 20px;width:20px;height:20px;border-radius:50%;border:1.2px solid #D3D7E0;background:var(--sub);margin-top:1px;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
 .tcheck:active{background:var(--soft)}
 .tcheck svg{width:12px;height:12px;color:#fff;opacity:0}
 .todo.done .tcheck{background:var(--blue);border-color:var(--blue)}
 .todo.done .tcheck svg{opacity:1}
 .todo.hide{display:none}
 .tbody{flex:1;min-width:0}
-.ttext{font-size:13.5px;color:var(--ink);line-height:1.5}
-.twhen{font-size:11px;color:var(--ink3);margin-top:2px}
-.tempty{font-size:12.5px;color:var(--ink3);padding:4px 0 2px}
-.tmore{border:0;background:none;color:var(--ink3);font-family:inherit;font-size:11.5px;padding:9px 0 0;cursor:pointer}
-.tcard{padding:9px 0;border-bottom:1px solid var(--line)}
-.tcard:last-child{border-bottom:0;padding-bottom:0}
-.tcard-q{font-size:13.5px;color:var(--ink);line-height:1.5}
-.tcard-w{font-size:11px;color:var(--ink3);margin-top:2px}
-.tcard-a{display:flex;gap:7px;margin-top:7px}
-.gap{padding:10px 0;border-bottom:1px solid var(--line)}
-.gap:last-child{border-bottom:0;padding-bottom:0}
+.ttext{font-size:14px;color:var(--ink);line-height:1.5}
+.twhen{font-size:11.5px;color:var(--ink3);margin-top:2px}
+.tempty{font-size:13px;color:var(--ink3);padding:0}
+.tmore{border:0;background:none;color:var(--ink3);font-family:inherit;font-size:12px;padding:10px 0 0;cursor:pointer}
+/* 确认项：灰卡里的白卡，靠层次而不是线来区分 */
+.tcard{background:var(--sub);border-radius:16px;padding:12px 13px;margin-top:8px;corner-shape:squircle}
+.tcard:first-child{margin-top:0}
+.tcard-q{font-size:14px;color:var(--ink);line-height:1.5}
+.tcard-w{font-size:11px;color:var(--ink3);margin-top:3px}
+.tcard-a{display:flex;gap:7px;margin-top:9px}
+.gap{padding:11px 0}
+.gap:first-child{padding-top:0}
 .gap-kind{font-size:10.5px;color:var(--ink3);letter-spacing:.04em}
-.gap-q{font-size:13.5px;color:var(--ink);line-height:1.5;margin-top:2px}
-.gap-a{width:100%;margin-top:7px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-family:inherit;font-size:13px}
+.gap-q{font-size:14px;color:var(--ink);line-height:1.5;margin-top:2px}
+/* iOS 聚焦输入框时，字号 <16px 会自动放大整页；这里固定 16px 防缩放 */
+.gap-a{width:100%;margin-top:8px;padding:9px 11px;border:0;border-radius:12px;background:var(--sub);color:var(--ink);font-family:inherit;font-size:16px}
 .gap-actions{display:flex;gap:7px;margin-top:7px}
-.texercise{font-size:13.5px;color:var(--ink2);line-height:1.6}
 .tstate{font-size:12px;color:var(--ink3);margin-top:6px}
-.idea{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
-.idea:last-child{border-bottom:0;padding-bottom:0}
+.idea{display:flex;align-items:baseline;gap:10px;padding:9px 0}
+.idea:first-child{padding-top:0}
+.idea:last-child{padding-bottom:0}
 .itext{flex:1;font-size:13.5px;color:var(--ink2);line-height:1.5}
 .idate{flex:0 0 auto;font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
-.tstatus{display:flex;align-items:center;gap:7px;color:var(--ink3);font-size:11.5px;padding:14px 0 4px}
+.tstatus{display:flex;align-items:center;gap:7px;color:var(--ink3);font-size:11.5px;padding:14px 6px 2px}
 .tstatus .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
 .tstatus .dot.bad{background:var(--red)}
 .ltoast{
@@ -928,41 +952,88 @@ html{interpolate-size:allow-keywords}
 
 <section id="tpage" class="tpage" aria-hidden="true">
   <div class="tpage-scroll" id="tpageScroll">
-    <div class="tquote-wrap">
-      <button id="tpageBack" class="tback" type="button" aria-label="返回对话">‹</button>
-      <div class="tquote" id="tquote"></div>
-      <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
+    <div class="thero">
+      <div class="thero-row">
+        <div class="tquote" id="tquote"></div>
+        <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
+      </div>
+      <div class="thero-line" id="theroLine" hidden></div>
     </div>
-    <div class="tsec">
-      <div class="tsec-h"><span class="tlabel">健康</span><span class="tmeta" id="thealthMeta"></span></div>
+
+    <section class="tsec">
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-9.4A4 4 0 0 1 12 7a4 4 0 0 1 7 3.6C19 15.6 12 20 12 20Z"/></svg></span>
+        <span class="tlabel">健康</span>
+        <span class="tmeta" id="thealthMeta"></span>
+      </div>
       <div class="tstats" id="thealthStats">加载中…</div>
       <div class="tanalysis" id="thealthAnalysis"></div>
       <div class="tstate" id="tstate" hidden></div>
-    </div>
-    <div class="tsec">
-      <div class="tsec-h"><span class="tlabel">今日待办</span><span class="tbadge" id="ttodoBadge">0</span></div>
+    </section>
+
+    <section class="tsec" id="texerciseSec">
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg></span>
+        <span class="tlabel">运动</span>
+        <span class="tmeta">昨天</span>
+      </div>
+      <div class="tstats" id="texercise"></div>
+    </section>
+
+    <section class="tsec">
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.4 12.4l2.4 2.4 4.8-5"/></svg></span>
+        <span class="tlabel">待办</span>
+        <span class="tbadge" id="ttodoBadge">0</span>
+      </div>
       <div id="ttodoList"></div>
       <div class="tempty" id="ttodoEmpty" hidden>今天没有待办，跟我说“提醒我…”</div>
       <button class="tmore" id="ttodoMore" type="button" hidden></button>
-    </div>
-    <div class="tsec">
-      <div class="tsec-h"><span class="tlabel">请你确认</span><span class="tbadge" id="tcardBadge">0</span></div>
-      <div id="tcardList"></div>
-      <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
-      <button class="tmore" id="tcardMore" type="button" hidden></button>
-    </div>
-    <div class="tsec" id="tgapSec" hidden>
-      <div class="tsec-h"><span class="tlabel">想问你几件事</span><span class="tmeta" id="tgapMeta"></span></div>
-      <div id="tgapList"></div>
-    </div>
-    <div class="tsec" id="texerciseSec">
-      <div class="tsec-h"><span class="tlabel">运动</span><span class="tmeta">昨天</span></div>
-      <div class="texercise" id="texercise"></div>
-    </div>
-    <div class="tsec" id="tideasSec" hidden>
-      <div class="tsec-h"><span class="tlabel">最近妙想</span><span class="tmeta">最近 3 条</span></div>
+    </section>
+
+    <section class="tsec" id="tcardSec">
+      <button class="tsec-h" id="tcardToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.6 12.3l2.3 2.3 4.5-4.9"/></svg></span>
+        <span class="tlabel">确认</span>
+        <span class="tbadge" id="tcardBadge">0</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body">
+        <div id="tcardList"></div>
+        <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
+        <button class="tmore" id="tcardMore" type="button" hidden></button>
+      </div>
+    </section>
+
+    <section class="tsec" id="tgapSec" hidden>
+      <button class="tsec-h" id="tgapToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.7a2.3 2.3 0 1 1 3.1 2.1c-.7.3-1 .9-1 1.5"/><circle cx="12" cy="16.7" r=".8" fill="currentColor" stroke="none"/></svg></span>
+        <span class="tlabel">几件事</span>
+        <span class="tmeta" id="tgapMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body"><div id="tgapList"></div></div>
+    </section>
+
+    <section class="tsec" id="teventSec" hidden>
+      <button class="tsec-h" id="teventToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></svg></span>
+        <span class="tlabel">确认事件</span>
+        <span class="tmeta" id="teventMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body"><div id="teventList"></div></div>
+    </section>
+
+    <section class="tsec" id="tideasSec" hidden>
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5l1.4 4.1 4.1 1.4-4.1 1.4L12 15.5l-1.4-4.1L6.5 10l4.1-1.4z"/><path d="M18.3 15.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z"/></svg></span>
+        <span class="tlabel">妙想</span>
+        <span class="tmeta">最近 3 条</span>
+      </div>
       <div id="tideas"></div>
-    </div>
+    </section>
+
     <div class="tstatus" id="tstatus"></div>
   </div>
 </section>
@@ -1733,7 +1804,7 @@ html{interpolate-size:allow-keywords}
               tag.className = 'und-tag kind-chip record';
               undClear();
               setConn(r.message || '已重新处理');
-              tLoad();
+              tLoad(true);
             })
             .catch(function () { setConn('改判失败，稍后再试'); });
         } else {
@@ -1747,7 +1818,7 @@ html{interpolate-size:allow-keywords}
               tag.className = 'und-tag kind-chip record';
               undClear();
               setConn(r.message || ('已记入 记录 · ' + (RECORD_RETRY[k] || '')));
-              tLoad();
+              tLoad(true);
             })
             .catch(function () { setConn('改判失败，稍后再试'); });
         }
@@ -1995,7 +2066,7 @@ html{interpolate-size:allow-keywords}
           recordKind: d.record_kind, inboxId: d.inbox_id
         });
         loadToday();
-        tLoad();
+        tLoad(true);
         pushSession();
         return;
       }
@@ -3284,7 +3355,7 @@ html{interpolate-size:allow-keywords}
     if (!activeKey) return;
     var st = $('dailyRunStatus'); if (st) st.textContent = '正在用免费额度跑一小步…';
     var btn = $('dailyRun'); if (btn) btn.disabled = true;
-    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 60 };
+    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest', 'today_line'], budget: 60 };
     api('/m/api/daily/run', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         if (btn) btn.disabled = false;
@@ -4235,11 +4306,21 @@ html{interpolate-size:allow-keywords}
 
   // ---------- 今天页（2026-11-13，只增加，不改主页） ----------
   var tpage = $('tpage'), btnToday = $('btnToday'), tpageTimer = null;
+  // 今天页数据缓存：再次点开先画上次的数据，后台静默刷新——不再闪「加载中…」
+  var tSumCache = null, tGapCache = null, tEventCache = null;
 
   function tFmtMin(m) {
     var mm = Math.max(0, Math.round(Number(m) || 0));
     var h = Math.floor(mm / 60), r = mm % 60;
     return h + 'h' + (r ? r + 'm' : '');
+  }
+  // 给人看的日期：今年写「11月16日」，往年带年份。
+  function tCnDate(iso) {
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    var md = Number(m[2]) + '月' + Number(m[3]) + '日';
+    var nowY = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 4);
+    return m[1] === nowY ? md : m[1] + '年' + md;
   }
   function tBaseName(p) {
     var v = String(p || '').split(/[\\/]/).pop();
@@ -4285,10 +4366,12 @@ html{interpolate-size:allow-keywords}
     var cx = Math.round(br.left + br.width / 2), cy = Math.round(br.top + br.height / 2);
     var W = window.innerWidth, H = window.innerHeight;
     var R = Math.ceil(Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy))) + 4;
+    // 起点半径＝今天钮自身半径：页面从按钮圆盘里长出来（收回时缩回按钮），Telegram 式
+    var r0 = Math.max(8, Math.round(Math.max(br.width, br.height) / 2));
     var at = ' at ' + cx + 'px ' + cy + 'px)';
     if (open) {
       tpage.style.transition = 'none';
-      tpage.style.clipPath = 'circle(0px' + at;
+      tpage.style.clipPath = 'circle(' + r0 + 'px' + at;
       tpage.classList.add('on');
       void tpage.offsetWidth;
       tpage.style.transition = '';
@@ -4297,16 +4380,16 @@ html{interpolate-size:allow-keywords}
         var rp = $('tRipple');
         if (rp) {
           rp.style.setProperty('--rx', cx + 'px'); rp.style.setProperty('--ry', cy + 'px');
-          rp.style.setProperty('--rr', '0px');
+          rp.style.setProperty('--rr', r0 + 'px');
           rp.classList.add('run');
           void rp.offsetWidth;
           rp.style.setProperty('--rr', R + 'px');
-          clearTimeout(rp._t); rp._t = setTimeout(function () { rp.classList.remove('run'); }, 420);
+          clearTimeout(rp._t); rp._t = setTimeout(function () { rp.classList.remove('run'); }, 560);
         }
       } catch (e) {}
     } else {
       tpage.style.transition = '';
-      tpage.style.clipPath = 'circle(0px' + at;
+      tpage.style.clipPath = 'circle(' + r0 + 'px' + at;
       tpage.classList.remove('on');
       try { var rp2 = $('tRipple'); if (rp2) { rp2.classList.remove('run'); rp2.style.setProperty('--rr', '0px'); } } catch (e) {}
     }
@@ -4315,27 +4398,41 @@ html{interpolate-size:allow-keywords}
     btnToday.classList.toggle('on', !!open);
     if (open) tLoad();
   }
-  function tLoad() {
+  // fresh=true：刚做过动作、当前画面已是最新，不要先用旧缓存覆盖。
+  function tLoad(fresh) {
     if (!activeKey) return;
-    $('thealthStats').textContent = '加载中…';
-    $('thealthAnalysis').textContent = '';
-    kit('today/summary').then(tRender).catch(function (e) {
+    if (!fresh && tSumCache) tRender(tSumCache);
+    else if (!fresh) {
+      $('thealthStats').textContent = '加载中…';
+      $('thealthAnalysis').textContent = '';
+    }
+    kit('today/summary').then(function (d) {
+      tSumCache = d;
+      tRender(d);
+    }).catch(function (e) {
+      if (tSumCache) return; // 有上次的数据就保持，不闪「读取失败」
       $('thealthStats').textContent = '读取失败，稍后再试。';
       $('thealthAnalysis').textContent = (e && e.message) || '';
     });
     tLoadGaps();
+    tLoadEvents();
+  }
+  function tPaintGaps(d) {
+    var sec = $('tgapSec'), box = $('tgapList'), meta = $('tgapMeta');
+    if (!sec || !box) return;
+    var gs = (d && d.gaps) || [];
+    box.textContent = '';
+    sec.hidden = gs.length === 0;
+    if (meta) meta.textContent = gs.length ? ('共 ' + gs.length + ' 件') : '';
+    gs.slice(0, 6).forEach(function (g) { box.appendChild(buildGap(g)); });
   }
   // 「想问你几件事」：系统从时间线缺口、以及你以前随口说要做的里挑出来的问题。
   // 回答一句就走统一写入口记一笔（缺口=往事，追问=当下），不必离开这一页。
   function tLoadGaps() {
+    if (tGapCache) tPaintGaps(tGapCache);
     kit('gaps').then(function (d) {
-      var sec = $('tgapSec'), box = $('tgapList'), meta = $('tgapMeta');
-      if (!sec || !box) return;
-      var gs = (d && d.gaps) || [];
-      box.textContent = '';
-      sec.hidden = gs.length === 0;
-      if (meta) meta.textContent = gs.length ? ('共 ' + gs.length + ' 件') : '';
-      gs.slice(0, 6).forEach(function (g) { box.appendChild(buildGap(g)); });
+      tGapCache = d;
+      tPaintGaps(d);
     }).catch(function () { /* 缺口读不到不影响今天页 */ });
   }
   function buildGap(g) {
@@ -4373,6 +4470,45 @@ html{interpolate-size:allow-keywords}
     row.appendChild(inp); row.appendChild(acts);
     return row;
   }
+  // 「确认事件」：各源汇入事件主干（lifeos_event）的 draft，逐条确认/不对；确认后才算数。
+  function tPaintEvents(d) {
+    var sec = $('teventSec'), box = $('teventList'), meta = $('teventMeta');
+    if (!sec || !box) return;
+    var evs = (d && d.events) || [];
+    box.textContent = '';
+    sec.hidden = evs.length === 0;
+    if (meta) meta.textContent = evs.length ? ('共 ' + evs.length + ' 条') : '';
+    evs.slice(0, 6).forEach(function (e) { box.appendChild(buildEvent(e)); });
+  }
+  function tLoadEvents() {
+    if (tEventCache) tPaintEvents(tEventCache);
+    kit('events?status=draft').then(function (d) {
+      tEventCache = d;
+      tPaintEvents(d);
+    }).catch(function () {});
+  }
+  function buildEvent(e) {
+    var row = el('div', 'gap');
+    var dt = String(e.date || '').slice(0, 10) || '年份待补';
+    row.appendChild(el('div', 'gap-kind', dt + ' · ' + (e.category || '事件')));
+    row.appendChild(el('div', 'gap-q', String(e.title || '').slice(0, 120)));
+    var acts = el('div', 'gap-actions');
+    var yes = el('button', 'mini-btn on', '确认'); yes.type = 'button';
+    yes.onclick = function () { decideEvent(e.event_id, 'confirm', row); };
+    var no = el('button', 'mini-btn', '不对'); no.type = 'button';
+    no.onclick = function () { decideEvent(e.event_id, 'reject', row); };
+    acts.appendChild(yes); acts.appendChild(no);
+    row.appendChild(acts);
+    return row;
+  }
+  function decideEvent(id, action, row) {
+    post('events/decide', { event_id: id, action: action }).then(function (r) {
+      if (r && r.ok) {
+        if (row.parentNode) row.parentNode.removeChild(row);
+        setConn(action === 'confirm' ? '已确认这条事件' : '已标为不对');
+      } else { setConn('操作失败'); }
+    }).catch(function () { setConn('操作失败，稍后再试'); });
+  }
   function tComplete(item, row) {
     kit('reminders/done', { method: 'POST', body: JSON.stringify({ id: item.id }) })
       .then(function (r) {
@@ -4388,10 +4524,12 @@ html{interpolate-size:allow-keywords}
   }
   function tDecideCard(id, action, row, edit) {
     post('cards', { id: id, action: action, edit: edit || '' })
-      .then(function () {
+      .then(function (r) {
+        if (r && r.message) setConn(r.message);
         if (row && row.parentNode) row.parentNode.removeChild(row);
         var n = Math.max(0, Number($('tcardBadge').textContent || 0) - 1);
         $('tcardBadge').textContent = String(n);
+        if (r && r.recorded) tLoad(true);
       })
       .catch(function (e) { setConn('操作失败：' + ((e && e.message) || '稍后再试')); });
   }
@@ -4400,10 +4538,16 @@ html{interpolate-size:allow-keywords}
     var h = d.health || {};
     var date = String(d.date || '');
     $('tquote').textContent = (d.quote && d.quote.text) || '';
+    var tl = $('theroLine');
+    if (tl) {
+      var lineText = d.line && d.line.text ? String(d.line.text) : '';
+      tl.hidden = !lineText;
+      tl.textContent = lineText;
+    }
 
     var stats = [];
     stats.push(h.sleep_min != null ? '昨晚 ' + tFmtMin(h.sleep_min) : '昨晚未同步');
-    stats.push(h.steps != null ? '昨天 ' + Number(h.steps).toLocaleString('zh-CN') + ' 步' : '昨天步数未同步');
+    stats.push(h.steps != null ? '昨天 ' + String(Number(h.steps)) + ' 步' : '昨天步数未同步');
     stats.push(h.resting_hr != null ? '静息 ' + Math.round(h.resting_hr) : '静息未同步');
     $('thealthStats').textContent = stats.join(' · ');
     $('thealthMeta').textContent = h.as_of || '';
@@ -4417,12 +4561,16 @@ html{interpolate-size:allow-keywords}
       a.appendChild(el('span', 'ttier plain', '● 读取失败'));
       a.appendChild(document.createTextNode(' 健康数据暂时读不到，稍后再试。'));
     }
-    // 只保留手动入口：点一次 = 调「强制」快捷指令，不再自动同步。
-    var upHealth = el('button', 'mini-btn on', '一键上传');
-    upHealth.type = 'button';
-    upHealth.onclick = function () { openHealthShortcut(); };
-    a.appendChild(document.createTextNode(' '));
-    a.appendChild(upHealth);
+    // 昨天数据只要已经有一项就当作「已上传」，不再显示上传入口；
+    // 只有昨天三项全缺（或读取失败）才给按钮，点一次 = 调「强制」快捷指令。
+    var noYesterday = !(h.sleep_min != null || h.steps != null || h.resting_hr != null);
+    if (!h.ok || noYesterday) {
+      var upHealth = el('button', 'mini-btn tint', '一键上传');
+      upHealth.type = 'button';
+      upHealth.onclick = function () { openHealthShortcut(); };
+      a.appendChild(document.createTextNode(' '));
+      a.appendChild(upHealth);
+    }
 
     var obs = d.state && d.state.content ? String(d.state.content) : '';
     var stline = $('tstate');
@@ -4469,11 +4617,26 @@ html{interpolate-size:allow-keywords}
     cb.textContent = '';
     function buildTCard(c) {
       var row = el('div', 'tcard');
-      row.appendChild(el('div', 'tcard-q', String(c.ai_claim || c.original_text || '待确认').slice(0, 120)));
+      // 老卡片可能还带「当下 ·」这类内部标签，展示时去掉；日期按「11月16日」显示。
+      var claim = String(c.ai_claim || c.original_text || '待确认').replace(/^(当下|往事)\s*·\s*/, '').slice(0, 120);
+      row.appendChild(el('div', 'tcard-q', claim));
       var src = tBaseName(c.doc_path);
-      row.appendChild(el('div', 'tcard-w', src ? ('来自 ' + src)
-        : (c.kind === 'record_fact' ? '来自记录 · 待你确认'
-          : c.kind === 'user_report' ? '你说那条回答不对' : '待确认')));
+      var metaTxt = '';
+      if (src) {
+        metaTxt = '来自 ' + src;
+      } else if (c.kind === 'record_fact') {
+        var cx = {};
+        try { cx = JSON.parse(c.context_text || '{}'); } catch (e) {}
+        var dl = tCnDate(cx.when || cx.record_date);
+        metaTxt = (cx.via ? '来自' + cx.via : '来自记录') +
+          (dl && claim.indexOf(dl) < 0 ? ' · ' + dl : '') + ' · 待你确认';
+      } else if (c.kind === 'user_report') {
+        var ud = tCnDate(String(c.created_at || '').slice(0, 10));
+        metaTxt = (ud ? ud + ' · ' : '') + '你说那条回答不对';
+      } else {
+        metaTxt = '待确认';
+      }
+      row.appendChild(el('div', 'tcard-w', metaTxt));
       var aa = el('div', 'tcard-a');
       if (c.kind === 'user_report') {
         // 纠错卡：主操作是「把正确答案改掉」，不是给错答案盖章；另一个是「算了」。
@@ -4534,7 +4697,7 @@ html{interpolate-size:allow-keywords}
     var ex = d.exercise || {};
     if (ex.ok && ex.done && (ex.items || []).length) {
       $('texerciseSec').hidden = false;
-      $('texercise').textContent = (ex.total_sets || 0) + ' 组：' +
+      $('texercise').textContent =
         ex.items.map(function (x) { return x.label + ' ' + x.reps; }).join(' · ');
     } else {
       $('texerciseSec').hidden = true;
@@ -4615,7 +4778,19 @@ html{interpolate-size:allow-keywords}
   quoteImportModal.addEventListener('click', function (e) { if (e.target === this) closeQuoteImport(); });
 
   btnToday.addEventListener('click', function () { tShow(!tpage.classList.contains('on')); });
-  $('tpageBack').addEventListener('click', function () { tShow(false); });
+  // 确认 / 几件事 默认折叠，点标题展开（iOS 分组卡的展开手感）
+  function tFold(secId, btnId) {
+    var sec = $(secId), b = $(btnId);
+    if (!sec || !b) return;
+    b.addEventListener('click', function () {
+      var open = !sec.classList.contains('open');
+      sec.classList.toggle('open', open);
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+  tFold('tcardSec', 'tcardToggle');
+  tFold('tgapSec', 'tgapToggle');
+  tFold('teventSec', 'teventToggle');
   // 从 Shortcuts 传完数据回到页面时，今天页自动重读一次（只读，不触发上传）。
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && $('tpage') && $('tpage').classList.contains('on')) tLoad();

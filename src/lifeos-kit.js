@@ -18,7 +18,7 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
-import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord } from "./records.js";
+import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -864,15 +864,37 @@ export async function proposalDecide(env, body) {
 
 // —— 每日额度产出 B：想问你的事（lifeos_gap：timeline 缺口 + followup 开放回路）——
 // 你回答后走统一写入口记一笔（缺口补的是往事，追问补的是当下近况），问题标 answered。
+// 出生年：时间线问题必须落在「你本人出生后、且已满 10 岁」的年份里。
+export async function personaBirthYear(env) {
+  try {
+    const row = await one(env,
+      "SELECT value FROM pinned_facts WHERE active=1 AND (fact_key LIKE '%出生%' OR fact_key LIKE '%生日%') LIMIT 1");
+    const m = String((row && row.value) || "").match(/(19|20)\d{2}/);
+    return m ? Number(m[0]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function gapYearOk(g, birth, nowY) {
+  if (!birth || g.kind !== "timeline") return true;
+  const m = String(g.hint || "").match(/(19|20)\d{2}/);
+  const y = m ? Number(m[0]) : 0;
+  return y >= birth + 10 && y <= nowY - 1;
+}
+
 export async function gapsList(env, kind) {
   const k = s(kind, 20).trim();
-  if (k === "timeline" || k === "followup")
-    return { ok: true, gaps: await all(env,
+  const birth = await personaBirthYear(env);
+  const nowY = Number(beijingDate(Date.now()).slice(0, 4));
+  const rows = k === "timeline" || k === "followup"
+    ? await all(env,
       "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
-      "WHERE status='pending' AND kind=? ORDER BY id DESC LIMIT 30", k) };
-  return { ok: true, gaps: await all(env,
-    "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
-    "WHERE status='pending' ORDER BY id DESC LIMIT 30") };
+      "WHERE status='pending' AND kind=? ORDER BY id DESC LIMIT 30", k)
+    : await all(env,
+      "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
+      "WHERE status='pending' ORDER BY id DESC LIMIT 30");
+  return { ok: true, gaps: (rows || []).filter((g) => gapYearOk(g, birth, nowY)) };
 }
 
 export async function gapAnswer(env, body) {
@@ -883,13 +905,38 @@ export async function gapAnswer(env, body) {
   const g = await one(env, "SELECT id, kind, status FROM lifeos_gap WHERE id=?", id);
   if (!g) return fail("not_found", 404);
   const kind = g.kind === "timeline" ? "past" : "now";
-  const commit = await commitRecord(env, { text, kind, date: body.date || undefined });
+  const commit = await commitRecord(env, { text, kind, date: body.date || undefined, via: "几件事" });
   if (!commit || commit.ok === false)
     return ok({ ok: false, code: (commit && commit.code) || "record_failed", message: (commit && commit.message) || "这条没能记上。" });
   await run(env,
     "UPDATE lifeos_gap SET status='answered', answer_inbox_id=?, answered_at=? WHERE id=? AND status='pending'",
     commit.inbox_id || null, nowIso(), id);
-  return { ok: true, answered: true, inbox_id: commit.inbox_id || null, kind, message: commit.message || "已记下。" };
+  // 回答后立刻用免费模型把 who/when/what 抽好，卡片上直接显示「11月7日 再没抽烟」。
+  // 模型不可用/超时就不管，10 分钟批处理会重试；绝不回落到付费模型。
+  let refined = false;
+  if (commit.inbox_id) {
+    try {
+      const card = await one(env,
+        "SELECT id, context_text FROM confirm_cards WHERE source_inbox_id=?1 AND kind='record_fact' AND status='pending' LIMIT 1",
+        commit.inbox_id);
+      if (card) {
+        const ex = await extractFactFree(env, { text, recordDate: body.date || undefined });
+        if (ex && ex.ok && ex.valid) {
+          let cx = {};
+          try { cx = JSON.parse(card.context_text || "{}"); } catch {}
+          cx.when = ex.when;
+          cx.who = ex.who || cx.who || null;
+          cx.what = ex.what || cx.what || null;
+          cx.extracted = "model";
+          await run(env,
+            "UPDATE confirm_cards SET ai_claim=?1, context_text=?2 WHERE id=?3 AND status='pending'",
+            ex.claim, JSON.stringify(cx), card.id);
+          refined = true;
+        }
+      }
+    } catch { /* 免费模型不可用就留给批处理 */ }
+  }
+  return { ok: true, answered: true, inbox_id: commit.inbox_id || null, kind, refined, message: commit.message || "已记下。" };
 }
 
 export async function gapDismiss(env, body) {
@@ -1161,6 +1208,21 @@ export async function confirmDecide(env, body) {
   if (action === "reject") {
     await run(env, "UPDATE confirm_cards SET status='rejected', decided_at=? WHERE id=?", nowIso(), id);
     return { ok: true, rejected: true };
+  }
+
+  // 纠错卡「改答案」：更正里带日期就按那天记一条往事，让后续走候选事实（可再改），
+  // 而不是把一句没有日期的更正塞进 fact_index。
+  if (c.kind === "user_report" && action === "edit") {
+    const val = s(body.edit, 1000).trim();
+    if (!val) return fail("edit_required");
+    const day = dateFromText(val);
+    if (day) {
+      const cr = await commitRecord(env, { text: val, kind: "past", date: day, via: "确认更正" });
+      if (!cr || cr.ok === false) return ok({ ok: false, code: (cr && cr.code) || "record_failed", message: (cr && cr.message) || "这条没能记上。" });
+      await run(env, "UPDATE confirm_cards SET status='accepted', decided_at=?, user_edit=? WHERE id=?", nowIso(), val, id);
+      return { ok: true, accepted: true, recorded: true, inbox_id: cr.inbox_id || null,
+        message: "已按 " + claimDateLabel(day) + " 记下，放进「确认」等你过目。" };
+    }
   }
 
   // 记录候选事实：确认/修改后写入结构化索引；不是（reject）走上面。
@@ -1748,6 +1810,13 @@ export async function todaySummary(env, date) {
       .then((x) => { cron = x || null; }).catch(() => {})
   ];
   await Promise.all(jobs);
+  let line = null;
+  try {
+    if (env.KV) {
+      const raw = await env.KV.get("dq:todayline:" + d);
+      if (raw) { const o = JSON.parse(raw); line = { text: String(o.text || "").slice(0, 60), at: o.at || null }; }
+    }
+  } catch {}
   const cardRows = (cards && cards.rows || []).slice(0, 5);
   const cardTotal = (cards && cards.rows || []).length;
   return {
@@ -1760,6 +1829,7 @@ export async function todaySummary(env, date) {
     cards: cardRows,
     card_total: cardTotal,
     ideas: (ideas && ideas.ideas) || [],
+    line: line,
     state: state || null,
     exercise,
     cron: cron ? {

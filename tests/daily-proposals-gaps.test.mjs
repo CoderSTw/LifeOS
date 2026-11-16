@@ -127,5 +127,26 @@ await t("gapAnswer 缺文本/缺 id/找不到 → 明确失败（不硬记）", 
   assert.equal(await errCode(await gapAnswer(env, { id: 999, text: "在老家务农" })), "not_found");
 });
 
+await t("timeline 只回出生后满 10 岁、且不是今年的年份（出生前/幼儿年份一律不回）", async () => {
+  const env = fakeEnv({ gaps: [
+    { id: 1, kind: "timeline", domain: null, question: "1986年发生了什么？", hint: "1986", status: "pending" },
+    { id: 2, kind: "timeline", domain: null, question: "2010年你在哪？", hint: "2010", status: "pending" },
+    { id: 3, kind: "followup", domain: null, question: "后来做了吗？", hint: "别的事", status: "pending" }
+  ] });
+  const orig = env.DB.prepare;
+  env.DB.prepare = (sql) => {
+    if (/FROM pinned_facts/i.test(sql)) {
+      return {
+        bind() { return this; },
+        async first() { return { value: "你生于 1995-08-11（公历，北京海淀）" }; },
+        async all() { return { results: [] }; }
+      };
+    }
+    return orig(sql);
+  };
+  const r = await gapsList(env, "");
+  assert.deepEqual(r.gaps.map((g) => g.id).sort((a, b) => a - b), [2, 3], "1986 早于 1995 出生，必须被滤掉");
+});
+
 console.log("daily-proposals-gaps: " + n + " 项通过");
 if (bad) { console.log("有 " + bad + " 项失败"); process.exit(1); }

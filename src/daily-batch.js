@@ -12,8 +12,9 @@
 //   - 一天只自动跑一次（KV 锁）；手动「跑一次」可绕过锁，但仍受 maxCalls 约束。
 
 import { callModel } from "./model-router.js";
-import { beijingDate } from "./health.js";
-import { insightGenerate } from "./lifeos-kit.js";
+import { beijingDate, healthTodaySummary } from "./health.js";
+import { insightGenerate, personaBirthYear, todayReminders } from "./lifeos-kit.js";
+import { extractFactFree } from "./records.js";
 import { classifyIntent } from "./intent.js";
 import { buildFreeQuotaPlan } from "./free-quota.js";
 
@@ -77,6 +78,29 @@ function isoWeekStart(ms) {
   return d.toISOString().slice(0, 10);
 }
 
+// —— 分析层取数范围（2026-11-16 批次 1）——
+// 让每日批处理读「全部已提纯来源」，而不只是最早那几类；原始流水/逐笔/超长汇总一律排除。
+const PROPOSE_CATS = [
+  "回忆录", "时间线", "画像", "便签", "日常记录", "OCR",
+  "微信", "小红书", "Google分析", "Google过目", "健康", "财务", "账单", "地理", "足迹",
+  "深化档案", "Apple老账号", "照片元数据", "照片深度", "精神世界"
+];
+// 时间线缺口只从「带真实日期、体量可控」的来源捞年份；微信/账单等超大流水不在此列（其年份已在时间线/回忆录里）。
+const TIMELINE_CATS = [
+  "时间线", "回忆录", "日常记录", "便签", "地理", "照片深度", "照片元数据",
+  "健康", "财务", "足迹", "深化档案", "精神世界"
+];
+// 这些标题字样代表原始流水/逐笔/超长汇总/内部索引：不进候选、不参与年份扫描。
+const TITLE_SKIP = ["清洗版", "逐笔", "每日摘要", "训练总表", "全维度", "多维报告", "补跑", "分析素材", "附录", "SENSITIVE", "_进度"];
+function catsIn(cats, alias = "") {
+  const p = alias ? alias + "." : "";
+  return p + "category IN (" + cats.map((c) => "'" + c + "'").join(",") + ")";
+}
+function titleSkipSql(alias = "") {
+  const p = alias ? alias + "." : "";
+  return TITLE_SKIP.map((t) => p + "title NOT LIKE '%" + t + "%'").join(" AND ");
+}
+
 
 // 造一个只走免费链、并会计数的调用器；签名与 callModel(env, args) 对齐，
 // 这样 classifyIntent 直接拿它当 opts.callModel 也能用。超过 maxCalls 直接返回不可用。
@@ -94,6 +118,7 @@ function makeFreeCaller(env, state, maxCalls) {
 const EXTRACT_SYSTEM = [
   "你在把一句中文口述拆成结构化事实。只输出一个 JSON 对象，不要代码块、不要解释。",
   '格式：{"who":"人物或空串","when":"YYYY-MM-DD 或空串（没有明确日期就留空，不要编）","what":"去掉时间和主语后的事件本体","valid":true 或 false}',
+  "when 必须是 2026-11-16 这种真实日期；不知道就填空串，绝不要输出 YYYY-MM-DD 这类占位符。",
   "valid=false 的情况：这句是提问、观点、偏好、情绪状态，而不是一件真实发生过的事件。",
   "绝不新增句子里没有的时间、人物、因果。"
 ].join("\n");
@@ -111,6 +136,39 @@ async function jobInsights(env, ctx) {
   return { status: "ok", calls: 0, rows: gen.length, detail: JSON.stringify({ kinds: gen.map((g) => g.kind) }) };
 }
 
+// 任务：今天页的一句话摘要（只读结构化数字，模型只负责措辞；KV 按天缓存）。
+const TODAY_LINE_SYSTEM = "你在写今天页的一句话摘要。只依据输入的结构化数字，不超过 24 个汉字；不编造、不评价健康、不给建议；没有数据就写实际缺的项。只输出这一句话，不要引号、不要解释。";
+async function jobTodayLine(env, ctx) {
+  const day = beijingDate(Date.now());
+  const key = "dq:todayline:" + day;
+  try { if (env.KV && await env.KV.get(key)) return { status: "skipped", calls: 0, rows: 0, detail: "{"reason":"day_done"}" }; } catch {}
+  let h = null, rem = null, cards = 0;
+  try { h = await healthTodaySummary(env); } catch {}
+  try { rem = await todayReminders(env, day); } catch {}
+  try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report')").first(); cards = Number((r && r.n) || 0); } catch {}
+  const data = { date: day, sleep_min: h && h.sleep_min, steps: h && h.steps, resting_hr: h && h.resting_hr, health_label: h && h.label, todos: Number((rem && rem.total) || 0), pending_confirm: cards };
+  const bits = [];
+  if (data.todos) bits.push(data.todos + " 件待办");
+  if (data.pending_confirm) bits.push(data.pending_confirm + " 条待确认");
+  if (data.sleep_min != null) bits.push("昨晚 " + (Math.round((data.sleep_min / 60) * 10) / 10) + " 小时");
+  if (data.steps != null) bits.push("昨天 " + data.steps + " 步");
+  if (data.health_label) bits.push("状态" + data.health_label);
+  const fallback = bits.length ? bits.join(" · ") : "今天还没有要处理的。";
+  let text = fallback;
+  try {
+    const r = await ctx.call(env, { messages: [
+      { role: "system", content: TODAY_LINE_SYSTEM },
+      { role: "user", content: JSON.stringify(data) }
+    ], maxTokens: 60, temperature: 0.3, timeoutMs: 12000, role: "small", task: "summarize" });
+    if (r && r.ok) {
+      const t = String(r.text || "").replace(/^["“]|["”]$/g, "").replace(/s+/g, " ").trim();
+      if (t && t.length <= 40) text = t;
+    }
+  } catch {}
+  try { if (env.KV) await env.KV.put(key, JSON.stringify({ text: text, at: nowIso() }), { expirationTtl: 60 * 60 * 30 }); } catch {}
+  return { status: "ok", calls: ctx.state.calls, rows: 1, detail: JSON.stringify({ chars: text.length, fallback: text === fallback }) };
+}
+
 // 任务二：候选事实二次抽取（who/when/what），把 regex 保底升级成模型抽取。
 async function jobRecordExtract(env, ctx, limit = 12) {
   const rows = await env.DB.prepare(
@@ -124,19 +182,11 @@ async function jobRecordExtract(env, ctx, limit = 12) {
     try { ctxo = JSON.parse(c.context_text || "{}"); } catch {}
     if (ctxo.extracted === "model") { skipped++; continue; }   // 已经抽过就不重复烧额度
     const text = String(c.original_text || "").slice(0, 500);
-    const r = await ctx.call(env, {
-      messages: [
-        { role: "system", content: EXTRACT_SYSTEM },
-        { role: "user", content: text }
-      ],
-      maxTokens: 160, temperature: 0, timeoutMs: 15000, role: "small", task: "extract_short"
-    });
-    if (!r || !r.ok) { if (r && r.over_limit) { capped++; continue; } skipped++; continue; }
-    let j = null;
-    try { const m = String(r.text || "").match(/\{[\s\S]*\}/); j = m ? JSON.parse(m[0]) : null; } catch {}
-    if (!j) { skipped++; continue; }
+    // 统一走 records.extractFactFree：免费链 + 日期校验 + 不出现内部标签。
+    const ex = await extractFactFree(env, { text: text, recordDate: ctxo.record_date, call: ctx.call });
+    if (!ex || !ex.ok) { if (ex && ex.code === "batch_call_cap") { capped++; continue; } skipped++; continue; }
     // 提问/观点：撤回候选事实，改记成妙想，别把「你说…吗」当事实。
-    if (j.valid === false) {
+    if (ex.valid === false) {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM confirm_cards WHERE id=?1 AND status='pending'").bind(c.id),
         env.DB.prepare(
@@ -148,17 +198,12 @@ async function jobRecordExtract(env, ctx, limit = 12) {
       updated++;
       continue;
     }
-    const kindLabel = ctxo.record_kind === "past" ? "往事" : "当下";
-    const parts = [];
-    if (j.when) parts.push(String(j.when).slice(0, 10));
-    if (j.what) parts.push(String(j.what).slice(0, 80));
-    const claim = (kindLabel + " · " + (parts.join(" ") || text.slice(0, 60))).slice(0, 200);
-    ctxo.who = j.who ? String(j.who).slice(0, 20) : (ctxo.who || null);
-    ctxo.when = j.when ? String(j.when).slice(0, 10) : (ctxo.when || null);
-    ctxo.what = j.what ? String(j.what).slice(0, 120) : (ctxo.what || null);
+    ctxo.who = ex.who || ctxo.who || null;
+    ctxo.when = ex.when;
+    ctxo.what = ex.what || ctxo.what || null;
     ctxo.extracted = "model";
     await env.DB.prepare("UPDATE confirm_cards SET ai_claim=?1, context_text=?2 WHERE id=?3 AND status='pending'")
-      .bind(claim, JSON.stringify(ctxo), c.id).run();
+      .bind(ex.claim, JSON.stringify(ctxo), c.id).run();
     updated++;
   }
   const status = capped ? "partial" : (updated || skipped ? "ok" : "skipped");
@@ -227,16 +272,18 @@ const PROPOSE_SYSTEM = [
 ].join("\n");
 
 async function jobPinnedProposals(env, ctx, maxNew = 6) {
-  if (!env.KV) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"no_kv"}' };
+  // 覆盖全部已提纯来源；跳过 ai_marker(kind='propose') 已处理过的文档，
+  // 避免永远卡在"最长的前 30 篇"、后面的一直轮不到。
   const docs = await env.DB.prepare(
-    "SELECT doc_id, title, category, substr(content,1,3000) body FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') " +
-    "AND category IN ('回忆录','时间线','画像','便签','日常记录','OCR') ORDER BY LENGTH(content) DESC LIMIT 30"
+    "SELECT d.doc_id, d.title, d.category, substr(d.content,1,3000) body FROM documents d " +
+    "WHERE COALESCE(d.deleted_at,'')='' AND d.canonical=1 AND d.quality_state IN ('verified','canonical') " +
+    "AND " + catsIn(PROPOSE_CATS, "d") + " AND " + titleSkipSql("d") +
+    " AND d.doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='propose') " +
+    "ORDER BY LENGTH(d.content) DESC LIMIT 25"
   ).all().then((r) => (r && r.results) || []).catch(() => []);
   let made = 0, scanned = 0, capped = 0, dups = 0;
   for (const d of docs) {
     if (made >= maxNew) break;
-    try { if (await env.KV.get("dq:propdoc:" + d.doc_id)) continue; } catch {}
     const r = await ctx.call(env, {
       messages: [
         { role: "system", content: PROPOSE_SYSTEM },
@@ -245,7 +292,8 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
       maxTokens: 600, temperature: 0, timeoutMs: 20000, role: "small", task: "extract"
     });
     if (!r || !r.ok) { if (r && r.over_limit) { capped++; } continue; }
-    try { await env.KV.put("dq:propdoc:" + d.doc_id, nowIso(), { expirationTtl: 60 * 60 * 24 * 45 }); } catch {}
+    // 成功响应即标记（0 条事实也标，避免反复重扫同一篇）；失败/超限不标，下一轮重试。
+    try { await env.DB.prepare("INSERT OR IGNORE INTO ai_marker (doc_id, kind, created_at) VALUES (?1,'propose',?2)").bind(d.doc_id, nowIso()).run(); } catch {}
     scanned++;
     for (const f of parseJsonArray(r.text)) {
       const value = String((f && f.value) || "").trim().replace(/\s+/g, " ").slice(0, 80);
@@ -281,25 +329,34 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
 }
 
 // —— 任务 B：补全人生时间线。算已知年份锚点→找缺口→让模型写成好回答的提问 ——
+// 硬约束（2026-11-16 修）：只问「本人出生后、且已满 10 岁」的年份；
+// 年份必须真的在缺口清单里、且问题里带这个年份，模型自造的年份一律丢弃。
 async function jobTimelineGaps(env, ctx, maxNew = 3) {
   const guard = "dq:gapsday:" + ctx.day;
   try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"day_done"}' }; } catch {}
+  const birth = await personaBirthYear(env);
+  const max = beijingYear();
+  if (!birth) {
+    try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {}
+    return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"no_birth"}' };
+  }
   const known = new Set();
   const harvest = async (sql) => {
     const r = await env.DB.prepare(sql).all().catch(() => ({ results: [] }));
     (r.results || []).forEach((x) => {
       const m = String(x.t || "").match(/(19|20)\d{2}/g);
-      if (m) m.forEach((y) => { const n = Number(y); if (n >= 1970 && n <= beijingYear()) known.add(n); });
+      // 出生前的年份多半是父母/家庭/别处的年份，不算进「你的人生锚点」
+      if (m) m.forEach((y) => { const n = Number(y); if (n >= birth && n <= max) known.add(n); });
     });
   };
-  await harvest("SELECT group_concat(content) t FROM documents WHERE COALESCE(deleted_at,'')='' AND category IN ('时间线','回忆录','日常记录','便签')");
+  await harvest("SELECT group_concat(content) t FROM documents WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + catsIn(TIMELINE_CATS) + " AND " + titleSkipSql());
   await harvest("SELECT group_concat(value) t FROM pinned_facts WHERE active=1");
   const years = Array.from(known).sort((a, b) => a - b);
   if (years.length < 2) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: '{"anchors":' + years.length + '}' }; }
-  const min = years[0], max = beijingYear();
   const present = new Set(years);
   const missing = [];
-  for (let y = min; y <= max; y++) if (!present.has(y)) missing.push(y);
+  // 10 岁以前没有可补的「人生经历」，不拿幼儿年份发问；当年还没过完，也不问。
+  for (let y = birth + 10; y <= max - 1; y++) if (!present.has(y)) missing.push(y);
   // 问过的年份不再问
   const asked = await env.DB.prepare("SELECT hint FROM lifeos_gap WHERE kind='timeline'").all().catch(() => ({ results: [] }));
   const askedYears = new Set();
@@ -308,25 +365,28 @@ async function jobTimelineGaps(env, ctx, maxNew = 3) {
   if (!fresh.length) { try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {} return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ missing: missing.length, fresh: 0 }) }; }
   const r = await ctx.call(env, {
     messages: [
-      { role: "system", content: "你在帮一个成年人补全他的人生时间线。给出他已知的年份锚点、以及完全没有记录的缺失年份。挑最多 3 个最值得补的缺口，各写成一句口语、具体、好回答的中文提问（带上那个年份和当时他大概的人生阶段，别机械）。只输出 JSON 数组，每项 {\"year\":数字,\"question\":\"问题\"}，不要多余文字。" },
-      { role: "user", content: JSON.stringify({ anchors: years.slice(0, 40), missing: fresh.slice(0, 40), now: max }) }
+      { role: "system", content: "你在帮一个成年人补全他的人生时间线。他出生年 birth_year、今年 now_year 已在输入里；anchors 是他已有记录的年份，missing 是可以问的缺口年份。" +
+        "规则：1) 只能挑 missing 列表里的年份，绝不能自己编年份；2) 每题必须写出那个年份；3) 不要写年龄，也不要假设上大学/毕业/工作/结婚等具体节点——你不知道；只问那一年他在哪里、在做什么、和谁、印象最深的一件事；4) 口语、具体、好回答。" +
+        "只输出 JSON 数组，每项 {\"year\":数字,\"question\":\"问题\"}，不要多余文字。" },
+      { role: "user", content: JSON.stringify({ birth_year: birth, now_year: max, anchors: years.slice(0, 40), missing: fresh.slice(0, 40) }) }
     ],
     maxTokens: 400, temperature: 0.4, timeoutMs: 20000, role: "small", task: "extract"
   });
   if (!r || !r.ok) return { status: (r && r.over_limit) ? "partial" : "error", calls: ctx.state.calls, rows: 0, detail: "{}" };
-  let made = 0;
+  let made = 0, dropped = 0;
   for (const it of parseJsonArray(r.text)) {
     const year = Number(it && it.year), q = String((it && it.question) || "").trim().slice(0, 200);
-    if (!q) continue;
+    // 年份必须来自真实缺口，且问题里确实带这个年份；否则视为模型自造，直接丢。
+    if (!q || !fresh.includes(year) || q.indexOf(String(year)) < 0) { dropped++; continue; }
     const dup = await env.DB.prepare("SELECT 1 FROM lifeos_gap WHERE kind='timeline' AND (hint=?1 OR question=?2) LIMIT 1").bind(String(year), q).first().catch(() => null);
     if (dup) continue;
     await env.DB.prepare("INSERT INTO lifeos_gap (kind,domain,question,hint,status,created_at) VALUES ('timeline',NULL,?1,?2,'pending',?3)")
-      .bind(q, String(year || ""), nowIso()).run();
+      .bind(q, String(year), nowIso()).run();
     made++; if (made >= maxNew) break;
   }
   try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {}
   return { status: made ? "ok" : "skipped", calls: ctx.state.calls, rows: made,
-    detail: JSON.stringify({ missing: missing.length, fresh: fresh.length, made }) };
+    detail: JSON.stringify({ birth, missing: missing.length, fresh: fresh.length, made, dropped }) };
 }
 
 // —— 任务 C：以前随口说要做、却没下文的事，挑出来追问进度 ——
@@ -397,7 +457,8 @@ const JOBS = [
   { name: "weekly_recap", run: jobWeeklyRecap },
   { name: "record_extract", run: jobRecordExtract },
   { name: "intent_hardening", run: jobIntentHardening },
-  { name: "doc_digest", run: jobDocDigest }
+  { name: "doc_digest", run: jobDocDigest },
+  { name: "today_line", run: jobTodayLine }
 ];
 
 // 跑一轮。opts.force 绕过「今天已自动跑过」的 KV 锁；opts.jobs 限定子集（单测/手动）。

@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-16T10:10Z";
+export const MOBILE_BUILD = "2026-11-16T10:30Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -698,7 +698,8 @@ body{background:var(--bg)}
 .tk{display:inline;animation:tkIn .12s cubic-bezier(.22,.61,.36,1) both}
 @keyframes tkIn{from{opacity:0;filter:blur(6px)}to{opacity:1;filter:blur(0)}}
 /* 10) 复制按钮 */
-.cp{margin-top:8px}
+.cp{border:0;background:none;padding:0 2px;margin:0;color:var(--ink3);font-family:inherit;font-size:11.5px;cursor:pointer}
+.cp.on{color:var(--blue)}
 @media (prefers-reduced-motion:reduce){.tk{animation:none}.drawer,.fold-body{transition:none}}
 /* 3) 暗色：字重全降 40%（500→300 / 400→300）+ 深底浅字 */
 @media (prefers-color-scheme:dark){
@@ -842,6 +843,15 @@ button.tsec-h:active{opacity:.7}
 /* iOS 聚焦输入框时，字号 <16px 会自动放大整页；这里固定 16px 防缩放 */
 .gap-a{width:100%;margin-top:8px;padding:9px 11px;border:0;border-radius:12px;background:var(--sub);color:var(--ink);font-family:inherit;font-size:16px}
 .gap-actions{display:flex;gap:7px;margin-top:7px}
+.ev-row{display:flex;align-items:flex-start;gap:10px;padding:10px 0;cursor:pointer}
+.ev-row+.ev-row{border-top:1px solid var(--line)}
+.ev-d{flex:0 0 88px;font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums;line-height:1.45;padding-top:1px}
+.ev-t{flex:1;font-size:13.5px;color:var(--ink);line-height:1.5;word-break:break-word}
+.ev-chev{flex:0 0 auto;color:var(--ink3);font-size:16px;line-height:1.3}
+.ev-date{font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ev-title{font-size:16px;color:var(--ink);line-height:1.5;margin:6px 0 8px}
+.ev-body{font-size:13.5px;color:var(--ink2);line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.ev-meta{font-size:11.5px;color:var(--ink3);margin-top:10px}
 .tstate{font-size:12px;color:var(--ink3);margin-top:6px}
 .idea{display:flex;align-items:baseline;gap:10px;padding:9px 0}
 .idea:first-child{padding-top:0}
@@ -1156,6 +1166,22 @@ html{interpolate-size:allow-keywords}
     <div class="modal-foot">
       <button id="cardCancel" class="btn ghost" type="button">取消</button>
       <button id="cardSave" class="btn" type="button">保存并确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="eventModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span>事件详情</span><button id="eventModalClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="ev-date" id="evDate"></div>
+      <div class="ev-title" id="evTitle"></div>
+      <div class="ev-body" id="evBody"></div>
+      <div class="ev-meta" id="evMeta"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="evDel" class="btn ghost" type="button">删除</button>
+      <button id="evConfirm" class="btn" type="button">确认这条</button>
     </div>
   </div>
 </div>
@@ -1772,7 +1798,6 @@ html{interpolate-size:allow-keywords}
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
-    b.appendChild(el('span', 'label', 'LifeOS'));
     info = info || {};
 
     if (info.understanding || info.intent || info.recordKind) {
@@ -1915,9 +1940,7 @@ html{interpolate-size:allow-keywords}
       det.appendChild(sum); det.appendChild(pre);
       b.appendChild(det);
     }
-    if (meta) b.appendChild(el('div', 'meta', meta));
-
-    var cp = el('button', 'mini-btn cp', '复制');
+    var cp = el('button', 'cp', '复制');
     cp.type = 'button';
     cp.onclick = function () {
       var raw = text || '';
@@ -1936,7 +1959,13 @@ html{interpolate-size:allow-keywords}
         navigator.clipboard.writeText(raw).then(done).catch(fb);
       } else fb();
     };
-    b.appendChild(cp);
+    // 复制不再单独占一行，挂在模型名/耗时同一行的末尾
+    if (meta || text) {
+      var metaRow = el('div', 'meta');
+      if (meta) metaRow.appendChild(document.createTextNode(meta + ' · '));
+      metaRow.appendChild(cp);
+      b.appendChild(metaRow);
+    }
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
@@ -1949,7 +1978,6 @@ html{interpolate-size:allow-keywords}
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
-    b.appendChild(el('span', 'label', 'LifeOS'));
     var body = el('div');
     body.textContent = text;
     b.appendChild(body);
@@ -1963,7 +1991,6 @@ html{interpolate-size:allow-keywords}
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
-    b.appendChild(el('span', 'label', 'LifeOS'));
     b.appendChild(el('div', '', text));
     if (docId) {
       var acts = el('div', 'cc-btns');
@@ -1996,7 +2023,6 @@ html{interpolate-size:allow-keywords}
     hideTyping();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
-    b.appendChild(el('span', 'label', 'LifeOS'));
     var dots = el('div', 'typing');
     dots.appendChild(el('i'));
     dots.appendChild(el('i'));
@@ -3776,7 +3802,6 @@ html{interpolate-size:allow-keywords}
       var bubble = holder ? holder.parentNode : null, live = null;
       if (bubble) {
         bubble.textContent = '';
-        bubble.appendChild(el('span', 'label', 'LifeOS'));
         live = el('div', 'md-live');
         bubble.appendChild(live);
       }
@@ -4487,28 +4512,61 @@ html{interpolate-size:allow-keywords}
       tPaintEvents(d);
     }).catch(function () {});
   }
+  function evDateText(e) {
+    var d = String(e.date || '').slice(0, 10);
+    var approx = e.date_precision && e.date_precision !== 'day';
+    if (approx && e.date_text_original) return String(e.date_text_original).slice(0, 20);
+    return d || '年份待补';
+  }
   function buildEvent(e) {
-    var row = el('div', 'gap');
-    var dt = String(e.date || '').slice(0, 10) || '年份待补';
-    row.appendChild(el('div', 'gap-kind', dt + ' · ' + (e.category || '事件')));
-    row.appendChild(el('div', 'gap-q', String(e.title || '').slice(0, 120)));
-    var acts = el('div', 'gap-actions');
-    var yes = el('button', 'mini-btn on', '确认'); yes.type = 'button';
-    yes.onclick = function () { decideEvent(e.event_id, 'confirm', row); };
-    var no = el('button', 'mini-btn', '不对'); no.type = 'button';
-    no.onclick = function () { decideEvent(e.event_id, 'reject', row); };
-    acts.appendChild(yes); acts.appendChild(no);
-    row.appendChild(acts);
+    var row = el('div', 'ev-row');
+    row.appendChild(el('div', 'ev-d', evDateText(e)));
+    row.appendChild(el('div', 'ev-t', String(e.title || '').slice(0, 80)));
+    row.appendChild(el('div', 'ev-chev', '›'));
+    row.onclick = function () { openEventDetail(e); };
     return row;
   }
-  function decideEvent(id, action, row) {
-    post('events/decide', { event_id: id, action: action }).then(function (r) {
+  var evCurrent = null;
+  function openEventDetail(e) {
+    evCurrent = e;
+    var dEl = $('evDate'), tEl = $('evTitle'), bEl = $('evBody'), mEl = $('evMeta');
+    if (!dEl) return;
+    dEl.textContent = evDateText(e);
+    tEl.textContent = String(e.title || '');
+    bEl.textContent = String(e.notes || e.title || '');
+    var meta = [];
+    if (e.category) meta.push(e.category);
+    if (e.life_stage) meta.push(String(e.life_stage));
+    if (e.source_grade) meta.push('证据强度 ' + e.source_grade);
+    if (e.sensitive) meta.push('敏感（默认不展示）');
+    mEl.textContent = meta.join(' · ');
+    var modal = $('eventModal');
+    modal.classList.add('on'); modal.setAttribute('aria-hidden', 'false');
+  }
+  function closeEventDetail() {
+    var modal = $('eventModal');
+    if (modal) { modal.classList.remove('on'); modal.setAttribute('aria-hidden', 'true'); }
+    evCurrent = null;
+  }
+  function decideEvent(action) {
+    var e = evCurrent;
+    if (!e) return;
+    post('events/decide', { event_id: e.event_id, action: action }).then(function (r) {
       if (r && r.ok) {
-        if (row.parentNode) row.parentNode.removeChild(row);
-        setConn(action === 'confirm' ? '已确认这条事件' : '已标为不对');
+        closeEventDetail();
+        tEventCache = null;
+        tLoadEvents();
+        setConn(action === 'confirm' ? '已确认这条事件' : '已删除这条事件');
       } else { setConn('操作失败'); }
     }).catch(function () { setConn('操作失败，稍后再试'); });
   }
+  (function bindEventModal() {
+    var m = $('eventModal'); if (!m) return;
+    var c = $('eventModalClose'); if (c) c.onclick = closeEventDetail;
+    var y = $('evConfirm'); if (y) y.onclick = function () { decideEvent('confirm'); };
+    var d = $('evDel'); if (d) d.onclick = function () { decideEvent('delete'); };
+    m.addEventListener('click', function (ev) { if (ev.target === m) closeEventDetail(); });
+  })();
   function tComplete(item, row) {
     kit('reminders/done', { method: 'POST', body: JSON.stringify({ id: item.id }) })
       .then(function (r) {

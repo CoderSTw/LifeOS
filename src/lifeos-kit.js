@@ -951,7 +951,7 @@ export async function gapDismiss(env, body) {
 export async function eventsList(env, status) {
   const st = s(status, 20).trim() || "draft";
   const rows = await all(env,
-    "SELECT event_id, title, date, date_precision, category, life_stage, sensitive, source_grade, status " +
+    "SELECT event_id, title, date, date_precision, date_text_original, category, life_stage, sensitive, source_grade, notes, evidence_json, status " +
     "FROM lifeos_event WHERE status=? AND COALESCE(deleted_at,'')='' " +
     "ORDER BY (date IS NULL), date DESC, event_id DESC LIMIT 40", st);
   return { ok: true, events: rows };
@@ -961,13 +961,19 @@ export async function eventDecide(env, body) {
   const id = s(body.event_id, 60).trim();
   const action = s(body.action, 20).trim();
   if (!id) return fail("event_id_required");
-  if (action !== "confirm" && action !== "reject") return fail("bad_action");
+  if (action !== "confirm" && action !== "reject" && action !== "delete") return fail("bad_action");
   const now = nowIso();
   if (action === "confirm") {
     await run(env,
       "UPDATE lifeos_event SET status='confirmed', review_status='confirmed', confirmed_by='mobile_api', confirmed_at=?, reviewed_at=?, updated_at=? WHERE event_id=?",
       now, now, now, id);
     return { ok: true, event_id: id, status: "confirmed" };
+  }
+  if (action === "delete") {
+    await run(env,
+      "UPDATE lifeos_event SET status='archived', review_status='archived', reviewed_at=?, updated_at=? WHERE event_id=?",
+      now, now, id);
+    return { ok: true, event_id: id, status: "archived" };
   }
   await run(env,
     "UPDATE lifeos_event SET status='rejected', review_status='rejected', reviewed_at=?, updated_at=? WHERE event_id=?",

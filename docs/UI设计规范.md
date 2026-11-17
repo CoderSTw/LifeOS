@@ -70,7 +70,7 @@ HIG 原文规定：**"Don't use Liquid Glass in the content layer."** 玻璃属�
 - 顶部必须吃安全区：`--safe-t: env(safe-area-inset-top, 0px)`，作用于 `.today`、`.main-col`、`.tpage-scroll`、浮层顶部。现状只在 `min-width:600px` 补 44/54px，**普通 iPhone 宽度（含添加到主屏的 standalone 模式）没有补偿**，刘海/灵动岛会压住首行。
 - **Duo 外屏**（视口约 390×520）：dock 74px + rail 44px 已吃掉 118px，首屏净高只剩约 396px。规矩：外屏首屏只放「今日一句 + 输入框」，其余入口进「⋯」菜单；今天页在外屏不再叠第二层浮层。
 - 宽屏（≥700px）：设置栏常驻左侧 300px、内容限宽 760px，字号按断点上调一档。
-- 内容滚到浮层下面时，浮层要"变实"（对应 iOS 27「内容滚过悬浮栏时统一给出 toolbar 底衬」）。实现优先级：`animation-timeline: scroll()`（26 支持）→ 哨兵元素 + 类切换。现状只有一条 `.edge-tint` 采样底色，没有真正的 scroll edge。
+- 内容滚到浮层下面时，浮层要变实（对应 iOS 27「内容滚过悬浮栏时统一给出 toolbar 底衬」）。已上线实现：监听 `#chat` 的 scroll 给 `.dock/.tabbar` 加 `.scrolled`（元素滚动容器 + 命名 scroll-timeline 在跨层元素上不可靠，故用监听；成本一次 class 切换）。
 
 ## 4. 验收清单（每轮界面改动都要过）
 
@@ -79,6 +79,13 @@ HIG 原文规定：**"Don't use Liquid Glass in the content layer."** 玻璃属�
 3. 浅色/深色、`prefers-contrast: more` 下玻璃仍可读（对比度抽查：正文 ≥4.5:1）。
 4. 每个新交互控件先问一遍：原生能不能做？原生能做却自写的，退回原生。
 5. 改动上线后回读线上 `lifeos-build` 与关键标记，确认是自己的版本。
+
+## 4.1 已知坑（改首页前必读）
+
+- `.ex-panel` 是 `position:fixed` 的整屏透明容器，运动放射菜单靠它摆坐标 —— **不能给它加玻璃底**，否则一开运动整屏铺白板。
+- tab 栏模式下 `.rail-btn` 只能用 `visibility:hidden` 保留坐标锚点，用 `display:none` 会让弧线锚点塌到 (0,0)、菜单飞出屏幕。
+- `document` 上的「点外面关闭」逻辑要同时认 `#btnExercise` 和 `#tabExercise`，否则 tab 转发点击会被自己立刻关掉。
+- `.modal-body` 全局 `white-space:pre-wrap`：块之间的换行符会各渲染成约 23px 真空行，弹窗内必须覆盖成 `normal`。
 
 ## 5. 变更记录
 

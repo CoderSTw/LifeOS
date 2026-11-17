@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-16T12:05Z";
+export const MOBILE_BUILD = "2026-11-17T06:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -81,30 +81,12 @@ body{
 /* 圆钮里的图标不做" inline 图标下移"补偿，否则汉堡线会偏离圆心 */
 #btnSettings svg{transform:none}
 .top h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
-/* 今天：融入顶部的轻量状态区，无卡片无边框，与页面同底；
-   条数多时内部滚动，绝不挤占对话区。 */
-.today{
-  flex:0 0 auto;display:block;
-  padding:8px 20px 6px;background:transparent;border-bottom:0;
-  font-size:12.5px;color:var(--ink3);line-height:1.4;
-}
-.today[hidden]{display:none}
-.today-head{display:flex;align-items:center;gap:7px;min-height:18px}
-.today .tdot{width:5px;height:5px;border-radius:50%;background:var(--blue);opacity:.85;flex:0 0 auto}
-.today[data-doc] .today-head{cursor:pointer}
-.today .td-more{margin-left:auto;color:var(--ink3);font-size:16px;line-height:1}
-.today-items{
-  margin:0 0 0 12px;max-height:min(28vh,220px);overflow-y:auto;
-  scrollbar-width:thin;scrollbar-color:var(--line) transparent;
-}
-.ti{display:flex;align-items:baseline;gap:8px;padding:2.5px 0;cursor:pointer}
-.ti .tt{flex:0 0 auto;color:var(--ink3);font-size:11.5px;font-variant-numeric:tabular-nums}
-.ti .tx{color:var(--ink2);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 滚动条用页面自己的视觉语言 */
-.today-items::-webkit-scrollbar,.chat::-webkit-scrollbar,.drawer-body::-webkit-scrollbar{width:4px}
-.today-items::-webkit-scrollbar-track,.chat::-webkit-scrollbar-track,.drawer-body::-webkit-scrollbar-track{background:transparent}
-.today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(20,22,28,.14);border-radius:99px}
-.today-items::-webkit-scrollbar-thumb:hover,.chat::-webkit-scrollbar-thumb:hover,.drawer-body::-webkit-scrollbar-thumb:hover{background:rgba(20,22,28,.26)}
+/* 首页顶部两条提示（今日一句条、外屏挤窄提示）已按 Owner 2026-11-17 要求彻底移除。
+   滚动条用页面自己的视觉语言 */
+.chat::-webkit-scrollbar,.drawer-body::-webkit-scrollbar{width:4px}
+.chat::-webkit-scrollbar-track,.drawer-body::-webkit-scrollbar-track{background:transparent}
+.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(20,22,28,.14);border-radius:99px}
+.chat::-webkit-scrollbar-thumb:hover,.drawer-body::-webkit-scrollbar-thumb:hover{background:rgba(20,22,28,.26)}
 #btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
@@ -384,24 +366,6 @@ body.posture-cover .drawer.left:not(.on){box-shadow:none}
 body.posture-cover .drawer.left.on{transform:translateX(0)}
 body.posture-cover .drawer-h{flex-direction:row}/* 外屏抽屉标题栏：不倒序——"设置"在左、关闭在右 */
 body.posture-cover.set-open #app{transform:scale(.94)}
-/* ---- 外屏挤窄提示：仅折叠态被 Safari 右侧控件挤窄时出现，可永久关闭（2026-11-12） ---- */
-#duoHint{
-  flex:0 0 auto;display:none;align-items:flex-start;gap:8px;
-  margin:0 12px 8px;padding:8px 10px;border-radius:12px;
-  background:rgba(77,107,254,.08);border:1px solid rgba(77,107,254,.22);
-  font-size:12px;line-height:1.45;color:var(--ink2);
-}
-#duoHint.on{display:flex}
-body:not(.posture-cover) #duoHint{display:none}
-#duoHint .dh-ico{flex:0 0 auto;width:16px;height:16px;margin-top:1px;color:var(--blue)}
-#duoHint .dh-tx{flex:1;min-width:0}
-#duoHint .dh-tx b{color:var(--ink);font-weight:600}
-#duoHint .dh-x{
-  flex:0 0 auto;width:22px;height:22px;margin:-2px -2px 0 0;padding:0;border:0;border-radius:50%;
-  background:transparent;color:var(--ink3);font-size:16px;line-height:1;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;
-}
-#duoHint .dh-x:active{background:rgba(77,107,254,.14)}
 /* ---- 内屏横屏 / 大窗：常驻左侧栏，推入与手势退场 ---- */
 body.posture-wide #app{margin-left:300px;transform:none!important;border-radius:0!important;box-shadow:none!important}
 body.posture-wide .rail{display:none}
@@ -413,7 +377,7 @@ body.posture-wide .drawer.left{
 body.posture-wide #setClose{display:none}
 body.posture-wide .main-col{max-width:760px;margin:0 auto}
 /* ---- 可读行宽：任何姿态下内容不满铺 ---- */
-#chat,.today{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
+#chat,.ex-strip{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
 .composer{max-width:760px;margin-left:auto;margin-right:auto}
 .drawer.on{transform:translateX(0)}
 .drawer-h{
@@ -935,10 +899,112 @@ html{interpolate-size:allow-keywords}
 #input{field-sizing:content}
 /* 6) text-box-trim：按字形裁掉上下留白（先用时间/来源这类数字与拉丁文本） */
 .meta,.ti .tt{text-box-trim:trim-both;text-box-edge:text}
+
+/* ════════ 2026-11-17 首页改版 · 依据 docs/UI设计规范.md v1.0 ════════ */
+
+/* 形状令牌统一：图标按钮一律圆形，文字按钮一律胶囊，主按钮 14px。
+   之前首页同时存在 50% / 999px / 26px / 12px / 10px / 8px 六种圆角，宽窄屏看起来不像同一个 App。 */
+.icon{border-radius:50%}
+.mini-btn{border-radius:999px}
+.btn{border-radius:14px}
+
+/* 安全区：任何视口都吃顶部安全区（standalone、刘海、灵动岛、Duo 外屏都适用，
+   旧写法只在 min-width:600px 补，普通 iPhone 宽度下首行会被状态栏压）。 */
+:root{--safe-t:env(safe-area-inset-top,0px);--tab-h:calc(48px + var(--safe-b))}
+.main-col{padding-top:var(--safe-t)}
+.drawer{padding-top:var(--safe-t)}
+.drawer-h{margin-top:0}
+
+/* 玻璃（Liquid Glass 的 regular 变体）：只上功能层，内容层保持实色。
+   iOS 27 的三件事都在配方里：背景扩散（blur 22 + saturate）、暗化内缘、上沿高光。 */
+:root{
+  --glass:color-mix(in srgb,var(--card) 74%,transparent);
+  --glass-hi:rgba(255,255,255,.55);
+  --glass-lo:rgba(20,22,28,.07);
+  --glass-sh:0 10px 30px rgba(20,22,28,.10);
+}
+@media (prefers-color-scheme:dark){
+  :root{--glass:color-mix(in srgb,var(--float) 76%,transparent);--glass-hi:rgba(255,255,255,.14);--glass-lo:rgba(0,0,0,.55);--glass-sh:0 10px 30px rgba(0,0,0,.5)}
+}
+.dock,.tabbar,.modal-card,.sheet,.drawer{
+  background:var(--glass);
+  -webkit-backdrop-filter:saturate(180%) blur(22px);
+  backdrop-filter:saturate(180%) blur(22px);
+  box-shadow:inset 0 1px 0 var(--glass-hi),inset 0 -.5px 0 var(--glass-lo),var(--glass-sh);
+}
+.dock{border-top:0}
+/* 注意：.ex-panel 是 position:fixed 的整屏透明容器（放射菜单靠它摆坐标），
+   绝不能给它加玻璃底，否则一开运动就整屏铺一层白板。 */
+/* toast 保持深色实底（玻璃上放白字会糊），只加背景虚化 */
+.ltoast{-webkit-backdrop-filter:blur(12px) saturate(160%);backdrop-filter:blur(12px) saturate(160%)}
+/* scroll edge：内容滚到浮层下面时，浮层从玻璃变实（iOS 27 的 toolbar 底衬语义） */
+.dock.scrolled,.tabbar.scrolled{background:color-mix(in srgb,var(--card) 94%,transparent)}
+/* Safari 读不到 prefers-reduced-transparency，所以「增强对比度」这条能读的必须读 */
+@media (prefers-contrast:more){
+  .dock,.tabbar,.modal-card,.sheet,.drawer{
+    background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none;
+    box-shadow:inset 0 1px 0 var(--glass-hi),0 2px 10px rgba(20,22,28,.10);
+  }
+}
+
+/* 底部玻璃 tab 栏：rail 三键并进来，设置入口第一次变成看得见的面。
+   回退：把初始化脚本里的 body.classList.add('tabbar-on') 去掉即可，rail 那套原样还在。 */
+.tabbar{
+  position:absolute;left:0;right:0;bottom:0;z-index:21;
+  display:flex;align-items:stretch;gap:2px;padding:2px 6px var(--safe-b);
+}
+body:not(.tabbar-on) .tabbar{display:none}
+/* rail 保留但只当坐标锚：运动放射菜单按 #btnExercise 的位置摆弧线，
+   按钮必须留在布局里（用 visibility，不能用 display:none，否则锚点塌到 0,0 菜单飞出屏幕）。
+   位置对齐 tab 栏第二格「运动」，让弧线像是从这一格长出来的。 */
+body.tabbar-on .rail{display:flex;position:absolute;left:25%;right:auto;bottom:calc(var(--tab-h) - 4px);background:none;box-shadow:none;padding:0}
+body.tabbar-on .rail-btn{visibility:hidden}
+body.tabbar-on .main-col{padding-bottom:calc(var(--tab-h) + 6px)}
+body.tabbar-on .tpage-scroll{padding-bottom:calc(var(--tab-h) + 22px)}
+.tab-btn{
+  flex:1 1 0;min-width:0;min-height:44px;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:1px;border:0;background:none;color:var(--ink3);font-family:inherit;
+  font-size:10px;line-height:1.15;cursor:pointer;position:relative;padding:2px 0 1px;
+  transition:transform .4s var(--spring-tap),color .18s ease;
+}
+.tab-btn svg{width:21px;height:21px;transform:none}
+.tab-btn:active{transform:scale(.93)}
+body.today-open #tabToday,body.ex-open #tabExercise{color:var(--blue)}
+.tab-btn .dot-badge{position:absolute;top:5px;right:calc(50% - 16px);width:6px;height:6px;border-radius:50%;background:var(--blue)}
+.tab-btn .dot-badge[hidden]{display:none}
+
+/* 外屏紧凑档：Duo 外屏实测视口约 390×520，浮层每省 1px 都是内容 */
+@media (max-height:600px){
+  :root{--tab-h:calc(40px + var(--safe-b))}
+  .dock{padding:4px 10px calc(4px + var(--safe-b))}
+  .composer{padding:4px 4px 4px 6px;border-radius:22px}
+  #input{min-height:34px;max-height:76px;padding:7px 8px 7px 10px}
+  .send{width:30px;height:30px}
+  .tabbar{padding:0 6px var(--safe-b)}
+  .tab-btn{min-height:36px}
+  .tab-btn .tb-t{display:none}
+  .tab-btn svg{width:20px;height:20px}
+}
+/* 键盘弹出（visualViewport 判定）：tab 栏让位，外屏打字不再被吃掉一行 */
+body.kbd-open .tabbar{display:none}
+body.kbd-open .main-col{padding-bottom:6px}
+body.kbd-open .dock{padding-bottom:calc(6px + var(--kb,0px))}
+
+/* 事件详情改成原生 <dialog>：顶层渲染不再被 .main-col 的 overflow:hidden 裁切，
+   Esc、焦点陷阱、背景遮罩交还给浏览器，我们只负责遮罩的玻璃感 */
+dialog.ev-dialog{
+  padding:10px;border:0;border-radius:0;background:transparent;color:inherit;font-family:inherit;
+  width:100%;height:100%;max-width:none;max-height:none;
+}
+dialog.ev-dialog[open]{display:flex;align-items:center;justify-content:center}
+dialog.ev-dialog::backdrop{
+  background:rgba(20,22,28,.34);
+  -webkit-backdrop-filter:blur(6px) saturate(140%);backdrop-filter:blur(6px) saturate(140%);
+}
 </style>
 </head>
 <body>
-<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
+<script type="text/javascript">(function(){try{document.body.classList.add('tabbar-on');var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
 
 <div class="edge-tint edge-tint-r" aria-hidden="true"></div>
 <div class="edge-tint edge-tint-b" aria-hidden="true"></div>
@@ -947,22 +1013,7 @@ html{interpolate-size:allow-keywords}
 <div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
 
-<div id="duoHint" role="note">
-  <svg class="dh-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-  <span class="dh-tx"><b>外屏被 Safari 挤窄。</b>添加到主屏幕，或装 Wider / OutSpan 扩展，即可全屏显示。</span>
-  <button id="duoHintX" class="dh-x" type="button" aria-label="关闭提示">×</button>
-</div>
-
-<div id="today" class="today" hidden>
-  <div class="today-head">
-    <span class="tdot" aria-hidden="true"></span>
-    <span id="todayText"></span>
-    <span id="todayMore" class="td-more" hidden>›</span>
-  </div>
-  <div id="todayItems" class="today-items"></div>
-</div>
-
-<div id="exStrip" class="today ex-strip" hidden>
+<div id="exStrip" class="ex-strip" hidden>
   <div id="exStripBtns" class="ex-strip-btns">
     <button class="ex-btn" type="button" data-kind="pushup" aria-label="俯卧撑" title="俯卧撑">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="10" r="1.8"/><path d="M6.6 10.9 15.5 13.2M8.2 11.4V18M15.5 13.2 17.8 18M2.5 18h19"/></svg>
@@ -1128,6 +1179,25 @@ html{interpolate-size:allow-keywords}
 
 
 </div>
+<nav class="tabbar" id="tabbar" aria-label="首页导航">
+  <button id="tabToday" class="tab-btn" type="button" aria-label="今天" title="今天">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/><circle cx="12" cy="14.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+    <span class="tb-t">今天</span>
+    <span class="dot-badge" hidden></span>
+  </button>
+  <button id="tabExercise" class="tab-btn" type="button" aria-label="运动" title="运动">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
+    <span class="tb-t">运动</span>
+  </button>
+  <button id="tabRefresh" class="tab-btn" type="button" aria-label="刷新" title="刷新页面">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v6h-6"/></svg>
+    <span class="tb-t">刷新</span>
+  </button>
+  <button id="tabSettings" class="tab-btn" type="button" aria-label="设置" title="设置">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .32 1.77l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.6 1.6 0 0 0-1.77-.32 1.6 1.6 0 0 0-1 1.47V22a2 2 0 1 1-4 0v-.09a1.6 1.6 0 0 0-1-1.47 1.6 1.6 0 0 0-1.77.32l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.6 1.6 0 0 0 .32-1.77 1.6 1.6 0 0 0-1.47-1H2a2 2 0 1 1 0-4h.09a1.6 1.6 0 0 0 1.47-1 1.6 1.6 0 0 0-.32-1.77l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.6 1.6 0 0 0 1.77.32h.01a1.6 1.6 0 0 0 1-1.47V2a2 2 0 1 1 4 0v.09a1.6 1.6 0 0 0 1 1.47 1.6 1.6 0 0 0 1.77-.32l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.6 1.6 0 0 0-.32 1.77v.01a1.6 1.6 0 0 0 1.47 1H22a2 2 0 1 1 0 4h-.09a1.6 1.6 0 0 0-1.47 1z"/></svg>
+    <span class="tb-t">设置</span>
+  </button>
+</nav>
 </div><!-- /app：推入式抽屉时整体平移的主体 -->
 
 <div id="scrim" class="scrim"></div>
@@ -1217,7 +1287,7 @@ html{interpolate-size:allow-keywords}
   </div>
 </div>
 
-<div id="eventModal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-label="事件详情">
+<dialog id="eventModal" class="modal ev-dialog" aria-label="事件详情">
   <div class="modal-card">
     <div class="modal-h"><button id="eventModalClose" class="icon" type="button" aria-label="关闭">✕</button></div>
     <div class="modal-body">
@@ -1232,7 +1302,7 @@ html{interpolate-size:allow-keywords}
       <button id="evConfirm" class="btn" type="button">确认这条</button>
     </div>
   </div>
-</div>
+</dialog>
 
 <div id="logModal" class="modal" aria-hidden="true">
   <div class="modal-card">
@@ -1337,7 +1407,15 @@ html{interpolate-size:allow-keywords}
       <button class="fold-h" type="button" aria-expanded="false"><span>数据增补</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle">选文件即入库，原文一字不改。大文件会挂成云端任务，后台慢慢处理。</p>
-        <input id="upCategory" type="text" placeholder="分类（微信 / 账单 / 回忆录…）" value="回忆录">
+        <input id="upCategory" type="text" placeholder="分类（微信 / 账单 / 回忆录…）" value="回忆录" list="catList" autocomplete="off">
+        <datalist id="catList">
+          <option value="微信"></option><option value="OCR"></option><option value="Google分析"></option>
+          <option value="账单"></option><option value="财务"></option><option value="小红书"></option>
+          <option value="健康"></option><option value="精神世界"></option><option value="回忆录"></option>
+          <option value="地理"></option><option value="深化档案"></option><option value="日常记录"></option>
+          <option value="照片深度"></option><option value="Apple老账号"></option><option value="便签"></option>
+          <option value="足迹"></option><option value="时间线"></option><option value="画像"></option>
+        </datalist>
         <input id="upOccurred" type="text" placeholder="事发时间（如 2011 年，可留空）">
         <button id="upPick" class="btn" type="button">选择文件并上传</button>
         <div id="upStatus" class="subtle"></div>
@@ -1628,24 +1706,7 @@ html{interpolate-size:allow-keywords}
     // 其余竖屏（外屏 + 内屏竖 + 普通竖屏）统一走外屏形态：右下轨 + 左滑设置 + 满宽
     return 'cover';
   }
-  // 外屏挤窄提示：折叠态且视口明显窄于整屏（Safari 右侧控件占位）时，给一条可永久关闭的全屏指引。
-  // 真机实测：整屏 screen.width=457，Safari 挤窄 innerWidth=373；全屏 PWA/扩展时两者相等 → 不提示。
-  var duoHint = $('duoHint');
-  var duoHintX = $('duoHintX');
-  if (duoHintX) duoHintX.addEventListener('click', function () {
-    try { localStorage.setItem('lifeos_duohint_x', '1'); } catch (e) {}
-    if (duoHint) duoHint.classList.remove('on');
-  });
-  function duoHintUpdate() {
-    if (!duoHint) return;
-    var show = false;
-    try {
-      var sw = (window.screen && window.screen.width) || 0;
-      var dismissed = localStorage.getItem('lifeos_duohint_x') === '1';
-      show = posture() === 'cover' && !dismissed && sw > 0 && window.innerWidth < sw - 40;
-    } catch (e) { show = false; }
-    duoHint.classList.toggle('on', show);
-  }
+  // 首页顶部两条提示（外屏挤窄提示、今日一句条）已按 Owner 2026-11-17 要求彻底移除。
   var lastPosture = '';
   function applyPosture() {
     var p = posture();
@@ -1655,14 +1716,12 @@ html{interpolate-size:allow-keywords}
     if (p === 'wide') { closeDrawers(); setDrawer.setAttribute('aria-hidden', 'false'); }
     else if (!setDrawer.classList.contains('on')) setDrawer.setAttribute('aria-hidden', 'true');
     exRender();
-    duoHintUpdate();
   }
   // 姿态只在窗口尺寸真正变化时重算：iOS 工具栏收放 / 旋转 / 分屏 / 缩放。
   // matchMedia 的 change 在外屏上不会因 Safari 控件出现而触发，所以不再用它驱动。
   function reflowPosture() {
     var p = posture();
     if (p !== lastPosture) applyPosture();
-    else duoHintUpdate();
   }
   window.addEventListener('resize', reflowPosture);
   window.addEventListener('orientationchange', function () { setTimeout(applyPosture, 260); });
@@ -1670,6 +1729,35 @@ html{interpolate-size:allow-keywords}
     try { window.visualViewport.addEventListener('resize', reflowPosture); } catch (e) {}
   }
   applyPosture();
+
+  // ---------- 首页底部 tab 栏 · 键盘让位 · 玻璃浮层 scroll edge（2026-11-17） ----------
+  (function homeChrome() {
+    // tab 只做转发，逻辑仍挂在原 rail 按钮上：运动面板、今天页都无需重写
+    var fwd = { tabToday: 'btnToday', tabExercise: 'btnExercise', tabRefresh: 'btnRefresh' };
+    Object.keys(fwd).forEach(function (id) {
+      var b = $(id), t = $(fwd[id]);
+      if (b && t) b.onclick = function () { t.click(); };
+    });
+    var st = $('tabSettings');
+    if (st) st.onclick = function () { openDrawer(setDrawer); };
+    // iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面：用 visualViewport 量出被遮高度
+    var vv = window.visualViewport;
+    function kbd() {
+      if (!vv) return;
+      var hidden = Math.max(0, (window.innerHeight || 0) - vv.height - vv.offsetTop);
+      document.body.classList.toggle('kbd-open', hidden > 120);
+      document.documentElement.style.setProperty('--kb', Math.max(0, hidden - 120) + 'px');
+    }
+    try { vv.addEventListener('resize', kbd); vv.addEventListener('scroll', kbd); } catch (e) {}
+    kbd();
+    // scroll edge：内容滚到输入条/tab 栏下面时，浮层由玻璃转实，保证文字可读
+    var sc = $('chat'), dock = document.querySelector('.dock'), bar = $('tabbar');
+    if (sc) sc.addEventListener('scroll', function () {
+      var on = sc.scrollTop > 8;
+      if (dock) dock.classList.toggle('scrolled', on);
+      if (bar) bar.classList.toggle('scrolled', on);
+    }, { passive: true });
+  })();
 
   // ---------- 滑动手势：抽屉从触发钮所在边滑入（空间一致性） ----------
   // 窄屏/内屏竖：钮在左 → 右滑开、左滑关；外屏：钮在右 → 左滑开、右滑关；
@@ -2139,7 +2227,6 @@ html{interpolate-size:allow-keywords}
           intent: d.intent || 'record',
           recordKind: d.record_kind, inboxId: d.inbox_id
         });
-        loadToday();
         tLoad(true);
         pushSession();
         return;
@@ -2189,35 +2276,7 @@ html{interpolate-size:allow-keywords}
   // ---------- 任务抽屉 ----------
   // ---------- 知识层：统一走 /m/api/kit/* ----------
   function kit(path, opts) { return api('/m/api/kit/' + path, opts); }
-  // 首页唯一主动回报：今天/昨天记了几条；没有记录就说上次多久前。
-  var todayDocId = '';
-  function loadToday() {
-    if (!activeKey) return;
-    kit('today').then(function (d) {
-      var bar = $('today'), txt = $('todayText'), more = $('todayMore'), box = $('todayItems');
-      if (!d || !d.line) { bar.hidden = true; return; }
-      txt.textContent = d.line;
-      box.textContent = '';
-      var items = d.items || [];
-      items.forEach(function (it) {
-        var row = el('div', 'ti');
-        row.onclick = function (e) { e.stopPropagation(); if (it.doc_id) openDoc(it.doc_id); };
-        row.appendChild(el('span', 'tt', it.time || ''));
-        row.appendChild(el('span', 'tx', it.title || ''));
-        box.appendChild(row);
-      });
-      todayDocId = (d.latest && d.latest.doc_id) || (items[0] && items[0].doc_id) || '';
-      if (todayDocId) bar.setAttribute('data-doc', '1'); else bar.removeAttribute('data-doc');
-      more.hidden = true;
-      bar.hidden = false;
-      // 首页已经有一行“今天”，就不再重复欢迎语/引导卡。
-      var em = document.getElementById('empty');
-      if (em && !chatHistory.length) em.style.display = 'none';
-    }).catch(function () {});
-  }
-  $('today').addEventListener('click', function () {
-    if (todayDocId) openDoc(todayDocId);
-  });
+  // 顶部今日一句条已移除，不再发那个请求；记录回报改由今天页与聊天回复承担。
   function post(path, data) { return kit(path, { method: 'POST', body: JSON.stringify(data || {}) }); }
   function num(n) { return (Number(n) / 10000).toFixed(1) + ' 万字'; }
   function inp(placeholder, type) {
@@ -2671,7 +2730,7 @@ html{interpolate-size:allow-keywords}
             post('daily/update', { doc_id: id, text: ta.value.trim() })
               .then(function () {
                 $('docModal').classList.remove('on');
-                loadToday(); loadArchive();
+                loadArchive();
               })
               .catch(function (e) { window.alert('修改失败：' + (e && e.message)); });
           };
@@ -2685,7 +2744,7 @@ html{interpolate-size:allow-keywords}
           post('daily/delete', { doc_id: id })
             .then(function () {
               $('docModal').classList.remove('on');
-              loadToday(); loadArchive();
+              loadArchive();
             })
             .catch(function (e) { window.alert('删除失败：' + (e && e.message)); });
         };
@@ -3750,7 +3809,7 @@ html{interpolate-size:allow-keywords}
   if (btnEx) btnEx.addEventListener('click', function () { if (arcOpen) arcCloseFn(); else arcOpenFn(); });
   document.addEventListener('click', function (e) {
     if (!arcOpen) return;
-    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise'))) return;
+    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise') || e.target.closest('#tabExercise'))) return;
     arcCloseFn();
   });
   window.addEventListener('resize', function () { if (arcOpen) arcCloseFn(); });
@@ -4611,11 +4670,16 @@ html{interpolate-size:allow-keywords}
     add(evGrade(e.source_grade));
     if (e.sensitive) add('敏感');
     var modal = $('eventModal');
-    modal.classList.add('on'); modal.setAttribute('aria-hidden', 'false');
+    // 原生 <dialog>：showModal 自带焦点陷阱与顶层渲染；老浏览器退回 class 控制
+    if (modal && typeof modal.showModal === 'function') modal.showModal();
+    else if (modal) { modal.classList.add('on'); modal.setAttribute('aria-hidden', 'false'); }
   }
   function closeEventDetail() {
     var modal = $('eventModal');
-    if (modal) { modal.classList.remove('on'); modal.setAttribute('aria-hidden', 'true'); }
+    if (modal) {
+      if (typeof modal.close === 'function' && modal.open) modal.close();
+      modal.classList.remove('on'); modal.setAttribute('aria-hidden', 'true');
+    }
     evDelReset();
     evCurrent = null;
   }
@@ -4651,6 +4715,8 @@ html{interpolate-size:allow-keywords}
     var y = $('evConfirm'); if (y) y.onclick = function () { decideEvent('confirm'); };
     var d = $('evDel'); if (d) d.onclick = function () { armDeleteEvent(); };
     m.addEventListener('click', function (ev) { if (ev.target === m) closeEventDetail(); });
+    // Esc 或原生关闭时 dialog 自己收，这里只补状态复位（不留半按的删除键）
+    m.addEventListener('close', function () { evDelReset(); evCurrent = null; });
   })();
   function tComplete(item, row) {
     kit('reminders/done', { method: 'POST', body: JSON.stringify({ id: item.id }) })
@@ -4860,6 +4926,8 @@ html{interpolate-size:allow-keywords}
     var need = total > 0 || cardTotal > 0 || !!h.sleep_missing;
     var bd = btnToday.querySelector('.dot-badge');
     if (bd) bd.hidden = !need;
+    var tb = document.querySelector('#tabToday .dot-badge');
+    if (tb) tb.hidden = !need;
   }
 
   // 导入摘抄：粘贴一大段 → 服务端按句切分、去重、入库。
@@ -4929,7 +4997,6 @@ html{interpolate-size:allow-keywords}
   // ---------- 启动 ----------
   if (activeKey) {
     connect();
-    loadToday();
     exLoad();
     tLoad();
     setTimeout(pullSession, 1200);

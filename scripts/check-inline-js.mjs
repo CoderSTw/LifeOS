@@ -16,9 +16,12 @@ blocks.forEach((b, i) => {
     if (ln) console.log("  出错行附近: " + b.split(/\r?\n/)[Number(ln[1]) - 1]);
   }
 });
-const need = ["#eventModal .modal-body", "white-space:normal", "精确到日", "armDeleteEvent", "danger-soft", "max-width:660px", "min-width:700px"];
+const need = ["精确到日", "armDeleteEvent", "danger-soft", "min-width:700px",
+  'class="tabbar" id="tabbar"', "classList.add('tabbar-on')", "backdrop-filter:saturate(180%) blur(22px)",
+  "--safe-t:env(safe-area-inset-top", "dialog.ev-dialog[open]", 'datalist id="catList"', "body.kbd-open .tabbar"];
+const gone = ["duoHint", 'id="today"', "todayItems", "loadToday", "dh-tx"];
 const missing = need.filter((k) => !MOBILE_HTML.includes(k));
-const stale = (MOBILE_HTML.match(/到日|到月|到年/g) || []).length;
+const stillThere = gone.filter((k) => MOBILE_HTML.includes(k));
 console.log("build " + MOBILE_BUILD + "，内联脚本 " + blocks.length + " 段（最大 " + sizes[maxI] + " 字节），语法 " + (bad ? bad + " 段失败" : "全部 OK"));
-console.log("关键标记缺失: " + (missing.length ? missing.join(" / ") : "无") + "；残留旧文案(到日/到月/到年): " + stale);
-if (bad || missing.length) process.exit(1);
+console.log("关键标记缺失: " + (missing.length ? missing.join(" / ") : "无") + "；应删未删: " + (stillThere.length ? stillThere.join(" / ") : "无"));
+if (bad || missing.length || stillThere.length) process.exit(1);

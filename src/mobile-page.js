@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T08:35Z";
+export const MOBILE_BUILD = "2026-11-17T08:58Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -281,7 +281,7 @@ body{
    右滑手势可跟手拖拽，松手按速度吸附。 */
 :root{--set-w:min(78vw,300px)}
 /* 控件面色：页面底已定为纯白，控件必须自带 1–3% 微明度才看得见（Owner 2026-11-17 真机外屏反馈） */
-:root{--btn-face:rgba(120,132,152,.10);--btn-rim:rgba(20,22,28,.10);--btn-hi:rgba(255,255,255,.35);--btn-sh:0 1px 2px rgba(20,22,28,.05);--field-face:#EDEFF2}
+:root{--btn-face:rgba(255,255,255,.62);--btn-rim:rgba(20,22,28,.06);--btn-hi:rgba(255,255,255,0);--btn-sh:0 0 0 rgba(0,0,0,0);--field-face:#EDEFF2}
 #app{
   position:relative;height:100%;display:flex;flex-direction:row;
   background:var(--bg);transform-origin:0 50%;
@@ -679,7 +679,7 @@ body{background:var(--bg)}
     --ink:#E9EBF0; --ink2:#A7AEBC; --ink3:#6F7787;
     --line:rgba(255,255,255,.075); --soft:#232833;
     --group:#15181F; --sub:#1E222B;
-    --btn-face:rgba(255,255,255,.10); --btn-rim:rgba(255,255,255,.18); --btn-hi:rgba(255,255,255,.10); --btn-sh:0 1px 2px rgba(0,0,0,.30); --field-face:#20252F;
+    --btn-face:rgba(255,255,255,.05); --btn-rim:rgba(255,255,255,.10); --btn-hi:rgba(255,255,255,0); --btn-sh:0 0 0 rgba(0,0,0,0); --field-face:#20252F;
   }
   body{font-weight:300}
   body.set-open{background:#0B0D11}
@@ -977,11 +977,11 @@ html{interpolate-size:allow-keywords}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
-  /* 玻璃三件套（成熟做法）：① 填充必须半透明，才谈得上"透"——白底上靠 10% 中性冷灰显出轮廓，
-     内容压到后面时能真的看见它透过来；② 1px 亮边当玻璃断面；③ 阴影要轻要大模糊，
-     重黑阴影是"灰不溜秋"的根源。模糊 10px 足够，再高就糊成一团。 */
+  /* 最低档（Owner 真机嫌灰突突，2026-11-17 晚）：填充改白霜而非灰 tint——灰 tint 在白底上
+     就是一块脏盘子；细边降到 6%，阴影与内高光归零；滤镜去掉 saturate（它会把按钮后面内容的
+     颜色提浓，是脏感的另一半），只留 8px 模糊。想加回来只动 --btn-face 的透明度这一个数。 */
   background:var(--btn-face);border:1px solid var(--btn-rim);
-  -webkit-backdrop-filter:saturate(160%) blur(10px);backdrop-filter:saturate(160%) blur(10px);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
   box-shadow:inset 0 1px 0 var(--btn-hi),var(--btn-sh);
 }
 /* 键盘弹出：底部安全区已经在键盘后面，收回去贴键盘上沿；输入框最多四行，剩下的还给内容 */

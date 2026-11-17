@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-16T10:30Z";
+export const MOBILE_BUILD = "2026-11-16T11:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -789,7 +789,6 @@ body.today-open .top{display:none}
 /* 顶部名言：不做卡片，直接当页首大字号（iOS 的 title 层级） */
 .thero{display:block;padding:12px 4px 20px}
 .thero-row{display:flex;align-items:flex-start;gap:10px}
-.thero-line{font-size:12.5px;color:var(--ink3);margin-top:7px;line-height:1.45}
 .tquote{flex:1;min-width:0;font-size:17px;color:var(--ink);font-weight:600;line-height:1.55;letter-spacing:.1px;text-wrap:pretty}
 .tquote:empty{display:none}
 .thero .mini-btn{flex:0 0 auto;margin-top:0;border-color:transparent;background:var(--group);color:var(--ink2);padding:5px 10px;border-radius:999px}
@@ -848,10 +847,19 @@ button.tsec-h:active{opacity:.7}
 .ev-d{flex:0 0 88px;font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums;line-height:1.45;padding-top:1px}
 .ev-t{flex:1;font-size:13.5px;color:var(--ink);line-height:1.5;word-break:break-word}
 .ev-chev{flex:0 0 auto;color:var(--ink3);font-size:16px;line-height:1.3}
-.ev-date{font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
-.ev-title{font-size:16px;color:var(--ink);line-height:1.5;margin:6px 0 8px}
-.ev-body{font-size:13.5px;color:var(--ink2);line-height:1.65;white-space:pre-wrap;word-break:break-word}
-.ev-meta{font-size:11.5px;color:var(--ink3);margin-top:10px}
+.ev-when{display:flex;align-items:baseline;gap:8px;font-size:13.5px;color:var(--ink2);font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.ev-prec{font-size:10.5px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:1px 8px;line-height:1.5}
+.ev-sum{font-size:18px;line-height:1.5;color:var(--ink);margin-top:9px;letter-spacing:-.01em}
+.ev-note{font-size:13.5px;line-height:1.72;color:var(--ink2);margin-top:10px;white-space:pre-wrap;word-break:break-word}
+.ev-note:empty{display:none}
+.ev-evi{margin-top:16px;padding-top:13px;border-top:1px solid var(--line)}
+.ev-evi:empty{display:none}
+.ev-evi-h{font-size:10.5px;letter-spacing:.08em;color:var(--ink3);margin-bottom:7px}
+.ev-src{display:flex;flex-wrap:wrap;gap:5px;font-size:12.5px;color:var(--ink2);line-height:1.6;padding:3px 0}
+.ev-src .sc{color:var(--ink);font-weight:600}
+.ev-src .sd{color:var(--ink3)}
+.ev-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
+.ev-tag{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:6px;padding:2px 9px;line-height:1.5}
 .tstate{font-size:12px;color:var(--ink3);margin-top:6px}
 .idea{display:flex;align-items:baseline;gap:10px;padding:9px 0}
 .idea:first-child{padding-top:0}
@@ -967,7 +975,6 @@ html{interpolate-size:allow-keywords}
         <div class="tquote" id="tquote"></div>
         <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
       </div>
-      <div class="thero-line" id="theroLine" hidden></div>
     </div>
 
     <section class="tsec">
@@ -975,6 +982,7 @@ html{interpolate-size:allow-keywords}
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-9.4A4 4 0 0 1 12 7a4 4 0 0 1 7 3.6C19 15.6 12 20 12 20Z"/></svg></span>
         <span class="tlabel">健康</span>
         <span class="tmeta" id="thealthMeta"></span>
+        <button id="tHealthUpload" class="mini-btn tint" type="button">一键上传</button>
       </div>
       <div class="tstats" id="thealthStats">加载中…</div>
       <div class="tanalysis" id="thealthAnalysis"></div>
@@ -1174,10 +1182,11 @@ html{interpolate-size:allow-keywords}
   <div class="modal-card">
     <div class="modal-h"><span>事件详情</span><button id="eventModalClose" class="icon" type="button" aria-label="关闭">✕</button></div>
     <div class="modal-body">
-      <div class="ev-date" id="evDate"></div>
-      <div class="ev-title" id="evTitle"></div>
-      <div class="ev-body" id="evBody"></div>
-      <div class="ev-meta" id="evMeta"></div>
+      <div class="ev-when"><span id="evDate"></span><span class="ev-prec" id="evPrec"></span></div>
+      <div class="ev-sum" id="evSummary"></div>
+      <div class="ev-note" id="evNote"></div>
+      <div class="ev-evi" id="evEvi"></div>
+      <div class="ev-tags" id="evTags"></div>
     </div>
     <div class="modal-foot">
       <button id="evDel" class="btn ghost" type="button">删除</button>
@@ -3381,7 +3390,7 @@ html{interpolate-size:allow-keywords}
     if (!activeKey) return;
     var st = $('dailyRunStatus'); if (st) st.textContent = '正在用免费额度跑一小步…';
     var btn = $('dailyRun'); if (btn) btn.disabled = true;
-    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest', 'today_line'], budget: 60 };
+    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 60 };
     api('/m/api/daily/run', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         if (btn) btn.disabled = false;
@@ -4426,6 +4435,8 @@ html{interpolate-size:allow-keywords}
   // fresh=true：刚做过动作、当前画面已是最新，不要先用旧缓存覆盖。
   function tLoad(fresh) {
     if (!activeKey) return;
+    var hbtn = document.getElementById("tHealthUpload");
+    if (hbtn) hbtn.hidden = false;
     if (!fresh && tSumCache) tRender(tSumCache);
     else if (!fresh) {
       $('thealthStats').textContent = '加载中…';
@@ -4521,25 +4532,45 @@ html{interpolate-size:allow-keywords}
   function buildEvent(e) {
     var row = el('div', 'ev-row');
     row.appendChild(el('div', 'ev-d', evDateText(e)));
-    row.appendChild(el('div', 'ev-t', String(e.title || '').slice(0, 80)));
+    row.appendChild(el('div', 'ev-t', String(e.summary || e.title || '').slice(0, 80)));
     row.appendChild(el('div', 'ev-chev', '›'));
     row.onclick = function () { openEventDetail(e); };
     return row;
   }
   var evCurrent = null;
+  function evPrecLabel(p) { return { day: '到日', month: '到月', year: '到年', approx: '约', unknown: '待核' }[p] || ''; }
+  function evGrade(g) { return { A: '强证据', B: '中证据', C: '单源' }[g] || ''; }
+  function evNoteBody(e) {
+    var n = String(e.notes || '').replace(/\s+/g, ' ').replace(/\*\*/g, '').trim();
+    var sum = String(e.summary || '').replace(/…$/, '').trim();
+    if (sum && n.indexOf(sum) === 0) n = n.slice(sum.length).replace(/^([，,、。；;：: 　…]+)/, '');
+    return n;
+  }
   function openEventDetail(e) {
     evCurrent = e;
-    var dEl = $('evDate'), tEl = $('evTitle'), bEl = $('evBody'), mEl = $('evMeta');
-    if (!dEl) return;
+    var dEl = $('evDate'); if (!dEl) return;
     dEl.textContent = evDateText(e);
-    tEl.textContent = String(e.title || '');
-    bEl.textContent = String(e.notes || e.title || '');
-    var meta = [];
-    if (e.category) meta.push(e.category);
-    if (e.life_stage) meta.push(String(e.life_stage));
-    if (e.source_grade) meta.push('证据强度 ' + e.source_grade);
-    if (e.sensitive) meta.push('敏感（默认不展示）');
-    mEl.textContent = meta.join(' · ');
+    $('evPrec').textContent = evPrecLabel(e.date_precision);
+    $('evSummary').textContent = String(e.summary || e.title || '');
+    $('evNote').textContent = evNoteBody(e);
+    var evi = $('evEvi'); evi.textContent = '';
+    var srcs = e.sources || [];
+    if (srcs.length) {
+      evi.appendChild(el('div', 'ev-evi-h', '证据来源'));
+      srcs.forEach(function (s) {
+        var line = el('div', 'ev-src');
+        if (s.cat) { line.appendChild(el('span', 'sc', s.cat)); line.appendChild(el('span', 'sd', '·')); }
+        line.appendChild(el('span', null, String(s.rest || '')));
+        evi.appendChild(line);
+      });
+    }
+    var tags = $('evTags'); tags.textContent = '';
+    var add = function (txt) { if (txt) tags.appendChild(el('span', 'ev-tag', txt)); };
+    add(e.category);
+    var sm = String(e.life_stage || '').match(/^(阶段\d|照片)/);
+    add(sm ? sm[0] : '');
+    add(evGrade(e.source_grade));
+    if (e.sensitive) add('敏感');
     var modal = $('eventModal');
     modal.classList.add('on'); modal.setAttribute('aria-hidden', 'false');
   }
@@ -4596,19 +4627,15 @@ html{interpolate-size:allow-keywords}
     var h = d.health || {};
     var date = String(d.date || '');
     $('tquote').textContent = (d.quote && d.quote.text) || '';
-    var tl = $('theroLine');
-    if (tl) {
-      var lineText = d.line && d.line.text ? String(d.line.text) : '';
-      tl.hidden = !lineText;
-      tl.textContent = lineText;
-    }
-
     var stats = [];
     stats.push(h.sleep_min != null ? '昨晚 ' + tFmtMin(h.sleep_min) : '昨晚未同步');
     stats.push(h.steps != null ? '昨天 ' + String(Number(h.steps)) + ' 步' : '昨天步数未同步');
     stats.push(h.resting_hr != null ? '静息 ' + Math.round(h.resting_hr) : '静息未同步');
     $('thealthStats').textContent = stats.join(' · ');
     $('thealthMeta').textContent = h.as_of || '';
+    var hbtnRender = document.getElementById('tHealthUpload');
+    var sync = d.health_sync || {};
+    if (hbtnRender) hbtnRender.hidden = !!sync.today_synced;
     var a = $('thealthAnalysis');
     a.textContent = '';
     if (h.ok) {
@@ -4618,16 +4645,6 @@ html{interpolate-size:allow-keywords}
     } else {
       a.appendChild(el('span', 'ttier plain', '● 读取失败'));
       a.appendChild(document.createTextNode(' 健康数据暂时读不到，稍后再试。'));
-    }
-    // 昨天数据只要已经有一项就当作「已上传」，不再显示上传入口；
-    // 只有昨天三项全缺（或读取失败）才给按钮，点一次 = 调「强制」快捷指令。
-    var noYesterday = !(h.sleep_min != null || h.steps != null || h.resting_hr != null);
-    if (!h.ok || noYesterday) {
-      var upHealth = el('button', 'mini-btn tint', '一键上传');
-      upHealth.type = 'button';
-      upHealth.onclick = function () { openHealthShortcut(); };
-      a.appendChild(document.createTextNode(' '));
-      a.appendChild(upHealth);
     }
 
     var obs = d.state && d.state.content ? String(d.state.content) : '';
@@ -4849,6 +4866,7 @@ html{interpolate-size:allow-keywords}
   tFold('tcardSec', 'tcardToggle');
   tFold('tgapSec', 'tgapToggle');
   tFold('teventSec', 'teventToggle');
+  document.getElementById('tHealthUpload').addEventListener('click', function () { openHealthShortcut(); });
   // 从 Shortcuts 传完数据回到页面时，今天页自动重读一次（只读，不触发上传）。
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && $('tpage') && $('tpage').classList.contains('on')) tLoad();

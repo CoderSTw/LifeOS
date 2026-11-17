@@ -2,7 +2,8 @@
 // 不连生产、不调模型；用假 DB 验证 list/decide/answer/dismiss 的读写与状态流转。
 import assert from "node:assert/strict";
 import {
-  proposalsList, proposalDecide, gapsList, gapAnswer, gapDismiss
+  proposalsList, proposalDecide, gapsList, gapAnswer, gapDismiss,
+  deriveEventSummary, deriveEventSources
 } from "../src/lifeos-kit.js";
 
 let n = 0, bad = 0;
@@ -146,6 +147,34 @@ await t("timeline 只回出生后满 10 岁、且不是今年的年份（出生�
   };
   const r = await gapsList(env, "");
   assert.deepEqual(r.gaps.map((g) => g.id).sort((a, b) => a - b), [2, 3], "1986 早于 1995 出生，必须被滤掉");
+});
+
+await t("deriveEventSummary：取首句、去〔并记〕、不超长（保留原文首句）", async () => {
+  assert.equal(
+    deriveEventSummary("离京回河南", "2009 年暑假离京回河南，唯一动因是没有北京户口。〔并记：回老家读初三〕后续…"),
+    "2009 年暑假离京回河南，唯一动因是没有北京户口");
+  assert.equal(deriveEventSummary("T", "2019-09-04 武汉单日 20 张（跨全天）；本批最多"), "2019-09-04 武汉单日 20 张（跨全天）");
+  const long = deriveEventSummary("T", "一".repeat(80));
+  assert.ok(long.length <= 47 && long.endsWith("…"), "超长要截断加省略号：" + long);
+});
+
+await t("deriveEventSummary：notes 太短则回落 title", async () => {
+  assert.equal(deriveEventSummary("加入中国共产党", "入党"), "加入中国共产党");
+});
+
+await t("deriveEventSources：按 ；切分、拆「类型/定位」", async () => {
+  const s = deriveEventSources(JSON.stringify([
+    { ref: "回忆录/王磊口述 P002、P003；回忆录/我的回忆录clean P006", from: "section1" }
+  ]));
+  assert.equal(s.length, 2);
+  assert.deepEqual(s[0], { cat: "回忆录", rest: "王磊口述 P002、P003" });
+  assert.equal(deriveEventSources("[]").length, 0);
+  assert.equal(deriveEventSources("坏JSON").length, 0);
+});
+
+await t("deriveEventSources：无斜杠的整串作为 rest 保留", async () => {
+  const s = deriveEventSources(JSON.stringify([{ ref: "01_拍摄簇与事件候选.md" }]));
+  assert.deepEqual(s, [{ cat: "", rest: "01_拍摄簇与事件候选.md" }]);
 });
 
 console.log("daily-proposals-gaps: " + n + " 项通过");

@@ -11,7 +11,7 @@ import {
   deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL
 } from "./document-meta.js";
 import { bjDateTime } from "./time.js";
-import { beijingDate, healthTodaySummary } from "./health.js";
+import { beijingDate, healthTodaySummary, healthStatus } from "./health.js";
 import { exerciseToday, exerciseLog, exerciseYesterday } from "./exercise.js";
 import {
   todayReminders, completeReminder, undoReminder, cancelReminderByTitle,
@@ -948,13 +948,49 @@ export async function gapDismiss(env, body) {
 
 // —— 事件主干（批次2）：draft → confirmed / rejected ——
 // 各源汇入的候选事件默认 draft，只有你在「确认事件」里点确认才升 confirmed。
+// 一句话摘要：从 notes 用规则提炼（不用小模型改写，避免失真/改口丢失）。
+export function deriveEventSummary(title, notes) {
+  let n = String(notes || "").replace(/\s+/g, " ").replace(/\*\*/g, "");
+  n = n.replace(/〔[^〕]*〕/g, "");                    // 去掉〔并记…〕括注
+  n = n.trim();
+  const m = n.match(/^(.{4,46}?)([。；;]|$)/);          // 取到第一个句末标点（保留原文首句，含年份也无妨）
+  let s = (m ? m[1] : n).trim();
+  if (!s || s.length < 4) s = String(title || "").trim();
+  if (s.length > 46) s = s.slice(0, 46) + "…";
+  return s;
+}
+// 证据来源：把 evidence_json 的 ref 串按 ； 切成「来源类型 · 定位」列表。
+export function deriveEventSources(evidenceJson) {
+  let ref = "";
+  try {
+    const arr = JSON.parse(String(evidenceJson || "[]"));
+    if (Array.isArray(arr)) { const f = arr.find((x) => x && x.ref); ref = f ? String(f.ref) : ""; }
+  } catch {}
+  if (!ref) return [];
+  const out = [];
+  String(ref).split(/[；;]/).forEach((seg) => {
+    const t = seg.replace(/\*\*/g, "").trim();
+    if (!t) return;
+    const i = t.indexOf("/");
+    if (i > 0 && i <= 12) out.push({ cat: t.slice(0, i).trim(), rest: t.slice(i + 1).trim() });
+    else out.push({ cat: "", rest: t });
+  });
+  return out.slice(0, 6);
+}
+
 export async function eventsList(env, status) {
   const st = s(status, 20).trim() || "draft";
   const rows = await all(env,
     "SELECT event_id, title, date, date_precision, date_text_original, category, life_stage, sensitive, source_grade, notes, evidence_json, status " +
     "FROM lifeos_event WHERE status=? AND COALESCE(deleted_at,'')='' " +
     "ORDER BY (date IS NULL), date DESC, event_id DESC LIMIT 40", st);
-  return { ok: true, events: rows };
+  return {
+    ok: true,
+    events: (rows || []).map((e) => Object.assign({}, e, {
+      summary: deriveEventSummary(e.title, e.notes),
+      sources: deriveEventSources(e.evidence_json)
+    }))
+  };
 }
 
 export async function eventDecide(env, body) {
@@ -1828,9 +1864,11 @@ export async function todaySummary(env, date) {
   let ideas = { ok: false, ideas: [] };
   let state = null;
   let cron = null;
+  let healthSync = null;
   const jobs = [
     quoteOfDay(env, d).then((x) => { quote = x; }).catch(() => {}),
     healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
+    healthStatus(env).then((x) => { healthSync = x; }).catch(() => {}),
     exerciseYesterday(env).then((x) => { exercise = x; }).catch(() => {}),
     todayReminders(env, d).then((x) => { reminders = x; }).catch(() => {}),
     // 确认只留两类新卡：候选事实 record_fact + 用户纠错 user_report。
@@ -1845,13 +1883,6 @@ export async function todaySummary(env, date) {
       .then((x) => { cron = x || null; }).catch(() => {})
   ];
   await Promise.all(jobs);
-  let line = null;
-  try {
-    if (env.KV) {
-      const raw = await env.KV.get("dq:todayline:" + d);
-      if (raw) { const o = JSON.parse(raw); line = { text: String(o.text || "").slice(0, 60), at: o.at || null }; }
-    }
-  } catch {}
   const cardRows = (cards && cards.rows || []).slice(0, 5);
   const cardTotal = (cards && cards.rows || []).length;
   return {
@@ -1859,12 +1890,12 @@ export async function todaySummary(env, date) {
     date: d,
     quote: (quote && quote.quote) || { text: "少抽一根，也是赢。", source: "自订", tags: "戒烟" },
     health,
+    health_sync: healthSync,
     todos: (reminders && reminders.todos) || [],
     todo_total: Number((reminders && reminders.total) || 0),
     cards: cardRows,
     card_total: cardTotal,
     ideas: (ideas && ideas.ideas) || [],
-    line: line,
     state: state || null,
     exercise,
     cron: cron ? {

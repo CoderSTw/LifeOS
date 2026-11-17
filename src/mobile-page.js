@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T09:16Z";
+export const MOBILE_BUILD = "2026-11-17T09:34Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -281,7 +281,7 @@ body{
    右滑手势可跟手拖拽，松手按速度吸附。 */
 :root{--set-w:min(78vw,300px)}
 /* 控件面色：页面底已定为纯白，控件必须自带 1–3% 微明度才看得见（Owner 2026-11-17 真机外屏反馈） */
-:root{--btn-face:rgba(255,255,255,.28);--btn-rim:rgba(20,22,28,.09);--btn-hi:rgba(255,255,255,0);--btn-sh:0 0 0 rgba(0,0,0,0);--field-face:#EDEFF2}
+:root{--btn-face:rgba(255,255,255,0);--btn-rim:rgba(20,22,28,.10);--btn-hi:rgba(255,255,255,.85);--btn-sh:inset 0 -1px 1px rgba(20,22,28,.06);--field-face:#EDEFF2}
 #app{
   position:relative;height:100%;display:flex;flex-direction:row;
   background:var(--bg);transform-origin:0 50%;
@@ -679,7 +679,7 @@ body{background:var(--bg)}
     --ink:#E9EBF0; --ink2:#A7AEBC; --ink3:#6F7787;
     --line:rgba(255,255,255,.075); --soft:#232833;
     --group:#15181F; --sub:#1E222B;
-    --btn-face:rgba(255,255,255,.04); --btn-rim:rgba(255,255,255,.14); --btn-hi:rgba(255,255,255,0); --btn-sh:0 0 0 rgba(0,0,0,0); --field-face:#20252F;
+    --btn-face:rgba(255,255,255,0); --btn-rim:rgba(255,255,255,.22); --btn-hi:rgba(255,255,255,.16); --btn-sh:inset 0 -1px 1px rgba(0,0,0,.28); --field-face:#20252F;
   }
   body{font-weight:300}
   body.set-open{background:#0B0D11}
@@ -977,12 +977,14 @@ html{interpolate-size:allow-keywords}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
-  /* 极致透明档（2026-11-17 深夜，Owner 要"再透一点"）：白霜 62%→28%，背景的 72% 能透过来。
-     透明度和模糊是一对跷跷板——想更透就必须把 blur 拉到 18px，否则后面的正文会和图标打架。
-     仍然：不掺灰、不提饱和、零阴影、零内高光；细边 9% 是唯一的定形手段。 */
+  /* 极致玻璃档（2026-11-17 深夜，Owner 明确"不考虑看字，把透明和玻璃做到极致"）：
+     填充彻底不 tint（透过率 100%），材质只剩两件事——26px 扩散 + 边缘折射：
+     上沿一条 85% 白高光、下沿一条 6% 暗折射，这就是玻璃断面的亮/暗两侧；
+     纯窗口在纯白页面上等于隐形，形状由 10% 细边独自撑住。
+     Owner 指示不考虑文字可读性，故不加回 tint；要收回来只动 --btn-face 的 alpha。 */
   background:var(--btn-face);border:1px solid var(--btn-rim);
-  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
-  box-shadow:inset 0 1px 0 var(--btn-hi),var(--btn-sh);
+  -webkit-backdrop-filter:blur(26px) brightness(1.05);backdrop-filter:blur(26px) brightness(1.05);
+  box-shadow:inset 0 1px 1px var(--btn-hi),var(--btn-sh);
 }
 /* 键盘弹出：底部安全区已经在键盘后面，收回去贴键盘上沿；输入框最多四行，剩下的还给内容 */
 body.kbd-open .dock{padding-bottom:6px}

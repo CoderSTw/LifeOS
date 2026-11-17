@@ -165,6 +165,17 @@ await t("日预算耗尽后停止付费调用，免费池仍可用", async () =>
   assert.equal(r.provider, "workersai", "预算耗尽只停付费，不停免费");
 });
 
+await t("KV 读失败时付费闸门 fail-closed，绝不当成没花过钱放行", async () => {
+  const brokenKV = {
+    async get() { throw new Error("kv_down"); },
+    async put() { throw new Error("kv_down"); }
+  };
+  const env = { KV: brokenKV, DB: recordingDB(), ...DEEPSEEK_ENV, AI_DAILY_BUDGET_CNY: "0.5" };
+  const st = await budgetState(env);
+  assert.equal(st.spend.ok, false, "读取失败必须带 ok=false");
+  assert.equal(st.paid_allowed, false, "KV 故障时绝不能放行付费");
+});
+
 await t("预算耗尽且无免费可用时，明确拒绝而不是静默花钱", async () => {
   const kv = stubKV();
   const day = new Date().toISOString().slice(0, 10);

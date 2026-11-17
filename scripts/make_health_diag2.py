@@ -29,7 +29,8 @@ def health_filter(kind, date_mode):
         }
     ]
     if date_mode == "last1":
-        rows.append({"Bounded": True, "Operator": 1001, "Property": "Start Date", "Removable": False, "Values": {"Number": 1, "Unit": 16}})
+        # iOS 快捷指令日期单位：天=16384、周=8192；Unit=16 实际是 7 天（踩过的坑）。
+        rows.append({"Bounded": True, "Operator": 1001, "Property": "Start Date", "Removable": False, "Values": {"Number": 1, "Unit": 16384}})
     elif date_mode == "today":
         rows.append({"Bounded": True, "Operator": 1002, "Property": "Start Date", "Removable": False})
     return {

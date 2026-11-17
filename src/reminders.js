@@ -37,10 +37,10 @@ export function formatReminderWhen(dueDate, dueTime, today) {
   if (!dueDate) return "";
   let label;
   if (dueDate === base) label = "今天";
-  else if (dueDate === addDays(base, 1)) label = "明天 " + dueDate.slice(5).replace("-", "-");
+  else if (dueDate === addDays(base, 1)) label = "明天 " + dueDate.slice(5);
   else {
     const d = new Date(dueDate + "T00:00:00Z");
-    label = dueDate.slice(5).replace("-", "-") + " " + WEEK_NAMES[d.getUTCDay()];
+    label = dueDate.slice(5) + " " + WEEK_NAMES[d.getUTCDay()];
   }
   return dueTime ? label + " " + dueTime : label;
 }

@@ -3,6 +3,7 @@
 // 只有往事/当下里的“事件”生成候选事实；状态、妙想、待办都不进事实账本。
 
 import { beijingDate } from "./health.js";
+import { callModel } from "./model-router.js";
 import { parseReminder, createReminder } from "./reminders.js";
 
 export const RECORD_KINDS = ["past", "now", "idea", "todo"];
@@ -122,7 +123,121 @@ function shiftDate(iso, days) {
   return new Date(base + days * 86400000).toISOString().slice(0, 10);
 }
 
-export async function createFactCandidate(env, { content, date, kind, inboxId }) {
+// 卡片/事实里显示的日期：今年的写「11月16日」，往年的写「2025年11月16日」。
+export function claimDateLabel(iso, today) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return "";
+  const md = Number(m[2]) + "月" + Number(m[3]) + "日";
+  return m[1] === String(today || beijingDate(Date.now())).slice(0, 4) ? md : m[1] + "年" + md;
+}
+
+// 从一句更正里找日期（ISO / 2026年11月7日 / 11月7日），返回 YYYY-MM-DD；找不到返回空串。
+export function dateFromText(text, today) {
+  const s = String(text || "");
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(String(today || "")) ? String(today) : beijingDate(Date.now());
+  let m = s.match(/(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})\s*[日号]?/);
+  if (m) {
+    const iso = m[1] + "-" + String(Number(m[2])).padStart(2, "0") + "-" + String(Number(m[3])).padStart(2, "0");
+    return Date.parse(iso + "T00:00:00Z") ? iso : "";
+  }
+  m = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+  if (!m) return "";
+  const y = Number(t.slice(0, 4));
+  const md = String(Number(m[1])).padStart(2, "0") + "-" + String(Number(m[2])).padStart(2, "0");
+  const thisYear = y + "-" + md;
+  if (Date.parse(thisYear + "T00:00:00Z") <= Date.parse(t + "T00:00:00Z")) return thisYear;
+  return (y - 1) + "-" + md;
+}
+
+// 免费模型抽 who/when/what；只用免费链，失败就返回 ok:false，交给下一次批处理重试。
+const FACT_EXTRACT_SYSTEM = [
+  "你在把一句中文口述拆成结构化事实。只输出一个 JSON 对象，不要代码块、不要解释。",
+  '格式：{"who":"人物或空串","when":"YYYY-MM-DD 或空串（没有明确日期就留空，不要编）","what":"去掉时间和主语后的事件本体","valid":true 或 false}',
+  "when 必须是 2026-11-16 这种真实日期；不知道就填空串，绝不要输出 YYYY-MM-DD 这类占位符。",
+  "valid=false 的情况：这句是提问、观点、偏好、情绪状态，而不是一件真实发生过的事件。",
+  "绝不新增句子里没有的时间、人物、因果。"
+].join("\n");
+
+function freeCaller(call) {
+  if (typeof call === "function") return call;
+  return function (env, args) { return callModel(env, Object.assign({}, args || {}, { freeOnly: true })); };
+}
+
+export async function extractFactFree(env, { text, recordDate, call }) {
+  const content = String(text || "").trim().slice(0, 500);
+  if (!content) return { ok: false, code: "content_required" };
+  const recDate = /^\d{4}-\d{2}-\d{2}$/.test(String(recordDate || "")) ? String(recordDate) : beijingDate(Date.now());
+  let r = null;
+  try {
+    r = await freeCaller(call)(env, {
+      messages: [
+        { role: "system", content: FACT_EXTRACT_SYSTEM },
+        { role: "user", content: content }
+      ],
+      maxTokens: 160, temperature: 0, timeoutMs: 9000, role: "small", task: "extract_short"
+    });
+  } catch {
+    return { ok: false, code: "free_failed" };
+  }
+  if (!r || !r.ok) return { ok: false, code: (r && r.code) || "free_failed" };
+  let j = null;
+  try {
+    const m = String(r.text || "").match(/\{[\s\S]*\}/);
+    j = m ? JSON.parse(m[0]) : null;
+  } catch {}
+  if (!j) return { ok: false, code: "bad_json" };
+  const rawWhen = String(j.when || "").trim();
+  const dm = rawWhen.match(/^((?:19|20)\d{2})-(\d{2})-(\d{2})$/);
+  let when = null;
+  if (dm) {
+    const t = Date.parse(rawWhen + "T00:00:00Z");
+    const cap = Date.parse(recDate + "T00:00:00Z") + 86400000;
+    if (Number.isFinite(t) && t <= cap) when = rawWhen;
+  }
+  if (!when) when = recDate;
+  const what = String(j.what || "").trim().slice(0, 80);
+  const who = j.who ? String(j.who).trim().slice(0, 20) : "";
+  const dl = claimDateLabel(when, recDate);
+  return {
+    ok: true, valid: j.valid !== false, when, who, what,
+    claim: ((dl ? dl + " " : "") + (what || content.slice(0, 60))).trim().slice(0, 200)
+  };
+}
+
+// 待办日期兜底：正则认不出时让免费模型补 title/due_date，校验通过才建提醒。
+export async function parseTodoFree(env, { text, today, call }) {
+  const content = String(text || "").trim().slice(0, 300);
+  if (!content) return { ok: false, code: "content_required" };
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(String(today || "")) ? String(today) : beijingDate(Date.now());
+  let r = null;
+  try {
+    r = await freeCaller(call)(env, {
+      messages: [
+        { role: "system", content: "把一句中文待办拆成 JSON：{\"title\":\"要做的事\",\"due_date\":\"YYYY-MM-DD 或空串\",\"due_time\":\"HH:MM 或空串\"}。今天是 " + t + "。只理解句子里说的时间（明天/周五/11月20日），没有就留空，绝不编。只输出 JSON。" },
+        { role: "user", content: content }
+      ],
+      maxTokens: 120, temperature: 0, timeoutMs: 8000, role: "small", task: "extract_short"
+    });
+  } catch {
+    return { ok: false, code: "free_failed" };
+  }
+  if (!r || !r.ok) return { ok: false, code: (r && r.code) || "free_failed" };
+  let j = null;
+  try {
+    const m = String(r.text || "").match(/\{[\s\S]*\}/);
+    j = m ? JSON.parse(m[0]) : null;
+  } catch {}
+  if (!j) return { ok: false, code: "bad_json" };
+  const title = String(j.title || "").trim().slice(0, 40);
+  const due = String(j.due_date || "").trim();
+  if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(due)) return { ok: false, code: "no_date" };
+  const dt = Date.parse(due + "T00:00:00Z"), base = Date.parse(t + "T00:00:00Z");
+  if (!Number.isFinite(dt) || dt < base - 86400000 || dt > base + 366 * 86400000) return { ok: false, code: "date_out_of_range" };
+  const tm = String(j.due_time || "").trim();
+  return { ok: true, title, dueDate: due, dueTime: /^\d{2}:\d{2}$/.test(tm) ? tm : "" };
+}
+
+export async function createFactCandidate(env, { content, date, kind, inboxId, via }) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const text = String(content || "").trim();
   if (!text) return { ok: false, code: "content_required" };
@@ -136,15 +251,17 @@ export async function createFactCandidate(env, { content, date, kind, inboxId })
     ).bind(inboxId || null).first();
     if (dup) return { ok: true, duplicate: true, id: dup.id };
     const ev = extractEventSummary(text, d, k);
-    const claim = (k === "past" ? "往事 · " : "当下 · ") + ev.claim;
+    // 卡片上不出现「当下 ·」这类内部标签；日期写成给人看的「11月16日」。
+    const dl = claimDateLabel(ev.when || (k === "now" ? d : ""), d);
+    const claim = ((dl ? dl + " " : "") + (ev.what || text.slice(0, 60))).trim().slice(0, 200);
     const ctx = JSON.stringify({
-      record_kind: k, record_date: d, inbox_id: inboxId || null,
+      record_kind: k, record_date: d, inbox_id: inboxId || null, via: via || null,
       when: ev.when || null, who: ev.who || null, what: ev.what || null, extracted: "regex"
     });
     const r = await env.DB.prepare(
       "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, source_inbox_id, status) " +
       "VALUES ('record_fact', ?1, ?2, ?3, ?4, 'pending')"
-    ).bind(text.slice(0, 2000), claim.slice(0, 200), ctx, inboxId || null).run();
+    ).bind(text.slice(0, 2000), claim, ctx, inboxId || null).run();
     return { ok: true, id: r && r.meta && r.meta.last_row_id, claim, when: ev.when, who: ev.who, what: ev.what };
   } catch (e) {
     return { ok: false, code: "write_failed", detail: String(e).slice(0, 160) };
@@ -179,7 +296,7 @@ export async function latestObservation(env, date) {
 
 // 改标签：先撤掉这条 inbox 派生的候选/想法/观察/待办，再按新类型重新处理。
 // 已人工确认过的事实不静默删除；只回滚自动派生层。
-export async function reclassifyRecord(env, { inboxId, kind }) {
+export async function reclassifyRecord(env, { inboxId, kind, via }) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const id = String(inboxId || "").trim();
   const k = String(kind || "").trim();
@@ -211,7 +328,7 @@ export async function reclassifyRecord(env, { inboxId, kind }) {
         .bind(new Date().toISOString(), id).run();
       message = "已重新记成" + recordKindLabel(k) + "，状态只做观察，不进事实。";
     } else {
-      await createFactCandidate(env, { content, date: today, kind: k, inboxId: id });
+      await createFactCandidate(env, { content, date: today, kind: k, inboxId: id, via });
       await env.DB.prepare("UPDATE lifeos_inbox SET status='awaiting_user', needs_user_action=1 WHERE inbox_id=?1")
         .bind(id).run();
       message = "已重新记成" + recordKindLabel(k) + "，候选事实已放回“请你确认”。";
@@ -219,6 +336,24 @@ export async function reclassifyRecord(env, { inboxId, kind }) {
   } else if (k === "todo") {
     const rem = parseReminder(content);
     if (!rem.matched || rem.needsTitle || rem.needsDate || rem.ambiguous || rem.past) {
+      // 规则认不出时，用免费模型补日期；失败/不合规就照旧问一句，等下一批 10 分钟再试。
+      let pm = null;
+      try { pm = await parseTodoFree(env, { text: content, today }); } catch {}
+      if (pm && pm.ok) {
+        const r2 = await createReminder(env, {
+          title: pm.title, dueDate: pm.dueDate, dueTime: pm.dueTime,
+          rawText: content, sourceInboxId: id
+        });
+        if (r2 && r2.ok) {
+          await env.DB.prepare("UPDATE lifeos_inbox SET status='organized', processed_at=?1 WHERE inbox_id=?2")
+            .bind(new Date().toISOString(), id).run();
+          return {
+            ok: true, record_kind: k, understanding: "记录 · 待办",
+            inbox_id: id,
+            message: "已记成待办：" + claimDateLabel(pm.dueDate, today) + (pm.dueTime ? " " + pm.dueTime : "") + " · " + pm.title
+          };
+        }
+      }
       await env.DB.prepare("UPDATE lifeos_inbox SET status='awaiting_user', needs_user_action=1 WHERE inbox_id=?1")
         .bind(id).run();
       return {
@@ -252,7 +387,7 @@ function hashHex(s) {
   return (h >>> 0).toString(16) + "-" + str.length.toString(16);
 }
 
-export async function commitRecord(env, { text, kind, date }) {
+export async function commitRecord(env, { text, kind, date, via }) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const content = String(text || "").trim();
   const k = String(kind || "").trim();
@@ -272,7 +407,7 @@ export async function commitRecord(env, { text, kind, date }) {
         "VALUES (?1,?2,'mobile-reclassify',?3,'pending',?4,?5,?6,?7,0)"
       ).bind(iid, content.slice(0, 4000), new Date().toISOString(), key, hashHex(content), k, d).run();
     }
-    return await reclassifyRecord(env, { inboxId: iid, kind: k });
+    return await reclassifyRecord(env, { inboxId: iid, kind: k, via });
   } catch (e) {
     return { ok: false, code: "write_failed", detail: String(e).slice(0, 160) };
   }

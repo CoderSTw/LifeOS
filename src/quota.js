@@ -25,12 +25,13 @@ function dayKey() {
 }
 
 async function readCount(env, name) {
-  if (!env || !env.KV) return 0;
+  if (!env || !env.KV) return { ok: false, value: 0, error: "no_kv" };
   try {
     const v = await env.KV.get("quota:" + name + ":" + dayKey());
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
-  } catch { return 0; }
+    const n = v == null ? 0 : Number(v);
+    if (!Number.isFinite(n)) return { ok: false, value: 0, error: "bad_value" };
+    return { ok: true, value: n };
+  } catch (e) { return { ok: false, value: 0, error: String(e && e.message || e).slice(0, 80) }; }
 }
 
 async function addCount(env, name, delta) {
@@ -45,7 +46,14 @@ async function addCount(env, name, delta) {
 // 批量任务开工前申请额度。rows = 预计要写进行里的行数（含触发器带出来的）。
 export async function takeBulkWriteBudget(env, rows, opts = {}) {
   const cap = Math.max(0, Number(opts.cap || env.BULK_WRITE_ROWS_PER_DAY || 20000));
-  const used = await readCount(env, "bulk_write");
+  const read = await readCount(env, "bulk_write");
+  // fail-closed：额度读不到时绝不按"0 已用"放行——2026-11-05 就是计数异常
+  // 叠加批量写入把 D1 免费档写爆。读失败就拒绝本次，等 KV 恢复。
+  if (!read.ok) {
+    return { ok: false, used: 0, cap, left: 0, want: rows,
+      reason: "额度计数读取失败，已拒绝本次批量写入以避免打爆 D1；稍后重试（" + (read.error || "kv_unavailable") + "）" };
+  }
+  const used = read.value;
   const left = Math.max(0, cap - used);
   if (rows > left) {
     return { ok: false, used, cap, left, want: rows,
@@ -65,13 +73,15 @@ export async function quotaState(env) {
     readCount(env, "bulk_write"), readCount(env, "d1_rows_read")
   ]);
   const cap = Number(env.BULK_WRITE_ROWS_PER_DAY || 20000);
+  const bw = bulkWrite.value, rd = reads.value;
   return {
     day: dayKey() + "（北京）",
-    bulk_rows_written: bulkWrite,
+    quota_readable: bulkWrite.ok && reads.ok,
+    bulk_rows_written: bw,
     bulk_rows_cap: cap,
-    bulk_rows_left: Math.max(0, cap - bulkWrite),
+    bulk_rows_left: Math.max(0, cap - bw),
     // D1 免费档硬上限，写死在这里方便他自己核
     d1_free_caps: { rows_written_per_day: 100000, rows_read_per_day: 5000000 },
-    d1_rows_read_estimate: reads
+    d1_rows_read_estimate: rd
   };
 }

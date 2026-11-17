@@ -181,7 +181,7 @@ def guard_actions(secret):
     ]
 
 
-def build(upload_url, headers=None, guard_secret=""):
+def build(upload_url, headers=None, guard_secret="", name="LifeOS健康上传"):
     actions = (guard_actions(guard_secret) if guard_secret else []) + [
         # ---- 步数 / 活动热量 / 静息心率：取值步骤与 v9 一致，只把窗口从 7 天收到 4 天 ----
         find(FSTEP, "Steps", WINDOW_DAYS),
@@ -248,7 +248,7 @@ def build(upload_url, headers=None, guard_secret=""):
         "WFWorkflowMinimumClientVersion": 900,
         "WFWorkflowMinimumClientVersionString": "900",
         "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 4282601983},
-        "WFWorkflowName": "LifeOS健康上传 v10",
+        "WFWorkflowName": name,
         "WFWorkflowImportQuestions": [],
         "WFWorkflowTypes": [],
         "WFWorkflowInputContentItemClasses": [],
@@ -284,6 +284,9 @@ def main():
     ap.add_argument("--mode", choices=["header", "url-token"], default="header",
                     help="header=手机访问密钥放 Authorization 头（默认，不进 URL 也不进访问日志）；"
                          "url-token=旧版把上传令牌拼在 URL 尾部")
+    ap.add_argument("--name", default="LifeOS健康上传", help="快捷指令显示名（默认 LifeOS健康上传）")
+    ap.add_argument("--no-guard", action="store_true",
+                    help="生成手动强制版：不查 today_synced，适合首页“一键上传”强制刷新")
     args = ap.parse_args()
 
     secret, token_src = read_token(args.token_file)
@@ -294,11 +297,11 @@ def main():
         upload_url = UPLOAD_BASE + (secret if secret else TOKEN_PLACEHOLDER)
         headers = []
 
-    guard_secret = secret if (args.mode == "header" and secret) else ""
-    root = build(upload_url, headers, guard_secret)
-    out = Path(args.out) if args.out else repo / "LifeOS健康上传v10.shortcut"
+    guard_secret = secret if (args.mode == "header" and secret and not args.no_guard) else ""
+    root = build(upload_url, headers, guard_secret, args.name)
+    out = Path(args.out) if args.out else repo / (args.name + ".shortcut")
     if out.is_dir():
-        out = out / "LifeOS健康上传v10.shortcut"
+        out = out / (args.name + ".shortcut")
     with out.open("wb") as f:
         plistlib.dump(root, f, fmt=plistlib.FMT_BINARY)
 
@@ -340,6 +343,7 @@ def main():
         "file": str(out),
         "bytes": out.stat().st_size,
         "actions": len(acts),
+        "name": back.get("WFWorkflowName", ""),
         "guard": guard_ok,
         "silent_no_result_screen": not show_result,
         "mode": args.mode,
@@ -369,6 +373,8 @@ def main():
         bad.append("动作数量不是 %d（实际 %d）" % (expected_actions, len(acts)))
     if guard_secret and not guard_ok:
         bad.append("每日守卫不在读取健康样本之前")
+    if back.get("WFWorkflowName") != args.name:
+        bad.append("快捷指令名与 --name 不一致")
     if show_result:
         bad.append("仍在展示结果页，做不到无感")
     if windows != [WINDOW_DAYS] or units != [DAYS_UNIT]:

@@ -168,6 +168,32 @@ export const AI_RESOURCE_CATALOG = [
     claim_url: "", archive_allowed: 0, kv_context_allowed: 0, privacy_risk: "high",
     source_url: "https://inference.cerebras.ai/",
     notes: "官方页在本次核实中重定向到聊天入口，未取得免费档限额依据。"
+  },
+  // 本机网关：客户端会员/每日免费额度经 Cloudflare Tunnel 暴露为公网 HTTPS 后供云端 Workers 调用。
+  // 档案权限按 2026-11-10 所有者「所有免费模型可读原始档案」政策由 canTouchArchive 统一放行。
+  {
+    resource_key: "workbuddy_gateway",
+    provider: "workbuddy",
+    name: "WorkBuddy 网关（hy4flash）",
+    cls: "A", official: 0, has_api: 0, needs_key: 1, free: 1, status: "available",
+    quota_source: "unknown", quota_total: null, quota_unit: null, quota_period: "day",
+    verified_source: "", last_verified_at: "2026-11-17",
+    checkin_supported: "yes", checkin_cycle: "daily", checkin_method: "BuddySwitch 内置", auto_claim_allowed: 0,
+    claim_url: "", archive_allowed: 1, kv_context_allowed: 1, privacy_risk: "high",
+    source_url: "",
+    notes: "本机 BuddySwitch 网关 http://127.0.0.1:57891/v1，hy4flash 每日免费额度优先档；经 Cloudflare Tunnel 供云端使用。额度与登录态由桌面客户端管理，网关无法精确读取余额。"
+  },
+  {
+    resource_key: "qwen_work_gateway",
+    provider: "qwen_gw",
+    name: "千问办公网关（qwork-auto）",
+    cls: "A", official: 0, has_api: 0, needs_key: 1, free: 1, status: "available",
+    quota_source: "unknown", quota_total: null, quota_unit: null, quota_period: "day",
+    verified_source: "", last_verified_at: "2026-11-17",
+    checkin_supported: "待核实", checkin_cycle: "daily", checkin_method: "客户端会话发放", auto_claim_allowed: 0,
+    claim_url: "", archive_allowed: 1, kv_context_allowed: 1, privacy_risk: "high",
+    source_url: "",
+    notes: "本机 Buddy2api 网关 http://127.0.0.1:8787/v1，qwork-auto 会员免费档；经 Tunnel 供云端。服务端强制思考、慢，只进手动通用链。额度随客户端登录会话发放。"
   }
 ];
 

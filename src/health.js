@@ -4,6 +4,7 @@
 // 分析只做趋势、相关性和提醒，不做诊断。所有免费模型按 2026-11-10 授权可读健康聚合。
 
 import { callModel } from "./model-router.js";
+import { HEALTH_BASELINE_6Y } from "./health_baseline_6y.js";
 
 const BJ_MS = 8 * 3600 * 1000;
 const QINGDAO = { lat: 36.0671, lon: 120.3826 };
@@ -956,7 +957,8 @@ function buildAnalysisPrompt(day, baseline, week, weather, partial) {
       : "历史基线不足（各指标有效天数少于 7 天）：不要写平均值、均值、达标、目标、近 7 天平均",
     data_quality: "steps 小于 1000 的日期视为同步不完整，不要解释为活动量下降；某字段缺失就是没有数据，不要推断。" +
       (partial ? " 特别注意：这一天的数据是在当天结束前写入的，很可能只统计到白天，步数/活动偏低是同步时点造成的，不是真的活动量下降——只报已确认的数字，不要下「活动量偏低」的结论。" : ""),
-    weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null
+    weather: weather ? pick(weather, ["temp_max_c", "temp_min_c", "precipitation_mm", "humidity_avg", "pm25", "pollen"]) : null,
+    personal_baseline_6y: HEALTH_BASELINE_6Y
   };
   if (hasBaseline) {
     payload.last_7_days = (week || []).map((d) => {
@@ -978,7 +980,8 @@ function buildAnalysisPrompt(day, baseline, week, weather, partial) {
     "4. 天气只写相关，不写因果。",
     "5. 不要编造目标值、步数目标、热量目标或医学建议；只引用输入里出现的数字和基线。",
     "6. 如果 baseline_28d.n 小于 7，不要写‘比 28 天均值/超均值’；只说‘历史基线不足’。",
-    "7. 不要用‘达标/超标/目标’这类词，除非输入里明确给出了目标值。"
+    "7. 不要用‘达标/超标/目标’这类词，除非输入里明确给出了目标值。",
+    "8. payload.personal_baseline_6y 是本人 2020-2026 六年纵向基线（median/p05/p95），优先级高于 baseline_28d：某指标当前值越过 p95 或 p05 时可以对照说明；连续 2 天越过才算偏离，在 flag 里提醒并引用该指标的 p95/p05 数值。呼吸频率(respiratory_rate)与夜间最低心率(可用 resting_hr 近似)是本人最灵敏的生病前哨。"
   ].join("\n");
 }
 

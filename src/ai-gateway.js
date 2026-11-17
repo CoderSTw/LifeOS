@@ -38,6 +38,17 @@ async function kvGetNum(env, key) {
   if (!env.KV) return 0;
   try { const v = await env.KV.get(key); const n = Number(v); return Number.isFinite(n) ? n : 0; } catch { return 0; }
 }
+// 预算闸门专用：KV 读失败必须能被感知，不能当成"没花过钱"放行付费。
+// 对照 model-router.js 的 readTodayCost：那里读失败按"已用完"fail-closed。
+async function kvGetNumForGate(env, key) {
+  if (!env.KV) return { ok: false, value: 0, error: "no_kv" };
+  try {
+    const v = await env.KV.get(key);
+    const n = v == null ? 0 : Number(v);
+    if (!Number.isFinite(n)) return { ok: false, value: 0, error: "bad_value" };
+    return { ok: true, value: n };
+  } catch (e) { return { ok: false, value: 0, error: String(e && e.message || e).slice(0, 80) }; }
+}
 async function kvPut(env, key, val, ttl) {
   if (!env.KV) return;
   try { await env.KV.put(key, String(val), ttl ? { expirationTtl: ttl } : undefined); } catch { /* 统计失败不影响调用 */ }
@@ -48,11 +59,16 @@ export async function paidSpend(env) {
   const day = utcDay(Date.now());
   const month = utcMonth(Date.now());
   const [daily, monthly, calls] = await Promise.all([
-    kvGetNum(env, "ai:spend:day:" + day),
-    kvGetNum(env, "ai:spend:month:" + month),
-    kvGetNum(env, "ai:calls:day:" + day)
+    kvGetNumForGate(env, "ai:spend:day:" + day),
+    kvGetNumForGate(env, "ai:spend:month:" + month),
+    kvGetNumForGate(env, "ai:calls:day:" + day)
   ]);
-  return { daily_cny: daily, monthly_cny: monthly, day, month, calls_today: calls };
+  const ok = daily.ok && monthly.ok;
+  return {
+    ok,
+    daily_cny: daily.value, monthly_cny: monthly.value, calls_today: calls.value, day, month,
+    ...(ok ? {} : { error: "付费预算读取失败，已按额度用完处理", detail: [daily, monthly].filter((x) => !x.ok).map((x) => x.error).join("; ") })
+  };
 }
 
 export async function budgetState(env) {
@@ -65,7 +81,7 @@ export async function budgetState(env) {
     monthly_remaining_cny: Math.max(0, Math.round((limits.monthly - spend.monthly_cny) * 10000) / 10000),
     daily_exhausted: spend.daily_cny >= limits.daily,
     monthly_exhausted: spend.monthly_cny >= limits.monthly,
-    paid_allowed: spend.daily_cny < limits.daily && spend.monthly_cny < limits.monthly
+    paid_allowed: spend.ok && spend.daily_cny < limits.daily && spend.monthly_cny < limits.monthly
   };
 }
 
@@ -171,6 +187,8 @@ function defaultBase(p) {
   if (p.id === "groq") return "https://api.groq.com/openai/v1";
   if (p.id === "openrouter") return "https://openrouter.ai/api/v1";
   if (p.id === "radeon" || p.id === "radeon_qwen") return "https://developer.amd.com.cn/radeon/api/v1";
+  if (p.id === "workbuddy") return "http://127.0.0.1:57891/v1";
+  if (p.id === "qwen_gw") return "http://127.0.0.1:8787/v1";
   return "";
 }
 

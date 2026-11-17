@@ -114,6 +114,36 @@ export const AI_PROVIDERS = {
     docs: "https://developer.amd.com.cn/radeon/tokenfactory",
     verified: "2026-11-10",
     note: "同一把 AMD Key 的第二个免费模型；手动可选的通用/代码通道，不读档案。"
+  },
+  workbuddy: {
+    id: "workbuddy",
+    name: "WorkBuddy 网关（hy4flash）",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: false,                 // 静态保留；运行时由 ARCHIVE_POLICY.allow_all_free 放行
+    needsKey: true,
+    keyEnv: "WORKBUDDY_API_KEY",
+    baseEnv: "WORKBUDDY_API_BASE",
+    limits: { free_quota: "WorkBuddy 会员/每日免费额度，具体数字以客户端为准", rpm: "待核实", rpd: "待核实" },
+    docs: "",
+    verified: "2026-11-17",
+    note: "本机 WorkBuddy 网关 hy4flash 每日免费优先档，经 Cloudflare Tunnel 暴露为公网 HTTPS；默认 300K 上下文。"
+  },
+  qwen_gw: {
+    id: "qwen_gw",
+    name: "千问办公网关（qwork-auto）",
+    kind: "openai",
+    free: true,
+    paid: false,
+    archiveAllowed: false,                 // 静态保留；运行时由 ARCHIVE_POLICY.allow_all_free 放行
+    needsKey: true,
+    keyEnv: "QWEN_GW_API_KEY",
+    baseEnv: "QWEN_GW_API_BASE",
+    limits: { free_quota: "千问办公会员免费额度，具体数字以客户端为准", rpm: "待核实", rpd: "待核实" },
+    docs: "",
+    verified: "2026-11-17",
+    note: "本机千问办公网关 qwork-auto 会员免费档，经 Tunnel 暴露；服务端强制思考、慢。Owner 2026-11-17 指定为免费池第二。"
   }
 };
 
@@ -224,6 +254,20 @@ export const AI_MODEL_POOL = [
     tier: "free", tasks: ["light", "deep"], archiveAllowed: false, archiveManualOnly: true,
     contextChars: 200000, jsonMode: true, needsModelEnv: "RADEON_QWEN_MODEL",
     note: "AMD 公共免费通用通道；实测通用/代码/数学正确，档案问答慢且易超时，因此自动档案路由不选它；手动选中仍可处理档案。"
+  },
+  {
+    provider: "workbuddy", model: "env:WORKBUDDY_MODEL",
+    priority: 5, display: "WorkBuddy · hy4flash（免费额度，首选）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 300000, jsonMode: true, needsModelEnv: "WORKBUDDY_MODEL",
+    note: "本机 WorkBuddy 网关每日免费优先档，默认 300K 上下文；经 Cloudflare Tunnel 供云端使用。Owner 2026-11-17 指定为免费池第一，实测通用/代码/数学全对。"
+  },
+  {
+    provider: "qwen_gw", model: "env:QWEN_GW_MODEL",
+    priority: 6, display: "千问办公 · qwork-auto（会员免费，强制思考，第二）",
+    tier: "free", tasks: ["light", "deep"], archiveAllowed: false,
+    contextChars: 300000, jsonMode: true, needsModelEnv: "QWEN_GW_MODEL",
+    note: "本机千问办公网关会员免费档；服务端强制思考、3.3–7.4 秒。Owner 2026-11-17 指定为免费池第二，已去掉 manual-only 标记使其进入自动链。"
   }
 ];
 

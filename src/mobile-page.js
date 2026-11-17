@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T14:34Z";
+export const MOBILE_BUILD = "2026-11-18T00:12Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -464,6 +464,10 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .fact-value{font-size:14px;color:var(--ink);line-height:1.55;white-space:pre-wrap;word-break:break-word}
 .fact-keys{font-size:11.5px;color:var(--ink3);margin-top:3px;word-break:break-all}
 .fact-meta{font-size:11px;color:var(--ink3);margin-top:2px}
+/* 候选预检的建议标签：只用现有细线+小字，不新增颜色体系；adopt 用主色描边、drop 用弱化字 */
+.audit-chip{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:1px 7px;margin-right:2px;color:var(--ink2)}
+.audit-chip.adopt{color:var(--ink);border-color:var(--ink3)}
+.audit-chip.drop{color:var(--ink3)}
 .fact-actions{display:flex;gap:8px;margin-top:8px}
 .fact-actions .mini-btn{flex:1;padding:7px 0}
 .mini-btn.danger{color:var(--red);border-color:rgba(229,72,77,.32)}
@@ -1221,6 +1225,7 @@ dialog.ev-dialog::backdrop{
       <div id="factProp" hidden>
         <div class="dq-h">AI 从档案里找到、且多处对照的候选事实</div>
         <div class="subtle" style="margin:0 0 6px">点「采纳」才会写进小抄；不点就不动。</div>
+        <p class="subtle" id="propAuditNote" style="margin:2px 0 8px"></p>
         <div id="propList"></div>
       </div>
       <div id="factList"></div>
@@ -1355,6 +1360,9 @@ dialog.ev-dialog::backdrop{
         <p class="subtle" id="dqHeroNote"></p>
         <div class="dq-block"><div class="dq-h">模型调用顺序（↑↓ 可调，从上到下依次尝试）</div>
           <div id="dailyModels"><p class="quiet">展开时加载…</p></div>
+        </div>
+        <div class="dq-block"><div class="dq-h">后台批量的顺序（不看 ↑↓，按额度排）</div>
+          <div id="dailyDrainOrder"><p class="quiet">展开时加载…</p></div>
         </div>
         <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮</button>
         <span id="dailyRunStatus" class="subtle"></span>
@@ -3070,6 +3078,7 @@ dialog.ev-dialog::backdrop{
   }
 
   // AI 攒的小抄候选：点「采纳」走后端 pinnedSet 正式入库，点「不用」只搁置。
+  // 后台预检（免费额度跑的）只给"建议 + 理由"，不改 status、不自动入库——确认权只在人。
   function loadProposals() {
     kit('proposals').then(function (d) {
       var wrap = $('factProp'), box = $('propList');
@@ -3077,12 +3086,26 @@ dialog.ev-dialog::backdrop{
       var ps = (d && d.proposals) || [];
       box.textContent = '';
       wrap.hidden = ps.length === 0;
+      var head = $('propAuditNote');
+      if (head) {
+        var done = Number(d.audit_done || 0), total = Number(d.audit_total || 0);
+        head.textContent = total && done
+          ? ('已预检 ' + done + '/' + total + ' 条（建议在前，还没预检的排在后面）· 判断只是建议，点采纳才算数')
+          : (total ? ('共 ' + total + ' 条待你确认 · 后台正在逐条预检，判完一条排一条') : '');
+      }
       ps.forEach(function (p) {
         var row = el('div', 'fact-row');
         row.appendChild(el('div', 'fact-value', String(p.value).slice(0, 80)));
         row.appendChild(el('div', 'fact-keys', '问法：' + p.fact_key));
         var src = (p.evidence || []).map(function (e) { return e.category || e.title || ''; }).filter(Boolean).slice(0, 3).join(' ｜ ');
         row.appendChild(el('div', 'fact-meta', '对照 ' + (p.sources || 0) + ' 个来源' + (src ? '：' + src : '')));
+        if (p.audit) {
+          var vd = p.audit.verdict === 'adopt' ? '建议采纳' : p.audit.verdict === 'drop' ? '建议不要' : '存疑';
+          var am = el('div', 'fact-meta');
+          am.appendChild(el('span', 'audit-chip ' + p.audit.verdict, vd + ' ' + (p.audit.score || 0)));
+          am.appendChild(el('span', '', p.audit.why ? (' · ' + p.audit.why) : ''));
+          row.appendChild(am);
+        }
         var acts = el('div', 'fact-actions');
         var yes = el('button', 'mini-btn on', '采纳'); yes.type = 'button';
         yes.onclick = function () { decideProposal(p.id, 'accept', row); };
@@ -3442,13 +3465,37 @@ dialog.ev-dialog::backdrop{
           rst.onclick = function () { moveModel('', 0); };
           mb.appendChild(rst);
         }
-        mb.appendChild(el('p', 'subtle', '顺序说明：从上到下依次尝试，第一个成功的就用它；前面额度用完或失败才轮到下一个。↑↓ 可调整顺序，立即生效；WorkBuddy、千问是本机免费/会员额度，需电脑和网关开着。'));
+        mb.appendChild(el('p', 'subtle', '顺序说明：从上到下依次尝试，第一个成功的就用它；前面额度用完或失败才轮到下一个。↑↓ 可调整顺序，立即生效；WorkBuddy、千问是本机免费/会员额度，需电脑开着网关。这里改的是「你问话时」的顺序，后台批量不看它（见下一块）。'));
+      }
+      // 批量顺序单独一块：Owner 准则——本机网关日常排最前、榨额度排最后。
+      var dob = $('dailyDrainOrder');
+      if (dob) {
+        dob.textContent = '';
+        var dor = d.drain_order || [];
+        if (!dor.length) dob.appendChild(el('p', 'quiet', '没有批量顺序数据。'));
+        dor.forEach(function (m, i) {
+          var r = el('div', 'krow');
+          r.appendChild(el('span', 'dq-rank' + (i < 3 ? ' top' : ''), String(i + 1)));
+          r.appendChild(el('span', 'dot ' + (m.configured === false ? 'pending' : 'ok')));
+          var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '');
+          r.appendChild(el('span', 'kmain', lab));
+          r.appendChild(el('span', 'knum', m.state_text || ''));
+          dob.appendChild(r);
+        });
+        dob.appendChild(el('p', 'subtle', '批量先吃「有日额度、不用就作废」的池子（Workers AI 的 10000 neurons、魔搭 2000 次、OpenRouter 50 次），本机网关永远垫底——这是你定的准则：日常第一、批量最后。'));
+        var bl = d.batch_last;
+        if (bl) {
+          var why = bl.halted === 'subrequest_budget'
+            ? '一次请求的子请求数用满（' + bl.subreq + '/' + bl.cap + '），本轮跑了 ' + bl.jobs_run + ' 件事，剩下的下一轮从断点接着跑'
+            : '本轮跑完 ' + bl.jobs_run + ' 件事，没有被打断';
+          dob.appendChild(el('p', 'subtle', '上一轮：' + why + ' · 调用 ' + bl.calls + ' 次（含通道重试 ' + bl.attempts + ' 次）'));
+        }
       }
       var jb = $('dailyJobs');
       if (jb) {
         jb.textContent = '';
         // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
-        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（450 条攒着）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
         var js = d.job_summary || [];
         if (!js.length) js = (d.jobs || []).map(function (j) { return { job: j.job, calls: j.calls || 0, rows: j.rows_written || 0, ok_runs: j.status === 'ok' || j.status === 'partial' ? 1 : 0, skipped_runs: j.status === 'skipped' ? 1 : 0 }; });
         if (!js.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
@@ -3482,7 +3529,10 @@ dialog.ev-dialog::backdrop{
             var r = el('div', 'krow');
             r.appendChild(el('span', 'dot ' + (p.remaining <= 0 ? 'bad' : p.remaining <= p.limit * 0.1 ? 'ok' : 'warn')));
             r.appendChild(el('span', 'kmain', p.display));
-            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + (p.reset ? ' · ' + p.reset : '')));
+            // 「已用」里含估算 token 的次数要标出来：估算只在上游没回 usage 时兜底，不冒充实数。
+            var est = p.estimated_calls ? (' · 含估算 ' + p.estimated_calls + ' 次') : '';
+            var fail = p.failed_not_counted ? (' · 失败 ' + p.failed_not_counted + ' 次不计') : '';
+            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + est + fail + (p.reset ? ' · ' + p.reset : '')));
             db.appendChild(r);
           });
         });
@@ -3493,6 +3543,12 @@ dialog.ev-dialog::backdrop{
         var pn = Number(d.pending_proposals || 0), gn = Number(d.pending_gaps || 0);
         if (!pn && !gn) pb.appendChild(el('p', 'quiet', '没有等你处理的。'));
         if (pn) pb.appendChild(el('p', 'subtle', '· 小抄候选待采纳 ' + pn + ' 条 —— 去「一页小抄」看'));
+        if (pn) {
+          var ad = Number(d.proposals_audited || 0), ap = Number(d.proposals_adopt || 0);
+          pb.appendChild(el('p', 'subtle', ad
+            ? ('· 其中已预检 ' + ad + '/' + pn + ' 条，建议先采纳 ' + ap + ' 条（预检只是建议，不改状态；剩下的每 10 分钟接着判）')
+            : ('· 还没开始预检（每 10 分钟批量里排上了，判完一条排一条）')));
+        }
         if (gn) pb.appendChild(el('p', 'subtle', '· 想问你的事 ' + gn + ' 件 —— 去「今天」页回答'));
       }
       var ib = $('dailyIntent');
@@ -3500,8 +3556,11 @@ dialog.ev-dialog::backdrop{
         ib.textContent = '';
         if (d.intent && typeof d.intent.accuracy === 'number') {
           var rr = el('div', 'krow');
-          rr.appendChild(el('span', 'dot ' + (d.intent.accuracy >= 85 ? 'ok' : 'warn')));
-          rr.appendChild(el('span', 'kmain', '线上样本复核 ' + d.intent.hit + '/' + d.intent.n));
+          var tot = Number(d.intent.total || d.intent.n || 0);
+          rr.appendChild(el('span', 'dot ' + (d.intent.complete === false ? 'warn' : d.intent.accuracy >= 85 ? 'ok' : 'warn')));
+          // 复核是分段的（一次请求跑不完 40 多条），没跑完就必须标出来，不能让半份数字看着像当日全量
+          rr.appendChild(el('span', 'kmain', '线上样本复核 ' + d.intent.hit + '/' + d.intent.n
+            + (d.intent.complete === false && tot > d.intent.n ? ('（共 ' + tot + ' 条，没跑完，下一轮接着）') : '')));
           rr.appendChild(el('span', 'knum', d.intent.accuracy + '%'));
           ib.appendChild(rr);
           (d.intent.miss || []).slice(0, 6).forEach(function (x) {
@@ -3529,11 +3588,20 @@ dialog.ev-dialog::backdrop{
     if (!activeKey) return;
     var st = $('dailyRunStatus'); if (st) st.textContent = '正在用免费额度跑一小步…';
     var btn = $('dailyRun'); if (btn) btn.disabled = true;
-    var payload = { jobs: ['insights', 'proposals', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 60 };
+    var payload = { jobs: ['insights', 'proposals', 'proposal_audit', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 20 };
     api('/m/api/daily/run', { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) {
         if (btn) btn.disabled = false;
-        if (st) st.textContent = '跑完了 · 本次调用 ' + ((r && r.calls) || 0) + ' 次';
+        var calls = ((r && r.calls) || 0);
+        // 一次请求的子请求数是硬限制，八件事不可能一轮跑完；说清楚"还剩几件、什么时候接着跑"，
+        // 别让他以为点一次就全干完了（这就是以前批量莫名失败、面板又没有解释的来源）。
+        var left = Number((r && r.jobs_skipped) || 0);
+        var msg = '跑完了 · 本次调用 ' + calls + ' 次';
+        if (r && r.halted === 'subrequest_budget') {
+          msg = '本轮跑了 ' + ((r.results && r.results.length) || 0) + ' 件 · 调用 ' + calls + ' 次'
+            + (left ? ('，还有 ' + left + ' 件下一轮接着跑（每 10 分钟自动补，也可再点一次）') : '');
+        }
+        if (st) st.textContent = msg;
         loadDaily();
       })
       .catch(function (e) { if (btn) btn.disabled = false; if (st) st.textContent = '失败：' + ((e && e.message) || ''); });

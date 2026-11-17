@@ -1,7 +1,7 @@
 // 每日免费额度批处理：用假 DB / 假 KV 跑通「记录任务行 + 读视图」的链路。
 // 不连生产、不调模型（无 AI 配置时 callModel 会自然降级，job 记为 skipped/partial）。
 import assert from "node:assert/strict";
-import { runDailyBatch, dailyOverview, INTENT_SAMPLES } from "../src/daily-batch.js";
+import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget } from "../src/daily-batch.js";
 
 let n = 0, bad = 0;
 const t = (name, fn) => Promise.resolve().then(fn).then(
@@ -35,7 +35,9 @@ function fakeEnv() {
 
 await t("runDailyBatch 每个 job 都落一行 lifeos_daily_job，且不抛错", async () => {
   const env = fakeEnv();
-  const r = await runDailyBatch(env, { jobs: ["insights", "record_extract", "doc_digest", "intent_hardening"], budget: 3 });
+  // 这条测的是「每个 job 都要有台账行」，不是预算本身，所以把子请求上限放开。
+  // 真实上限见下面两条：一次请求 40 条子请求左右，跑不满八件事是设计如此，靠轮转补齐。
+  const r = await runDailyBatch(env, { jobs: ["insights", "record_extract", "doc_digest", "intent_hardening"], budget: 3, maxSubrequests: 200 });
   assert.equal(r.ok, true);
   assert.equal(r.results.length, 4, "四个 job 都要有结果");
   // insights 0 调用；其余在无模型时要么 capped 要么 skipped，调用数不超过预算
@@ -43,6 +45,32 @@ await t("runDailyBatch 每个 job 都落一行 lifeos_daily_job，且不抛错",
   const day = r.results.map((x) => x.job);
   assert.deepEqual(day.slice().sort(), ["doc_digest", "insights", "intent_hardening", "record_extract"]);
   assert.ok(env.inserted.length === 4, "每个 job 各写一行执行记录");
+});
+
+await t("子请求预算用完就收手：不抛错、如实标 halted，并把断点记进 KV", async () => {
+  const env = fakeEnv();
+  const r = await runDailyBatch(env, {
+    jobs: ["insights", "record_extract", "doc_digest", "intent_hardening"], budget: 3, maxSubrequests: 12
+  });
+  assert.equal(r.ok, true, "预算到了是正常收手，不是失败");
+  assert.equal(r.halted, "subrequest_budget", "要如实写明为什么没跑完");
+  assert.ok(r.jobs_skipped > 0, "后面的 job 这轮不再进来");
+  assert.ok(r.subrequest_est <= 12 + 6, "记账不能大幅超过上限，实际 " + r.subrequest_est);
+  assert.ok(env.inserted.length === r.results.length, "跑过的 job 才有台账行，跳过的不写");
+  assert.notEqual(env.KV.getJson("dq:batch:cursor"), null, "断点要存下来，下一轮接着轮");
+});
+
+await t("公平轮转：这一轮被预算打断，下一轮从没跑过的那件事接着跑", async () => {
+  const env = fakeEnv();
+  const jobs = ["insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"];
+  const first = await runDailyBatch(env, { jobs, budget: 3, maxSubrequests: 12 });
+  assert.ok(first.results.length < jobs.length, "第一轮跑不完是设计如此");
+  const done = first.results.map((x) => x.job);
+  const second = await runDailyBatch(env, { jobs, budget: 3, maxSubrequests: 12 });
+  assert.notEqual(second.results[0].job, done[0], "第二轮必须从断点开始，不能每次都从同一件事起手");
+  const third = await runDailyBatch(env, { jobs, budget: 3, maxSubrequests: 12 });
+  const seen = new Set([].concat(done, second.results.map((x) => x.job), third.results.map((x) => x.job)));
+  assert.ok(seen.size > done.length, "连着几轮下来，覆盖面必须在往前走（否则排在后面的永远饿死）");
 });
 
 await t("预算=0 时不调模型，job 仍被记录（降级但不卡死）", async () => {
@@ -67,6 +95,122 @@ await t("意图复核样本集与门禁口径一致：问句/日期不是 task�
   assert.ok(taskWant.includes("把这些记录导出成 csv 文件"));
   assert.ok(askWant.includes("今天是几号"), "「今天是几号」绝不能被当成 task 样本");
   assert.ok(askWant.includes("帮我写个方案"), "光「写个方案」不该是 task 样本");
+});
+
+await t("候选预检：只写 audit_json，绝不改 status；判不出来的留着下一轮", async () => {
+  const realFetch = globalThis.fetch;
+  const writes = [];
+  const rows = [
+    { id: 11, fact_key: "母亲|妈妈|我妈", value: "母亲叫李秀兰", sources: 3, evidence_json: '[{"category":"人物画像","title":"妈妈_分析报告.md"}]' },
+    { id: 12, fact_key: "今天|状态", value: "今天很累", sources: 2, evidence_json: "[]" }
+  ];
+  const stmt = (sql, binds) => ({
+    bind(...xs) { return stmt(sql, binds.concat(xs)); },
+    async all() { return { results: /audit_json IS NULL/.test(sql) ? rows : [] }; },
+    async first() { return null; },
+    async run() { if (/UPDATE|INSERT/.test(sql)) writes.push({ sql, binds }); return { success: true, meta: {} }; }
+  });
+  const env = {
+    ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+    DB: { prepare: (sql) => stmt(sql, []), batch: async (arr) => { for (const s of arr) await s.run(); return []; } },
+    KV: { get: async () => null, put: async () => {} },
+    ENVIRONMENT: "test"
+  };
+  // 模型每次都回一个像样的判断（真线上失败时返回不可用，走"留着下轮"那条路）
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: '{"verdict":"adopt","score":88,"why":"亲属稳定事实"}' } }]
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const r = await runDailyBatch(env, { jobs: ["proposal_audit"], budget: 5, maxSubrequests: 200 });
+    const job = r.results.find((x) => x.job === "proposal_audit");
+    assert.ok(job, "proposal_audit 必须已经挂进每日批量清单");
+    assert.equal(job.rows, 2, "两条候选都该被预检到");
+    assert.equal(r.halted, null, "两条的量不该撞到子请求预算");
+    const audit = writes.filter((w) => /UPDATE pinned_proposal SET audit_json/.test(w.sql));
+    assert.equal(audit.length, 2, "每条候选各写一次预检结论");
+    for (const w of audit) {
+      assert.match(w.sql, /status='pending'/, "只能改还挂在待确认队列里的行");
+      assert.match(w.sql, /audit_json IS NULL/, "不能覆盖已有结论（重跑也不改写）");
+      assert.doesNotMatch(w.sql, /SET status/, "预检绝不能改 status——确认权只在人");
+      const j = JSON.parse(w.binds[0]);
+      assert.equal(j.verdict, "adopt");
+      assert.equal(j.score, 88);
+      assert.ok(j.why.length <= 40);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await t("候选预检：分数缺失时按结论兜底，脏 JSON 不写脏结论", async () => {
+  const realFetch = globalThis.fetch;
+  const writes = [];
+  const rows = [{ id: 21, fact_key: "房", value: "有一套 89 平的房子", sources: 2, evidence_json: "[]" }];
+  const stmt = (sql, binds) => ({
+    bind(...xs) { return stmt(sql, binds.concat(xs)); },
+    async all() { return { results: /audit_json IS NULL/.test(sql) ? rows : [] }; },
+    async first() { return null; },
+    async run() { if (/UPDATE/.test(sql)) writes.push({ sql, binds }); return { success: true, meta: {} }; }
+  });
+  const env = {
+    ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+    DB: { prepare: (sql) => stmt(sql, []), batch: async () => [] },
+    KV: { get: async () => null, put: async () => {} },
+    ENVIRONMENT: "test"
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: '{"verdict":"drop"}' } }]
+  }), { status: 200 });
+  try {
+    await runDailyBatch(env, { jobs: ["proposal_audit"], budget: 3, maxSubrequests: 200 });
+    const audit = writes.filter((w) => /UPDATE pinned_proposal/.test(w.sql));
+    assert.equal(audit.length, 1);
+    const j = JSON.parse(audit[0].binds[0]);
+    assert.equal(j.verdict, "drop", "结论照原样存");
+    assert.equal(j.score, 20, "没回分数时按结论兜底，排序才不会卡住");
+    globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: "我觉得这条不太行" } }] }), { status: 200 });
+    writes.length = 0;
+    await runDailyBatch(env, { jobs: ["proposal_audit"], budget: 3, maxSubrequests: 200 });
+    assert.equal(writes.filter((w) => /UPDATE pinned_proposal/.test(w.sql)).length, 0, "模型没回 JSON 就不写结论，留到下一轮重判");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await t("记账包装：DB.batch 收到的是语句本体（不是 Proxy），AI 绑定原样透传", async () => {
+  const got = { batch: null, ai: null };
+  const makeStmt = (sql) => ({ __real: sql, bind: (...xs) => makeStmt(sql), run: async () => ({}) });
+  const rawEnv = {
+    DB: {
+      prepare: (sql) => makeStmt(sql),
+      batch: (list) => { got.batch = list; return []; }
+    },
+    KV: { get: async () => null, put: async () => {} },
+    AI: { run: async () => ({}) }
+  };
+  const state = { subreq: 0, halted: null };
+  const tenv = trackBudget(rawEnv, state, 100);
+  assert.equal(tenv.AI, rawEnv.AI, "AI 绑定必须是同一个对象，不能被展开丢失");
+  await tenv.DB.batch([tenv.DB.prepare("a").bind(1), tenv.DB.prepare("b")]);
+  assert.ok(Array.isArray(got.batch) && got.batch.length === 2, "batch 应收到两条");
+  for (const s of got.batch) {
+    assert.ok(s && s.__real, "D1.batch 只认语句本体；Proxy 会被整批拒绝");
+    assert.ok(s.__real === "a" || s.__real === "b");
+  }
+  await tenv.KV.put("k", "v");
+  await tenv.DB.prepare("c").run();
+  assert.equal(state.subreq, 4, "batch 2 条 + KV 1 次 + run 1 次 = 4");
+});
+
+await t("记账包装：超预算立刻抛 subrequest_budget，并把 halted 留在状态里", async () => {
+  const rawEnv = { DB: { prepare: () => ({ run: async () => ({}) }) } };
+  const state = { subreq: 0, halted: null };
+  const tenv = trackBudget(rawEnv, state, 2);
+  await tenv.DB.prepare("a").run();
+  await tenv.DB.prepare("b").run();
+  assert.equal(state.subreq, 2);
+  await assert.rejects(() => tenv.DB.prepare("c").run(), /subrequest_budget/, "第 3 条必须被拦下");
+  assert.equal(state.halted, "subrequest_budget", "停手原因要留在状态里，面板才说得清");
 });
 
 console.log("daily-batch: " + n + " 项通过");

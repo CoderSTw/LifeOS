@@ -838,15 +838,34 @@ function proposalEvidence(raw) {
 }
 
 export async function proposalsList(env) {
+  // 排序口径：后台预检给过分的（adopt 高分在前）排前面，还没预检的留在后面——
+  // 他要翻的是"值不值得点采纳"，不是"哪条来源多"。分数读不出来时按 -1 沉底，绝不报错。
   const pending = await all(env,
-    "SELECT id, fact_key, value, evidence_json, sources, created_at FROM pinned_proposal " +
-    "WHERE status='pending' ORDER BY sources DESC, id DESC LIMIT 40");
+    "SELECT id, fact_key, value, evidence_json, sources, created_at, audit_json FROM pinned_proposal " +
+    "WHERE status='pending' " +
+    "ORDER BY COALESCE(CAST(json_extract(audit_json, '$.score') AS INTEGER), -1) DESC, sources DESC, id DESC LIMIT 40");
+  const audited = await one(env,
+    "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending' AND audit_json IS NOT NULL");
+  const total = await one(env, "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'");
   return {
     ok: true,
-    proposals: pending.map((p) => ({
-      id: p.id, fact_key: p.fact_key, value: p.value, sources: Number(p.sources || 0),
-      evidence: proposalEvidence(p.evidence_json)
-    }))
+    audit_done: Number((audited && audited.n) || 0),
+    audit_total: Number((total && total.n) || 0),
+    proposals: pending.map((p) => {
+      let audit = null;
+      try {
+        const a = JSON.parse(String(p.audit_json || "null"));
+        if (a && a.verdict) audit = {
+          verdict: String(a.verdict), score: Number(a.score) || 0,
+          why: String(a.why || "").slice(0, 40), at: String(a.at || "")
+        };
+      } catch { /* 脏数据不影响候选本体 */ }
+      return {
+        id: p.id, fact_key: p.fact_key, value: p.value, sources: Number(p.sources || 0),
+        evidence: proposalEvidence(p.evidence_json),
+        audit
+      };
+    })
   };
 }
 

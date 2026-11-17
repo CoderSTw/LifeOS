@@ -6329,7 +6329,7 @@ export default {
     if (String(event.cron) === "0 22 * * *") {
       try {
         ctx.waitUntil(runDailyBatch(env, {
-          jobs: ["insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+          jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
           budget: 60
         }).then((r) => console.log("daily_batch", JSON.stringify({
           day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
@@ -6383,12 +6383,16 @@ export default {
       run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "inboxProcess:" + String(e).slice(0, 160);
     }
     // 每 10 分钟顺手推一小步「榨额度」增量：在额度到点重置之前把它榨干。
-    // 跑的都是能自我续跑、幂等、自带每日锁的 job（proposals/gaps/followups 每天最多问一次，
-    // record_extract/doc_digest 靠 extracted 标记与 KV 摘要键去重），绝不重复烧额度；
-    // 最重的 insights/intent_hardening 只在每日 06:00 那档跑。
+    // 跑的都是能自我续跑、幂等的 job（insights/proposals/gaps/followups/intent_hardening/proposal_audit
+    // 自带每日进度锁或"已处理"标记、weekly_recap 每周一次、record_extract/doc_digest 靠 extracted 标记与 KV 摘要键去重），绝不重复烧额度。
+    // 2026-11-17：九件事全放进增量里——一次请求的子请求数只够跑两三件，
+    // 06:00 那档被打断后，剩下的靠这些增量在一天内自动补齐，不用等第二天。
     if (String(event.cron) === "*/10 * * * *") {
       try {
-        ctx.waitUntil(runDailyBatch(env, { jobs: ["proposals", "gaps", "followups", "record_extract", "doc_digest"], budget: 8 })
+        ctx.waitUntil(runDailyBatch(env, {
+          jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+          budget: 8
+        })
           .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
           .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
       } catch (e) { /* 增量失败下一轮再来 */ }

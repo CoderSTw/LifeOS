@@ -124,3 +124,32 @@ node scripts/schema_diff.mjs
 
 | 0028 | 2026-11-05 | 已对生产执行（表已于 11-06 DROP 回收 207 MB） | `doc_chunks` + `doc_chunks_fts`（FTS5 external-content + 三个同步触发器）；`chat_logs.session_id / msg_key` + 唯一索引。分段索引解决中文 2 字召回与「引用精确到第几字」；两个列支撑跨设备会话与幂等写入。 |
 | 0029 | 2026-11-10 | 已对生产执行 | `documents` 增加 `logical_key / layer / authority / canonical / quality_state / batch_id / source_model / supersedes_doc_id / meta_note`；回填 491 篇（432 canonical / 39 archived / 20 supplement）；唯一 canonical 索引。口径见 `docs/DOCUMENT_IDENTITY.md`。 |
+
+## 6. 0030 之后的补登（2026-11-18）
+
+上面那张表停在 0029，而生产早就走到 0037：`d1_migrations` 台账里最后一条是
+`0030_health_daily.sql`，`0031`–`0037` **在生产早已逐个手工执行、但一条都没进台账**。
+这正是本文第 2 节写的雷——谁要是照第 3 节的命令跑一次 `migrations apply --remote`，
+Wrangler 会把 0031–0037 当"待应用"重放（`ALTER TABLE … ADD COLUMN` 撞上已有列直接报错，
+`0026` 那段基线重建更是毁灭性的）。
+
+2026-11-18 逐对象核对后补登（核对方式：`sqlite_master` 查表/索引、`pragma_table_info` 查列，
+不是照文件名猜）：
+
+| 编号 | 补登时状态 | 核对到的对象 |
+|---|---|---|
+| 0031 | 生产已存在 | `exercise_log` 表 + `idx_exercise_log_date` |
+| 0032 | 生产已存在 | `uq_health_insights_date_kind` 唯一索引（健康日报一天一条） |
+| 0033 | 生产已存在 | `lifeos_reminder` / `lifeos_quote` + 两个 reminder 索引 |
+| 0034 | 生产已存在 | `lifeos_inbox.record_kind` / `record_date`、`confirm_cards.source_inbox_id`、`lifeos_idea` |
+| 0035 | 生产已存在 | `lifeos_daily_job` + `idx_daily_job_day` |
+| 0036 | 生产已存在 | `pinned_proposal` + `lifeos_gap` 及各自状态索引 |
+| 0037 | 生产已存在 | `ai_marker(doc_id, kind)` + `idx_ai_marker_kind` |
+| 0038 | 本次新执行 | `pinned_proposal.audit_json`（小抄候选预检结论，D1 计 1 行写） |
+
+`applied_at` 记的是**补登时间**，不是当初应用时间——原始应用时间已经查不到了，
+这一点必须留痕，不能拿补登时间冒充当时就登了。
+
+防再犯加一条：**每执行一个迁移，同一条命令链里就把 `d1_migrations` 写上**，
+不要攒到审计时才发现台账比生产慢七步。
+

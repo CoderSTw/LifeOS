@@ -102,15 +102,110 @@ function titleSkipSql(alias = "") {
 }
 
 
+// subrequest 记账用的 env 包装。
+//
+// 为什么要包：Cloudflare 免费档「单个请求最多 50 次子请求」是硬限制，D1 每一次
+// prepare().all()/run()、KV 每一次读写都算一条。批量 job 的循环里散落着几十条这种调用
+// （比如候选事实每抽一条要查 3 次重复 + 1 次跨源对照 + 1 次写入），以前完全没账，
+// 结果一个 job 自己就把预算吃光，后面整批以 "Too many subrequests by single request" 失败——
+// 台账里只留下一片 provider/model 都对不上的失败行，看起来像"模型全挂了"。
+// 现在每条都记账，超过上限就抛 subrequest_budget 让当前 job 立刻收手，
+// 下一轮（每 10 分钟增量 / 手动再点）从断点接着轮，事情不会丢。
+export function trackBudget(env, state, maxSubrequests) {
+  if (!env) return env;
+  const spent = (n) => {
+    state.subreq = (state.subreq || 0) + n;
+    if (state.subreq > maxSubrequests) {
+      state.halted = state.halted || "subrequest_budget";
+      throw new Error("subrequest_budget");
+    }
+  };
+  // 包一层语句对象只是为了记账；真要把语句交给 DB.batch() 时必须还原成本体，
+  // 否则 Cloudflare 拿到的是 Proxy，会当成非法输入拒绝整批写入。
+  const unwrap = new WeakMap();
+  const wrapStmt = (stmt) => {
+    const p = new Proxy(stmt, {
+      get(target, prop) {
+        if (prop === "bind") return (...args) => wrapStmt(target.bind(...args));
+        const v = Reflect.get(target, prop);
+        if (typeof v !== "function") return v;
+        return async (...args) => {
+          spent(1);
+          return v.apply(target, args);
+        };
+      }
+    });
+    unwrap.set(p, stmt);
+    return p;
+  };
+  const db = env.DB ? new Proxy(env.DB, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql) => wrapStmt(target.prepare(sql));
+      if (prop === "batch") return (list) => {
+        const real = Array.isArray(list) ? list.map((x) => unwrap.get(x) || x) : list;
+        spent(Array.isArray(real) ? Math.max(1, real.length) : 1);
+        return target.batch(real);
+      };
+      return Reflect.get(target, prop);
+    }
+  }) : null;
+  const kv = env.KV ? new Proxy(env.KV, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop);
+      if (typeof v !== "function") return v;
+      if (prop === "get" || prop === "put" || prop === "delete" || prop === "list") {
+        return (...args) => { spent(1); return v.apply(target, args); };
+      }
+      return v.bind(target);
+    }
+  }) : null;
+  // 用 Proxy 而不是 { ...env }：展开会丢掉不可枚举属性和绑定 getters，
+  // env 里除了 DB/KV 还有 AI、SECRETS、LIMITER 等，一律原样透传。
+  return new Proxy(env, {
+    get(target, prop) {
+      if (prop === "DB" && db) return db;
+      if (prop === "KV" && kv) return kv;
+      return Reflect.get(target, prop);
+    }
+  });
+}
+
 // 造一个只走免费链、并会计数的调用器；签名与 callModel(env, args) 对齐，
 // 这样 classifyIntent 直接拿它当 opts.callModel 也能用。超过 maxCalls 直接返回不可用。
-function makeFreeCaller(env, state, maxCalls) {
+//
+// 批量口径（2026-11-17，Owner 准则）：
+//   · scenario:"drain" —— 顺序由 DRAIN_ORDER 决定：先吃有日额度、不用就作废的池子
+//     （Workers AI 10k neurons、魔搭 2000 次、OpenRouter 50 次），本机网关 hy4flash /
+//     qwen-auto 永远垫底；它们要在白天他真问话时还有额度。设置面板 ↑↓ 改的是日常顺序，不改这里。
+//   · maxAttempts:4 —— 一次调用最多试 4 个通道。以前批量里的一个问句能连试 9 个，
+//     整批的 subrequest 预算被前面几句吃光，后面全报 "Too many subrequests"，
+//     台账里就留下一片 provider/model 都对不上的失败行。
+//     4 不是随手定的：批量顺序前四位是 Workers AI → 魔搭 → 智谱 → 智谱/保底位，
+//     截到 4 恰好把"7 天 678 次成 674 次"的智谱留在可达范围内；截到 3 会把保底位挡在外面。
+function makeFreeCaller(env, state, maxCalls, maxSubrequests) {
   return async function callFree(_env, args) {
     if (state.calls >= maxCalls) return { ok: false, code: "batch_call_cap", over_limit: true };
+    // subrequest 预算：Cloudflare 免费档一个请求最多 50 次外部子请求。
+    // 一次模型调用至少两条（1 次上游 fetch + 1 行台账 D1 写），job 自己的扫描读写也算在里面，
+    // 所以留到 40 就收手——以前这里不设限，批量跑到后面整批 "Too many subrequests" 失败。
+    if (state.subreq >= maxSubrequests) {
+      state.halted = "subrequest_budget";
+      return { ok: false, code: "subrequest_budget", over_limit: true };
+    }
     state.calls++;
-    const r = await callModel(env, { ...(args || {}), freeOnly: true });
+    const a = args || {};
+    const r = await callModel(env, {
+      ...a,
+      freeOnly: true,
+      scenario: a.scenario || "drain",
+      maxAttempts: Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 4
+    });
     const prov = r && r.provider ? r.provider : "unknown";
     state.by_provider[prov] = (state.by_provider[prov] || 0) + 1;
+    if (r && r.capped) state.chain_capped = (state.chain_capped || 0) + 1;
+    const att = (r && r.attempts && r.attempts.length) || 1;
+    state.attempts = (state.attempts || 0) + att;
+    state.subreq = (state.subreq || 0) + att + 1;   // +1：这一行用量台账
     return r;
   };
 }
@@ -146,6 +241,8 @@ async function jobRecordExtract(env, ctx, limit = 12) {
   const cards = (rows && rows.results) || [];
   let updated = 0, skipped = 0, capped = 0;
   for (const c of cards) {
+    // 子请求预算用完了就先收手，剩下的下一轮（10 分钟增量或手动再点）接着抽
+    if (ctx.state.halted) break;
     let ctxo = {};
     try { ctxo = JSON.parse(c.context_text || "{}"); } catch {}
     if (ctxo.extracted === "model") { skipped++; continue; }   // 已经抽过就不重复烧额度
@@ -179,24 +276,49 @@ async function jobRecordExtract(env, ctx, limit = 12) {
 }
 
 // 任务三：意图复核。用免费模型跑样本集，算准确率；低了就报。不改数据。
+//
+// 分段可续跑（2026-11-17）：样本集 40 多条 × 每条一次调用，一次请求的子请求预算只够跑十来条。
+// 以前它只在 06:00 那档跑，一旦那档被预算打断，今天的复核数字就停在半路、还挂着"昨天已复核"的假象；
+// 现在把进度写进 KV（跑完一条推进一条），每 10 分钟的增量接着跑，跑完整才落日锁。
 async function jobIntentHardening(env, ctx) {
-  let n = 0, hit = 0, capped = 0;
-  const miss = [];
-  for (const s of INTENT_SAMPLES) {
+  const guardKey = "dq:intent-run:" + ctx.day;
+  const total = INTENT_SAMPLES.length;
+  let done = 0, hit = 0, miss = [], capped = 0;
+  try {
+    const st = env.KV ? await env.KV.get(guardKey, "json") : null;
+    if (st && Number(st.done) >= total) {
+      return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ reason: "today_done", tested: total }) };
+    }
+    if (st) { done = Math.max(0, Math.min(total, Number(st.done) || 0)); hit = Number(st.hit) || 0; miss = Array.isArray(st.miss) ? st.miss : []; }
+  } catch {}
+  let tested = done, i = done;
+  for (; i < total; i++) {
+    if (ctx.state.halted) break;   // 预算用完就停在当前这条，下次接着这条重跑
+    const s = INTENT_SAMPLES[i];
     const c = await classifyIntent(env, s.t, {
       callModel: ctx.call, force: true, KV: null
     });
-    if (c && c.code === "batch_call_cap") { capped++; continue; }
-    n++;
+    // 调用预算/子请求预算用满：不能把这条当成"已复核"推进度，否则样本被静默跳过、准确率算少了
+    if (c && (c.code === "batch_call_cap" || c.code === "subrequest_budget")) { capped++; break; }
+    tested++;
     const okIntent = c.intent === s.want;
     const okKind = !s.kind || c.record_kind === s.kind || s.want !== "record";
     if (okIntent && okKind) hit++;
-    else miss.push({ t: s.t, want: s.want + (s.kind ? "/" + s.kind : ""), got: c.intent + (c.record_kind ? "/" + c.record_kind : ""), src: c.source });
+    else if (miss.length < 10) miss.push({ t: s.t, want: s.want + (s.kind ? "/" + s.kind : ""), got: c.intent + (c.record_kind ? "/" + c.record_kind : ""), src: c.source });
+    // 每 5 条落一次进度：中断了最多重跑 4 条，而不用每条都多写一次 KV（那也是一条子请求）
+    if (tested % 5 === 0) {
+      try { await env.KV.put(guardKey, JSON.stringify({ done: tested, hit, miss, at: nowIso() }), { expirationTtl: 90000 }); } catch {}
+    }
   }
-  const acc = n ? Math.round((hit / n) * 100) : 0;
-  try { await env.KV.put("dq:intent:" + ctx.day, JSON.stringify({ acc, n, hit, miss: miss.slice(0, 10) })); } catch {}
-  return { status: n ? (acc >= 85 ? "ok" : "partial") : "skipped", calls: ctx.state.calls, rows: 0,
-    detail: JSON.stringify({ accuracy: acc, tested: n, missed: miss.slice(0, 8), capped }) };
+  const complete = tested >= total;
+  const acc = tested ? Math.round((hit / tested) * 100) : 0;
+  try {
+    await env.KV.put(guardKey, JSON.stringify({ done: tested, hit, miss, at: nowIso(), complete }), { expirationTtl: 90000 });
+    await env.KV.put("dq:intent:" + ctx.day, JSON.stringify({ acc, n: tested, hit, miss: miss.slice(0, 10), total, complete }));
+  } catch {}
+  return { status: complete ? (acc >= 85 ? "ok" : "partial") : (tested ? "partial" : "skipped"),
+    calls: ctx.state.calls, rows: 0,
+    detail: JSON.stringify({ accuracy: acc, tested, total, missed: miss.slice(0, 8), capped, budget_halted: !!ctx.state.halted, complete }) };
 }
 
 // 任务四：给最近入库、还没有摘要的 canonical 档案补一句话主题，存 KV（不写库）。
@@ -210,6 +332,7 @@ async function jobDocDigest(env, ctx, limit = 6) {
   let made = 0, scanned = 0, capped = 0;
   for (const d of docs) {
     if (made >= limit) break;
+    if (ctx.state.halted) break;
     scanned++;
     const key = "dq:digest:" + d.doc_id;
     try { const hit = await env.KV.get(key); if (hit) continue; } catch {}
@@ -252,6 +375,8 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
   let made = 0, scanned = 0, capped = 0, dups = 0;
   for (const d of docs) {
     if (made >= maxNew) break;
+    // 每篇文档后面还跟着 4~5 次查重/对照查询，预算一紧就先收手
+    if (ctx.state.halted) break;
     const r = await ctx.call(env, {
       messages: [
         { role: "system", content: PROPOSE_SYSTEM },
@@ -294,6 +419,66 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
   }
   return { status: capped && !made ? "partial" : (made ? "ok" : "skipped"), calls: ctx.state.calls, rows: made,
     detail: JSON.stringify({ scanned, made, dups, capped }) };
+}
+
+// —— 任务 A2：给攒下来的小抄候选做「采纳前预检」——
+// 现状（2026-11-18 实测）：pinned_proposal 里 450 条 pending，列表一页只显示 40 条、还按来源数排，
+// 要他自己翻完 450 条才知道哪几条值得点「采纳」——这不现实，也白瞎了额度本该干的活。
+// 这里只给每条候选加一句判断（建议采纳 / 存疑 / 建议不要 + 理由 + 分数），写进 audit_json 一列：
+//   · 绝不改 status，绝不自动进 pinned_facts——确认权只在人（红线第 1 条）；
+//   · 判不出来（模型失败/预算用完）就不写，那条留在下一轮重试，不留半成品结论。
+const AUDIT_SYSTEM = [
+  "你在帮一个人决定哪些「AI 从他自己档案里抽出来的候选事实」值得写进他的一页小抄。",
+  "一页小抄只放长期稳定、他自己随时可能问到的事实（身份、亲属、房产、学历、工作、健康基线这类）。",
+  "只输出一个 JSON 对象，不要代码块、不要解释：",
+  '{"verdict":"adopt 或 doubt 或 drop","score":0 到 100 的整数,"why":"不超过 20 个字的中文理由"}',
+  "adopt = 长期稳定且来源对得上，建议他采纳；doubt = 可能过时、表述含糊或来源单一，建议他先看一眼；",
+  "drop = 只是一时状态/情绪/计划/重复内容，不该进小抄。",
+  "score 按「值得他花一次点击的程度」给，不是按确信度。绝不新增句子里没有的事实。"
+].join("\n");
+
+async function jobProposalAudit(env, ctx, perTick = 10) {
+  const rows = await env.DB.prepare(
+    "SELECT id, fact_key, value, sources, evidence_json FROM pinned_proposal " +
+    "WHERE status='pending' AND audit_json IS NULL ORDER BY id ASC LIMIT ?1"
+  ).bind(perTick).all().then((r) => (r && r.results) || []).catch(() => []);
+  let audited = 0, capped = 0, failed = 0;
+  for (const p of rows) {
+    if (ctx.state.halted) { capped++; break; }   // 子请求预算用完：剩下的下一条都不判
+    let srcs = [];
+    try { const j = JSON.parse(String(p.evidence_json || "[]")); if (Array.isArray(j)) srcs = j; } catch {}
+    const r = await ctx.call(env, {
+      messages: [
+        { role: "system", content: AUDIT_SYSTEM },
+        { role: "user", content: JSON.stringify({
+          候选事实: String(p.value || "").slice(0, 120),
+          问法别名: String(p.fact_key || "").slice(0, 120),
+          对照来源数: Number(p.sources || 0),
+          来源: srcs.slice(0, 4).map((s) => ({ 类别: s.category || "", 标题: String(s.title || "").slice(0, 60) }))
+        }) }
+      ],
+      maxTokens: 120, temperature: 0, timeoutMs: 15000, role: "small", task: "audit"
+    });
+    if (!r || !r.ok) { if (r && r.over_limit) capped++; failed++; continue; }
+    const j = parseJsonObject(r.text) || {};
+    // 结论必须是三种之一，否则算这条没判出来：模型回一句大白话时，
+    // 兜底成 doubt 再写库就等于把"没判出来"变成了"存疑"——下一轮不会再重判，白占一条。
+    const verdict = ["adopt", "doubt", "drop"].includes(String(j.verdict)) ? String(j.verdict) : null;
+    if (!verdict) { failed++; continue; }
+    // 分数缺失时按结论给一个保守默认值，别让列表因为一个没回分的模型而排不动
+    const fallback = verdict === "adopt" ? 70 : verdict === "drop" ? 20 : 45;
+    const raw = Number(j.score);
+    const score = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : fallback;
+    const why = String(j.why || "").replace(/\s+/g, " ").slice(0, 40);
+    try {
+      await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+        .bind(JSON.stringify({ verdict, score, why, at: nowIso() }), p.id).run();
+      audited++;
+    } catch { failed++; }
+  }
+  const status = audited ? "ok" : (capped || failed ? "partial" : "skipped");
+  return { status, calls: ctx.state.calls, rows: audited,
+    detail: JSON.stringify({ scanned: rows.length, audited, failed, capped }) };
 }
 
 // —— 任务 B：补全人生时间线。算已知年份锚点→找缺口→让模型写成好回答的提问 ——
@@ -420,6 +605,8 @@ async function jobWeeklyRecap(env, ctx) {
 const JOBS = [
   { name: "insights", run: jobInsights },
   { name: "proposals", run: jobPinnedProposals },
+  // 预检排在抽取前面：先把攒下来的 450 条判完、让他有得可采纳，再往里添新的
+  { name: "proposal_audit", run: jobProposalAudit },
   { name: "gaps", run: jobTimelineGaps },
   { name: "followups", run: jobFollowups },
   { name: "weekly_recap", run: jobWeeklyRecap },
@@ -439,17 +626,37 @@ export async function runDailyBatch(env, opts = {}) {
 
   // 每个 job 自带「今天是否已做过」的判断（insights 用 KV 日锁、record_extract 用 extracted 标记、
   // doc_digest 用 KV 摘要键），所以这里不再用一次性 day 锁挡住整批——否则每 10 分钟的增量抽取会被误跳过。
-  const state = { calls: 0, by_provider: {} };
-  const call = makeFreeCaller(env, state, maxCalls);
+  const maxSubrequests = Math.max(6, Number(
+    opts.maxSubrequests != null ? opts.maxSubrequests : (env.DAILY_BATCH_MAX_SUBREQUESTS || 40)
+  ));
+  const state = { calls: 0, attempts: 0, subreq: 0, by_provider: {}, chain_capped: 0, halted: null };
+  const call = makeFreeCaller(env, state, maxCalls, maxSubrequests);
+  // job 里所有 D1/KV 调用都走这份带账的 env：超预算立刻抛 subrequest_budget 收手，
+  // 而不是等 Cloudflare 把整个请求打成 "Too many subrequests"（那种失败在台账里长得和"模型全挂"一模一样）。
+  const ctxEnv = trackBudget(env, state, maxSubrequests);
   const runJobs = JOBS.filter((j) => !opts.jobs || opts.jobs.includes(j.name));
 
+  // 公平轮转：一次请求的 subrequest 预算只够跑两三件事。如果每次都从数组头开始，
+  // 排在后面的 job 可能永远轮不到（今天就是这样：record_extract 之前先跑的事把预算吃满）。
+  // KV 游标记下"上次跑到第几件"，这一轮从那儿接着数；一整轮跑完没被打断就清零。
+  const cursorKey = "dq:batch:cursor";
+  let cursor = 0;
+  try { if (env.KV) cursor = Math.max(0, Number(await env.KV.get(cursorKey)) || 0); } catch {}
+  const span = runJobs.length;
+  const off = span ? cursor % span : 0;
+  const ordered = off ? runJobs.slice(off).concat(runJobs.slice(0, off)) : runJobs.slice();
+
   const results = [];
-  for (const j of runJobs) {
+  let executed = 0;
+  for (const j of ordered) {
+    // 账已经记满就别再开新 job：job 内部的每次 D1/KV 都被 ctxEnv 记着，
+    // 到点会自己抛 subrequest_budget 收手，这里只负责不让下一个 job 再进来。
+    if (state.subreq >= maxSubrequests) { state.halted = state.halted || "subrequest_budget"; break; }
     const started = nowIso();
     const before = state.calls;
     let row = { status: "error", calls: 0, rows: 0, detail: "", error: null };
     try {
-      const out = await j.run(env, { call, state, day });
+      const out = await j.run(ctxEnv, { call, state, day, budget_left: () => Math.max(0, maxSubrequests - state.subreq) });
       row = out;
     } catch (e) {
       row = { status: "error", calls: 0, rows: 0, detail: "", error: String(e).slice(0, 200) };
@@ -465,10 +672,29 @@ export async function runDailyBatch(env, opts = {}) {
       row.error = (row.error ? row.error + "; " : "") + "write_job:" + String(e).slice(0, 120);
     }
     results.push({ job: j.name, status: row.status, calls, rows: row.rows || 0, detail: row.detail });
+    executed++;
+    state.subreq += 1;   // 上面这条 job 台账写
   }
 
-  try { if (env.KV) await env.KV.put("dq:day:" + day, JSON.stringify({ at: nowIso(), calls: state.calls })); } catch {}
-  return { ok: true, day, calls: state.calls, by_provider: state.by_provider, results };
+  const halted = state.halted || null;
+  try {
+    if (env.KV) {
+      await env.KV.put("dq:day:" + day, JSON.stringify({ at: nowIso(), calls: state.calls }));
+      // 被预算打断：下次从断点接着轮；整轮跑完：清零回到默认顺序
+      await env.KV.put(cursorKey, String(halted ? (off + executed) % (span || 1) : 0), { expirationTtl: 86400 });
+      // 面板要能回答"上一轮为什么没跑完"：这轮的状态单独存一份，不进 D1、不占写额度
+      await env.KV.put("dq:batch:last", JSON.stringify({
+        at: nowIso(), jobs_run: executed, jobs_skipped: span - executed,
+        calls: state.calls, attempts: state.attempts, subreq: state.subreq, cap: maxSubrequests,
+        halted, chain_capped: state.chain_capped
+      }), { expirationTtl: 86400 });
+    }
+  } catch {}
+  return {
+    ok: true, day, calls: state.calls, attempts: state.attempts, by_provider: state.by_provider,
+    chain_capped: state.chain_capped, subrequest_budget: maxSubrequests, subrequest_est: state.subreq,
+    halted, jobs_skipped: span - executed, results
+  };
 }
 
 // 「每日额度」视图：额度看板 + 今天跑了什么 + 今天产出的两张洞察。
@@ -522,21 +748,36 @@ export async function dailyOverview(env, opts = {}) {
   const capped = (plan.models || []).filter((m) => m.limit);
   const drain = {
     groups: groupQuotaPools(plan.models || []),
-    pools: capped.map((m) => ({ display: m.display, used: m.used, limit: m.limit, unit: m.limit_unit || "次", remaining: Math.max(0, m.limit - m.used), reset: m.reset_text || "" })),
+    pools: capped.map((m) => ({
+      display: m.display, used: m.used, limit: m.limit, unit: m.limit_unit || "次",
+      remaining: Math.max(0, m.limit - m.used), reset: m.reset_text || "",
+      // 「已用」里有多少次是估算 token 撑起来的：按 neurons/points 计的池子必须能说这一句
+      estimated_calls: m.used_estimated_calls || 0,
+      failed_not_counted: m.failed_calls_not_counted || 0
+    })),
     pools_at_cap: at_cap
   };
 
   const pendingProposals = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
+  // 预检进度：450 条不是一轮判得完的，面板必须写"判了多少 / 还剩多少"，不能说"已预检"了事。
+  const proposalsAudited = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending' AND audit_json IS NOT NULL").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
+  const proposalsAdopt = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending' AND json_extract(audit_json,'$.verdict')='adopt'").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
   const pendingGaps = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM lifeos_gap WHERE status='pending'").first().then((r) => Number((r && r.n) || 0)).catch(() => 0);
 
   let intent = null;
   try { intent = env.KV ? await env.KV.get("dq:intent:" + day, "json") : null; } catch {}
+  // 上一轮批量跑到哪、为什么没跑完：面板要能回答"是不是又被打断了"。
+  let batchLast = null;
+  try { batchLast = env.KV ? await env.KV.get("dq:batch:last", "json") : null; } catch {}
 
   // 模型调用顺序：直接用 Router 的真实链（FREE_CHAIN），而不是额度计划的质量排序。
   // 这样看板展示的才和"实际先调谁"一致；额度数字从 plan.models 按 key 对应补上。
   let modelOrder = [];
+  let drainOrder = [];
   try {
     // 带 KV 覆盖后的顺序：面板显示必须等于实际先调谁，不能显示代码默认序。
     const rs = routerStatus(env, await getFreeOrder(env));
@@ -561,6 +802,20 @@ export async function dailyOverview(env, opts = {}) {
         reset_text: rt
       };
     });
+    // 批量（榨额度）顺序单列：它不跟面板 ↑↓ 走。_owner 准则——本机网关日常第一、批量垫底。
+    // 面板把两条顺序都写出来，免得"我明明把魔搭挪到最后了，批量怎么还在用它"的误会。
+    drainOrder = (rs.drain_order || []).map((key, i) => {
+      const x = (rs.order || []).find((o) => o.key === key) || {};
+      const q = quotaByKey[key] || {};
+      const isLocal = x.provider === "workbuddy" || x.provider === "qwen_gw";
+      return {
+        key, rank: i + 1,
+        display: x.label || key,
+        configured: !!x.configured,
+        used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
+        state_text: isLocal ? "批量最后才轮到（你的准则）" : (q.state_text || "")
+      };
+    });
   } catch {}
 
   return {
@@ -570,6 +825,9 @@ export async function dailyOverview(env, opts = {}) {
     summary: plan.summary,
     models: plan.models,
     model_order: modelOrder,
+    // 批量顺序和日常顺序是两套：面板 ↑↓ 只改日常，批量按额度排（本机网关垫底）
+    drain_order: drainOrder,
+    batch_last: batchLast,
     recommendations: plan.recommendations,
     time_slots: plan.time_slots,
     jobs,
@@ -577,6 +835,8 @@ export async function dailyOverview(env, opts = {}) {
     insights,
     drain,
     pending_proposals: pendingProposals,
+    proposals_audited: proposalsAudited,
+    proposals_adopt: proposalsAdopt,
     pending_gaps: pendingGaps,
     intent,
     totals: { ...totals, providers_at_cap: at_cap }

@@ -28,6 +28,15 @@ function fakeEnv(seed = {}) {
       return { results: [] };
     },
     async first() {
+      // proposalsList 的预检进度计数：按真实 SQL 语义在桩里算，不让面板拿到 0 就以为没预检
+      if (/SELECT COUNT\(\*\).*FROM pinned_proposal/i.test(sql)) {
+        const pending = proposals.filter((p) => p.status === "pending");
+        const audited = pending.filter((p) => p.audit_json);
+        const adopt = pending.filter((p) => /"verdict":"adopt"/.test(String(p.audit_json || "")));
+        if (/audit_json IS NOT NULL/i.test(sql)) return { n: audited.length };
+        if (/verdict.*=.*'adopt'/i.test(sql)) return { n: adopt.length };
+        return { n: pending.length };
+      }
       if (/FROM pinned_proposal WHERE id/i.test(sql)) {
         const id = Number(binds[0]);
         return proposals.find((p) => Number(p.id) === id) || null;
@@ -77,6 +86,23 @@ await t("proposalsList 只回 pending，并把 evidence_json 解析成数组", a
   assert.equal(r.proposals.length, 1);
   assert.equal(r.proposals[0].sources, 2);
   assert.ok(Array.isArray(r.proposals[0].evidence) && r.proposals[0].evidence[0].category === "回忆录");
+});
+
+await t("proposalsList 带预检结论：分数可读、脏 JSON 不炸、计数对得上", async () => {
+  const audited = { ...seedProposal, id: 2, value: "父亲叫王建国", audit_json: JSON.stringify({ verdict: "adopt", score: 88, why: "亲属稳定事实", at: "2026-11-18T00:00:00Z" }) };
+  const dirty = { ...seedProposal, id: 3, value: "今天很累", audit_json: "{坏掉的" };
+  const env = fakeEnv({ proposals: [seedProposal, audited, dirty] });
+  const r = await proposalsList(env);
+  assert.equal(r.audit_total, 3, "待确认总数要如实报");
+  assert.equal(r.audit_done, 2, "有预检记录的都算（哪怕某条 JSON 坏了，面板也不该少报）");
+  const a = r.proposals.find((p) => p.id === 2);
+  assert.equal(a.audit.verdict, "adopt");
+  assert.equal(a.audit.score, 88);
+  assert.equal(a.audit.why, "亲属稳定事实");
+  const b = r.proposals.find((p) => p.id === 3);
+  assert.equal(b.audit, null, "脏 JSON 不能把整个候选列表带崩");
+  assert.ok(r.proposals.every((p) => p.value), "每条候选本体仍要照常返回");
+  assert.equal(env.proposals.every((p) => p.status === "pending"), true, "读列表绝不能改状态");
 });
 
 await t("proposalDecide accept 走 pinnedSet 入库并把候选标 accepted", async () => {

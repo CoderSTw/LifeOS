@@ -224,6 +224,40 @@ t("Workers AI neurons 按官方费率估算", () => {
   assert.equal(llama.state, "exhausted");
 });
 
+t("额度已用只算成功行：429/timeout 不占「2000 次/天」", () => {
+  const now = Date.parse("2026-11-17T12:00:00Z");
+  const rows = [];
+  for (let i = 0; i < 100; i++) {
+    rows.push({
+      provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date(now).toISOString(),
+      ok: 0, error_code: "http_429", prompt_tokens: 0, completion_tokens: 0, token_source: "unavailable"
+    });
+  }
+  for (let i = 0; i < 12; i++) {
+    rows.push({
+      provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date(now).toISOString(),
+      ok: 1, prompt_tokens: 200, completion_tokens: 40, token_source: "api"
+    });
+  }
+  const ms = computeQuotaPlan(now, rows).models.find((m) => m.key === "modelscope-free");
+  assert.equal(ms.used, 12, "失败行不能把次数池撑高，实际 " + ms.used);
+  assert.equal(ms.failed_calls_not_counted, 100, "被排除的失败行要如实给个数，面板才说得清");
+  assert.equal(ms.used_estimated_calls, 0, "供应商回了 usage 就不算估算");
+});
+
+t("估算 token 照常计入 neurons，但必须留「含估算」的计数", () => {
+  const now = Date.parse("2026-11-17T12:00:00Z");
+  const rows = [
+    { provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8", ts: new Date(now).toISOString(), ok: 1, prompt_tokens: 1000, completion_tokens: 100, token_source: "api" },
+    { provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8", ts: new Date(now).toISOString(), ok: 1, prompt_tokens: 1000, completion_tokens: 100, token_source: "estimated" }
+  ];
+  const llama = computeQuotaPlan(now, rows).models.find((m) => m.key === "workersai-llama");
+  // 两行各 pin=1000/pout=100：rates 输入 13778 / 输出 26128 neurons 每 1M tokens
+  // → (2000×13778 + 200×26128)/1e6 = 32.78 → usedValue 按整数 neuron 取整 = 33
+  assert.equal(llama.used, 33, "两次调用的 neurons 都要算进去（neurons 取整）");
+  assert.equal(llama.used_estimated_calls, 1, "其中 1 次是估算，面板要能写出来");
+});
+
 t("额度分组不跨单位加总，共享池上限只算一次", () => {
   const g = groupQuotaPools([
     { key: "a", display: "A", limit: 2000, used: 100, limit_unit: "次" },

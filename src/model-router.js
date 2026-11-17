@@ -68,28 +68,40 @@ async function addTodayCost(env, cny) {
 
 // 用量台账：ai-gateway 早就在写 lifeos_ai_usage，但 /api/ai-chat 走的这条轻量链
 // 一次都不写——结果成本面板的「今天调用 N 次」永远是 0，等于面板在说谎。
-// 现在每次真实调用（含失败）补一行；拿不到的 token 一律留 NULL，不估算冒充。
+//
+// token 口径（2026-11-17 所有者定的 P0）：
+//   · 上游回了 usage → 写真值，token_source='api'；
+//   · 上游没回 usage → 按字符估算也写进库，但 token_source='estimated'，
+//     面板和额度计划据此把"供应商实际数据"和"系统估算"分开说，估算绝不冒充实数；
+//   · 失败行 token 两列留 NULL、token_source='unavailable'——没发生的事不能编数字。
+// 为什么非写不可：Workers AI 按 neurons、Radeon 按 token 点数计额度，
+// 这两列以前永远是 NULL，"今日已用"就永远算成 0，等于那两个池子的进度条是假的。
 async function logUsage(env, row) {
   if (!env || !env.DB) return;
   try {
     const id = "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const pin = row.ok && Number(row.prompt_tokens) > 0 ? Math.round(Number(row.prompt_tokens)) : null;
+    const pout = row.ok && Number(row.completion_tokens) > 0 ? Math.round(Number(row.completion_tokens)) : null;
     await env.DB.prepare(
       "INSERT INTO lifeos_ai_usage (id, ts, provider, model, task, ok, http_status, error_code, " +
-      "free, cost_usd, cost_cny, cost_basis, fell_back, attempts, latency_ms) " +
-      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
+      "free, cost_usd, cost_cny, cost_basis, fell_back, attempts, latency_ms, " +
+      "prompt_tokens, completion_tokens, token_source) " +
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
     ).bind(
       id, new Date().toISOString(), String(row.provider || "unknown").slice(0, 40),
       String(row.model || "unknown").slice(0, 60), String(row.task || "chat").slice(0, 20),
       row.ok ? 1 : 0, row.http_status || null, row.error_code ? String(row.error_code).slice(0, 40) : null,
       row.free ? 1 : 0, 0, Number(row.cost_cny || 0),
       row.free ? "free" : (row.ok ? "estimated" : "not_called"),
-      row.fell_back ? 1 : 0, Number(row.attempts || 1), Number(row.latency_ms || 0)
+      row.fell_back ? 1 : 0, Number(row.attempts || 1), Number(row.latency_ms || 0),
+      pin, pout, !row.ok ? "unavailable" : (row.tokens_estimated ? "estimated" : "api")
     ).run();
   } catch { /* 台账失败绝不能影响回答 */ }
 }
 
 // 供 /api/ai/router 展示
-export async function budgetStatus(env) {  const limit = dailyBudgetRmb(env);
+export async function budgetStatus(env) {
+  const limit = dailyBudgetRmb(env);
   const r = await readTodayCost(env);
   return {
     limit_rmb: limit,
@@ -178,7 +190,6 @@ const PROVIDERS = {
     baseEnv: "QWEN_GW_API_BASE",
     defaultBase: "http://127.0.0.1:8787/v1"
   },
-  deepseek: {
   // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
   nvidia: {
     id: "nvidia",
@@ -187,7 +198,6 @@ const PROVIDERS = {
     baseEnv: "NVIDIA_API_BASE",
     defaultBase: "https://integrate.api.nvidia.com/v1"
   },
-  // MiniMax 官方：付费兜底，缓存读最便宜（$0.015/M）
   // 腾讯 TokenHub 的第二个 key：只授权 minimax-m3.1-flash，和全模型 key 分开
   tencent_mm: {
     id: "tencent_mm",
@@ -196,6 +206,7 @@ const PROVIDERS = {
     baseEnv: "TENCENT_MINIMAX_API_BASE",
     defaultBase: "https://tokenhub.tencentmaas.com/v1"
   },
+  // MiniMax 官方：付费兜底，缓存读最便宜（$0.015/M）
   minimax: {
     id: "minimax",
     name: "MiniMax 官方",
@@ -203,6 +214,14 @@ const PROVIDERS = {
     baseEnv: "MINIMAX_API_BASE",
     defaultBase: "https://api.minimax.chat/v1"
   },
+  // Workers AI 不是 HTTP 通道，而是 Worker 绑定（wrangler 里的 "ai": { "binding": "AI" }），
+  // 所以它没有 Key/BaseUrl，只有 binding 字段；providerConfig 按"绑定在不在"判断可用性。
+  workersai: {
+    id: "workersai",
+    name: "Cloudflare Workers AI（绑定 env.AI）",
+    binding: "AI"
+  },
+  deepseek: {
     id: "deepseek",
     name: "DeepSeek",
     // 复用现有付费通道的 Secret 命名（AI_API_*），不新造变量
@@ -289,6 +308,17 @@ export const FREE_CHAIN = [
     // 定位：免费长文/档案问答的兜底。点数参考 输入 0.14 / 输出 0.28 / 缓存读 0.0028 pts per 1M tokens，
     // points 只表示相对用量、不是扣费；每日上限未公布，所以放在免费池末位，等稳定性有证据后再考虑前置。
     timeoutMs: 25000
+  },
+  {
+    key: "workersai-llama",
+    provider: "workersai",
+    // 2026-11-17 起进批量链：以前只有助理网关（ai-gateway）用 env.AI，
+    // 每日批处理完全不碰它，10,000 neurons/天 天天空转。
+    // 实测 1.3–2.0 秒、JSON 最干净，适合抽取/分类；中文闲聊质量一般，所以日常交互留在末位。
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8",
+    label: "Workers AI · Llama-3.1-8B-FP8（共享 10k neurons/天）",
+    tier: "free",
+    timeoutMs: 20000
   }
 ];
 
@@ -368,6 +398,12 @@ export const PAID_CHAIN = [
 function providerConfig(env, id) {
   const p = PROVIDERS[id];
   if (!p) return null;
+  // 绑定型通道（Workers AI）：没有 Key 可查，看 env.AI 在不在。
+  // 不这么处理的话它会因为没有 keyEnv 而永远被 buildChain 过滤掉——
+  // 这正是 10,000 neurons/天 那份额度从来没被批量链用上的原因。
+  if (p.binding) {
+    return env && env[p.binding] ? { ...p, key: "", base: "" } : null;
+  }
   const key = String(env[p.keyEnv] || "").trim();
   // 短于 16 字符基本不可能是真 Key。实测有人在 cmd 里用 Ctrl+V 粘贴，
   // 存进去的是单个控制字符 \x16 —— 这类垃圾值必须当成"未配置"，
@@ -416,9 +452,55 @@ export function buildChain(env, opts) {
   let pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
   // 小任务：先用轻量链，再落免费池；付费链只在预算允许时由 callModel 决定是否走到
   if (o.role === "small") pool = SMALL_CHAIN.concat(FREE_CHAIN);
+  // freeOnly 是硬口径：批量/榨额度链里任何时候都不许出现付费候选。
+  // 小任务链历史上混着一档付费 MiniMax，一次"判是记录还是查询"也可能被记成付费调用。
+  if (o.freeOnly) pool = pool.filter((c) => c.tier !== "paid");
+  if (o.scenario === "drain") pool = applyDrainOrder(pool);
   const preferred = resolvePreference(o.prefer);
   const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
   return chain.filter((c) => !!providerConfig(env, c.provider));
+}
+
+// ============================================================
+// 批量（榨干额度）专用顺序
+//
+// Owner 准则（2026-11-17）：WorkBuddy hy4flash 与千问办公 qwork-auto
+//   · 日常使用 → 排最前（他打字问的那一句优先用会员/本机免费额度，响应最快）；
+//   · 榨干额度 → 排最后（后台批量不许把本机网关的额度吃空，导致他白天问话没得用）。
+// 批量优先吃"有日额度、不用就作废"的池子：魔搭 2000 次/天、Workers AI 10k neurons/天、
+// OpenRouter 50 次/天；再是不设日额度的智谱/硅基/腾讯/Radeon。
+// 设置面板 ↑↓ 改的是日常顺序，不影响这份批量顺序——两条链各自的口径，面板上会写明。
+// ============================================================
+export const DRAIN_ORDER = [
+  "workersai-llama",        // 10k neurons/天，不用就过期；实测 1.3–2.0s，JSON 最干净
+  "modelscope-free",        // 2000 次/天（北京 0 点重置），7 天实测只用了 3 次
+  "zhipu-small",            // 7 天 678 次里 674 次成功——批量链的"保底成功"位必须在这
+  "zhipu-free",
+  "openrouter-free",        // 50 次/天，但会排队、20 RPM，放在保底位之后而不是之前
+  "siliconflow-free",
+  "tencent-mm-flash",
+  "tencent-tokenhub-minimax",
+  "modelscope-minimax-m3",
+  "nvidia-minimax",
+  "tencent-mimo-free",
+  "radeon-deepseek",
+  "radeon-qwen"
+];
+// 本机网关：批量场景永远垫底（未登记的新通道排在它们之前，不会因为一次改名插到后面去）
+export const DRAIN_TAIL_KEYS = ["workbuddy-flash", "qwen-gw-auto"];
+
+export function applyDrainOrder(list) {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  const tail = new Set(DRAIN_TAIL_KEYS);
+  const rank = (c, i) => {
+    if (tail.has(c.key)) return 1000 + i;
+    const at = DRAIN_ORDER.indexOf(c.key);
+    return at >= 0 ? at : 500 + i;
+  };
+  return arr
+    .map((c, i) => ({ c, r: rank(c, i) }))
+    .sort((a, b) => a.r - b.r)
+    .map((x) => x.c);
 }
 
 // ============================================================
@@ -493,6 +575,106 @@ export async function moveFreeModel(env, key, dir) {
   return { ok: true, order: cur, from: from + 1, to: to + 1, moved: key };
 }
 
+// token 估算：中日韩文字按 1 字 ≈ 1 token，其余按 4 字符 ≈ 1 token。
+// 只在上游没回 usage 时兜底，并且台账必须写 token_source='estimated'，
+// 让额度面板能说清"这个数是估的"——估算不能冒充供应商实际数据（口径规则）。
+export function estimateTokens(text) {
+  const s = String(text || "");
+  let cjk = 0;
+  let other = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if ((c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+        (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f)) cjk++;
+    else other++;
+  }
+  return Math.max(1, cjk + Math.ceil(other / 4));
+}
+
+export function messagesText(messages) {
+  return (messages || []).map((m) => String((m && m.content) || "")).join("\n");
+}
+
+// Workers AI 响应形状在各模型间不一致（OpenAI 风格 choices、老的 {response:{content}}、
+// {response:"…"}、{result:"…"}）；全部兼容，否则解析不到内容会把实际可用的免费模型判成不可用。
+function workersAiResult(res) {
+  if (!res) return { text: "", usage: null };
+  if (typeof res === "string") return { text: res, usage: null };
+  let text = "";
+  const c0 = Array.isArray(res.choices) ? res.choices[0] : null;
+  if (c0) {
+    const msg = c0.message || c0.delta || {};
+    if (typeof msg.content === "string") text = msg.content;
+    else if (typeof c0.text === "string") text = c0.text;
+    else if (Array.isArray(msg.content)) text = msg.content.map((x) => (typeof x === "string" ? x : (x && x.text) || "")).join("");
+  }
+  if (!text) {
+    const r = res.response;
+    if (typeof r === "string") text = r;
+    else if (r && typeof r.content === "string") text = r.content;
+    else if (r && Array.isArray(r.content)) text = r.content.map((x) => (typeof x === "string" ? x : (x && x.text) || "")).join("");
+    else if (typeof res.result === "string") text = res.result;
+  }
+  return { text, usage: res.usage || null };
+}
+
+// 绑定型通道：没有 baseUrl，不能拼 /chat/completions，只能 env.AI.run(model, body)。
+// 超时靠 Promise.race——绑定调用拿不到 AbortController signal。
+async function callWorkersAi(env, cand, model, args, maxTokens, started) {
+  if (!env.AI) return { ok: false, code: "binding_missing", label: cand.label, ms: Date.now() - started };
+  const timeoutMs = Number(cand.timeoutMs) || Number(args.timeoutMs) || DEFAULT_TIMEOUT_MS;
+  let timer = null;
+  const run = Promise.resolve().then(() => env.AI.run(model, {
+    messages: args.messages,
+    max_tokens: maxTokens,
+    temperature: args.temperature === undefined ? 0.3 : args.temperature
+  }));
+  try {
+    const res = await Promise.race([
+      run,
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), timeoutMs); })
+    ]);
+    const ms = Date.now() - started;
+    const ex = workersAiResult(res);
+    const text = String(ex.text || "").trim();
+    if (!text) {
+      let preview = "";
+      try { preview = JSON.stringify(res).slice(0, 160); } catch { preview = String(res).slice(0, 160); }
+      return { ok: false, code: "empty_content", label: cand.label, detail: preview, ms };
+    }
+    const u = ex.usage || {};
+    const rawPin = Number(u.prompt_tokens ?? u.input_tokens) || 0;
+    const rawPout = Number(u.completion_tokens ?? u.output_tokens) || 0;
+    return {
+      ok: true,
+      text,
+      model,
+      provider: cand.provider,
+      provider_name: "Workers AI",
+      label: cand.label,
+      tier: cand.tier,
+      prompt_tokens: rawPin || estimateTokens(messagesText(args.messages)),
+      completion_tokens: rawPout || estimateTokens(text),
+      tokens_estimated: rawPin || rawPout ? 0 : 1,
+      transport: "env.AI",
+      ms
+    };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    run.catch(() => { /* 超时后上游再失败不需要处理 */ });
+    return {
+      ok: false,
+      code: /timeout/i.test(msg) ? "timeout" : (/exceed|limit|quota|capacity/i.test(msg) ? "rate_limited" : "provider_error"),
+      detail: msg.slice(0, 160),
+      label: cand.label,
+      transport: "env.AI",
+      ms: Date.now() - started
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 单次调用。返回 { ok, text, model, provider, label, tier, code, detail, ms }
 async function callOnce(env, cand, args) {
   const cfg = providerConfig(env, cand.provider);
@@ -503,6 +685,8 @@ async function callOnce(env, cand, args) {
   // 小任务只允许很短输出：这类调用一旦放任思考，1–2 个字的结论也会烧掉上千 token
   const smallCap = cand.small ? (cand.thinkPad ? 900 : (args.maxTokens || 150)) : 0;   // 会思考的模型：150 会被思考吃光，content 为空
   const maxTokens = smallCap || (cand.reasoning ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS) : (args.maxTokens || 700));
+
+  if (cfg.binding) return callWorkersAi(env, cand, model, args, maxTokens, started);
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), cand.timeoutMs || args.timeoutMs || DEFAULT_TIMEOUT_MS);
@@ -554,6 +738,13 @@ async function callOnce(env, cand, args) {
       };
     }
 
+    // 用量台账：上游给了 usage 就用真值；没给就按字符估并标 tokens_estimated=1。
+    // 以前这条链从来不写 token 列，导致 neurons/USD 池的"已用"永远算成 0。
+    const u = (data && data.usage) || {};
+    const rawPin = Number(u.prompt_tokens ?? u.input_tokens) || 0;
+    const rawPout = Number(u.completion_tokens ?? u.output_tokens) || 0;
+    const estimated = rawPin || rawPout ? 0 : 1;
+
     return {
       ok: true,
       text,
@@ -562,6 +753,9 @@ async function callOnce(env, cand, args) {
       provider_name: cfg.name,
       label: cand.label,
       tier: cand.tier,
+      prompt_tokens: rawPin || estimateTokens(messagesText(args.messages)),
+      completion_tokens: rawPout || estimateTokens(text),
+      tokens_estimated: estimated,
       ms
     };
   } catch (e) {
@@ -595,6 +789,9 @@ export async function callModelStream(env, args) {
   for (const cand of chain) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
+    // 流式只走 OpenAI 兼容 HTTP 通道：env.AI.run 的返回不是可透传的 SSE 体，
+    // 硬拼 cfg.base 会变成 "/chat/completions" 这种相对地址。日常交互不依赖 Workers AI 流式。
+    if (cfg.binding) continue;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 60000);
     try {
@@ -625,10 +822,19 @@ export async function callModelStream(env, args) {
 
 export async function callModel(env, args) {
   const a = args || {};
-  const chain = applyFreeOrder(
-    buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
-    await getFreeOrder(env)
-  );
+  // scenario:"drain" = 后台批量（榨干额度）。三点差别：
+  //   1. 强制 freeOnly——批量绝不碰付费通道（硬规则）；
+  //   2. 顺序用 DRAIN_ORDER，不读 KV 的日常顺序（设置面板 ↑↓ 只影响日常）；
+  //   3. 配合 maxAttempts 把一次调用的链长压到 2–3 个通道，
+  //      避免批量任务里一个问句连着试 9 个通道、把 subrequest 预算吃光后整批失败。
+  const drain = a.scenario === "drain";
+  const chain = drain
+    ? buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: true, scenario: "drain" })
+    : applyFreeOrder(
+      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
+      await getFreeOrder(env)
+    );
+  const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 
   if (!chain.length) {
     return {
@@ -659,8 +865,13 @@ export async function callModel(env, args) {
 
   let budgetBlocked = false;
   let charged = 0;
+  let tried = 0;
+  let capReached = false;
 
   for (const cand of chain) {
+    // 批量压链长：只数真正发出去的请求，被预算跳过的付费档不算一次尝试
+    if (maxAttempts && tried >= maxAttempts) { capReached = true; break; }
+
     // 超预算：付费档位一律跳过，只走免费池
     if (cand.tier === "paid" && !budget.allowed) {
       budgetBlocked = true;
@@ -671,9 +882,12 @@ export async function callModel(env, args) {
       continue;
     }
 
+    tried++;
     const r = await callOnce(env, cand, a);
     attempts.push({
       key: cand.key,
+      provider: cand.provider,
+      model: resolveModel(env, cand),
       label: cand.label,
       tier: cand.tier,
       ok: !!r.ok,
@@ -688,8 +902,11 @@ export async function callModel(env, args) {
         const saved = await addTodayCost(env, PAID_COST_PER_CALL_RMB);
         charged = saved ? PAID_COST_PER_CALL_RMB : 0;
       }
+      // provider/model 必须写真实 id：以前这里会写成候选 key 或展示标签，
+      // 失败行尤其离谱（provider 列出现 "radeon-deepseek" 这种 key）。
       await logUsage(env, {
-        provider: r.provider || cand.key, model: r.model || cand.label,
+        provider: cand.provider || "unknown", model: r.model || resolveModel(env, cand),
+        prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens, tokens_estimated: r.tokens_estimated,
         task: a.task || "chat", ok: true, free: cand.tier !== "paid", cost_cny: charged,
         fell_back: attempts.length > 1, attempts: attempts.length, latency_ms: Date.now() - started
       });
@@ -701,6 +918,10 @@ export async function callModel(env, args) {
         provider_name: r.provider_name,
         label: r.label,
         tier: r.tier,
+        transport: r.transport || "http",
+        prompt_tokens: r.prompt_tokens,
+        completion_tokens: r.completion_tokens,
+        tokens_estimated: r.tokens_estimated,
         ms: Date.now() - started,
         attempts,
         degraded: attempts.length > 1,
@@ -715,19 +936,25 @@ export async function callModel(env, args) {
   }
 
   // 全链失败也要留一行台账，否则「今天失败了 N 次」在面板上是隐形的。
+  // 被 maxAttempts 截断时把 _capped 拼进 error_code：台账没有单独的列，
+  // 但面板/排查必须能看出"不是所有通道都试过"，否则会把截断当成全池不可用。
   const last = attempts[attempts.length - 1] || {};
+  const failCode = budgetBlocked ? "budget_exhausted" : (last.code || "all_failed");
   await logUsage(env, {
-    provider: last.key || "none", model: last.label || "none", task: a.task || "chat",
-    ok: false, free: true, error_code: budgetBlocked ? "budget_exhausted" : (last.code || "all_failed"),
+    provider: last.provider || "none", model: last.model || "none", task: a.task || "chat",
+    ok: false, free: true, error_code: capReached ? failCode + "_capped" : failCode,
     fell_back: true, attempts: attempts.length, latency_ms: Date.now() - started
   });
 
   return {
     ok: false,
-    code: budgetBlocked ? "budget_exhausted" : "all_failed",
+    code: failCode,
     ms: Date.now() - started,
     attempts,
     degraded: true,
+    capped: capReached,
+    attempt_cap: maxAttempts || null,
+    channels_untried: capReached ? chain.length - attempts.length : 0,
     detail: attempts.map((x) => x.label + "=" + (x.code || "fail")).join("; ").slice(0, 300),
     budget: {
       limit_rmb: dailyBudgetRmb(env),
@@ -750,6 +977,11 @@ export async function listProviderModels(env) {
     const cfg = providerConfig(env, id);
     if (!cfg) {
       out.push({ provider: id, configured: false });
+      continue;
+    }
+    // 绑定型通道（Workers AI）没有 /models 可查，能查的只有绑定本身。
+    if (cfg.binding) {
+      out.push({ provider: id, configured: true, transport: "binding:" + cfg.binding, models: [] });
       continue;
     }
     const url = cfg.base + "/models";
@@ -800,6 +1032,22 @@ export async function probeProviders(env, scope) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) {
       out.push({ key: cand.key, configured: false });
+      continue;
+    }
+    // 绑定型通道没有 baseUrl，探针直接走 env.AI.run（复用 callOnce，口径和真实调用一致）
+    if (cfg.binding) {
+      const r0 = await callOnce(env, cand, { messages: [{ role: "user", content: "hi" }], maxTokens: 8, temperature: 0 });
+      out.push({
+        key: cand.key,
+        configured: true,
+        transport: "env.AI",
+        model: resolveModel(env, cand),
+        ok: !!r0.ok,
+        code: r0.code || null,
+        ms: r0.ms || 0,
+        content_len: r0.ok ? String(r0.text || "").length : 0,
+        body: (r0.ok ? String(r0.text || "") : String(r0.detail || "")).slice(0, 300)
+      });
       continue;
     }
     const url = cfg.base + "/chat/completions";
@@ -1109,7 +1357,9 @@ export function routerStatus(env, orderKeys) {
       const p = PROVIDERS[c.provider];
       warnings.push({
         key: c.key,
-        warning: "缺少 Secret " + (p ? p.keyEnv : "?") + "，该通道会被自动跳过"
+        warning: p && p.binding
+          ? ("未绑定 " + p.binding + "（wrangler 的 ai.binding），该通道会被自动跳过")
+          : ("缺少 Secret " + (p ? p.keyEnv : "?") + "，该通道会被自动跳过")
       });
     }
   }
@@ -1121,9 +1371,13 @@ export function routerStatus(env, orderKeys) {
       model: resolveModel(env, c),
       provider: c.provider,
       configured: !!providerConfig(env, c.provider),
-      key_env: PROVIDERS[c.provider] ? PROVIDERS[c.provider].keyEnv : null
+      key_env: PROVIDERS[c.provider] ? (PROVIDERS[c.provider].keyEnv || null) : null,
+      transport: PROVIDERS[c.provider] && PROVIDERS[c.provider].binding ? "binding" : "http"
     })),
     order_source: ov.length ? "kv" : "code",
+    // 批量（榨额度）顺序单列一份：它由代码里的 DRAIN_ORDER 决定，不受面板 ↑↓ 影响，
+    // 面板要能如实写出"日常按你排的，批量按额度排的"两条不同的顺序。
+    drain_order: applyDrainOrder(FREE_CHAIN).map((c) => c.key),
     warnings
   };
 }

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { probeProvider, aiChat } from "../src/ai-gateway.js";
 import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
-import { buildChain, probeProviders, PAID_CHAIN, FREE_CHAIN, applyFreeOrder, effectiveFreeOrder, moveFreeModel, getFreeOrder, invalidateFreeOrder } from "../src/model-router.js";
+import { buildChain, callModel, probeProviders, PAID_CHAIN, FREE_CHAIN, applyFreeOrder, applyDrainOrder, DRAIN_TAIL_KEYS, effectiveFreeOrder, moveFreeModel, getFreeOrder, invalidateFreeOrder } from "../src/model-router.js";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -331,6 +331,93 @@ try {
     assert.equal(chain[0].key, "modelscope-free", "覆盖里排第一的必须真的排第一");
     assert.equal(chain[1].key, "workbuddy-flash");
     invalidateFreeOrder();
+  });
+
+  // ============================================================
+  // 批量（榨干额度）链：Owner 准则 2026-11-17
+  //   日常使用 hy4flash / qwork-auto 排最前；榨干额度排最后。
+  //   批量先吃"有日额度、不用就作废"的池子（Workers AI neurons / 魔搭 2000 次 / OpenRouter 50 次）。
+  // ============================================================
+  await t("批量顺序：有日额度的池子在前，本机网关永远垫底，未登记通道不许插队", async () => {
+    const keys = ["workbuddy-flash", "qwen-gw-auto", "zhipu-free", "modelscope-free", "workersai-llama", "radeon-deepseek"];
+    const sorted = applyDrainOrder(keys.map((k) => ({ key: k }))).map((c) => c.key);
+    assert.deepEqual(sorted, ["workersai-llama", "modelscope-free", "zhipu-free", "radeon-deepseek", "workbuddy-flash", "qwen-gw-auto"],
+      "批量顺序必须是：日额度池 → 无日额度池 → 本机网关");
+    const unlisted = applyDrainOrder([{ key: "workbuddy-flash" }, { key: "future-new-model" }, { key: "qwen-gw-auto" }]).map((c) => c.key);
+    assert.deepEqual(unlisted, ["future-new-model", "workbuddy-flash", "qwen-gw-auto"],
+      "没登记的新通道排在已登记批量位之后、本机网关之前——改名加名都不会插到本机网关前面");
+    assert.equal(FREE_CHAIN[0].key, "workbuddy-flash", "日常链第一位必须还是 hy4flash");
+    assert.deepEqual(DRAIN_TAIL_KEYS, ["workbuddy-flash", "qwen-gw-auto"], "准则落点：本机网关在批量尾部");
+  });
+
+  await t("批量链强制 freeOnly：小任务链里的付费 MiniMax 不许混进来", async () => {
+    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", MINIMAX_API_KEY: "minimax-test-key-01234567890" };
+    const chain = buildChain(env, { role: "small", freeOnly: true, scenario: "drain" });
+    assert.equal(chain.some((c) => c.tier === "paid"), false, "freeOnly 是硬口径，付费候选必须被滤掉");
+    assert.ok(!chain.some((c) => c.key === "minimax-official"), "付费 MiniMax 不能出现在批量链");
+    assert.equal(chain[0].key, "zhipu-small", "没绑 AI 时批量小任务首选 zhipu-small");
+  });
+
+  await t("Workers AI 走 env.AI 绑定：没绑定就过滤掉，绑定了就进批量链且排第一", async () => {
+    const envNoAi = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" };
+    assert.equal(buildChain(envNoAi, { scenario: "drain" }).some((c) => c.key === "workersai-llama"), false,
+      "没绑 AI 时 workersai-llama 必须被过滤，不能拼出 /chat/completions 这种残废 URL");
+    const envAi = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", AI: { run: async () => ({}) } };
+    const chain = buildChain(envAi, { scenario: "drain" });
+    assert.equal(chain[0].key, "workersai-llama", "绑定了 AI，批量链第一就该是 10k neurons 那个池子");
+  });
+
+  await t("批量链调用真的会用 env.AI.run 并拿到 token（usage 优先，缺失才估算）", async () => {
+    const runs = [];
+    const env = {
+      ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+      AI: { run: async (model, body) => { runs.push({ model, body }); return { choices: [{ message: { content: "好的" } }], usage: { prompt_tokens: 100, completion_tokens: 10 } }; } }
+    };
+    invalidateFreeOrder();
+    const r = await callModel(env, { messages: [{ role: "user", content: "你好" }], scenario: "drain", task: "extract" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.provider, "workersai");
+    assert.equal(r.transport, "env.AI");
+    assert.equal(r.prompt_tokens, 100);
+    assert.equal(r.completion_tokens, 10);
+    assert.equal(r.tokens_estimated, 0, "上游回了 usage 就必须用真值，不许估算");
+    assert.equal(runs[0].model, "@cf/meta/llama-3.1-8b-instruct-fp8");
+    assert.equal(runs[0].body.max_tokens, 700);
+  });
+
+  await t("上游没回 usage 时按字符估算，并标 tokens_estimated=1", async () => {
+    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" };
+    globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: "档案答案" } }] }), { status: 200, headers: { "content-type": "application/json" } });
+    invalidateFreeOrder();
+    const r = await callModel(env, { messages: [{ role: "user", content: "我的母亲叫什么名字" }], scenario: "drain", prefer: "zhipu-free" });
+    assert.equal(r.ok, true);
+    assert.equal(r.tokens_estimated, 1, "没回 usage 必须标估算，不能冒充供应商实际数据");
+    assert.ok(r.prompt_tokens >= 8 && r.completion_tokens >= 4, "中文按 1 字 ≈ 1 token 估算，实际 " + r.prompt_tokens + "/" + r.completion_tokens);
+    globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: "x" } }], usage: { prompt_tokens: 5, completion_tokens: 2 } }), { status: 200 });
+    const r2 = await callModel(env, { messages: [{ role: "user", content: "hi" }], scenario: "drain", prefer: "zhipu-free" });
+    assert.equal(r2.prompt_tokens, 5);
+    assert.equal(r2.tokens_estimated, 0);
+  });
+
+  await t("maxAttempts 压链长：只试 2 个通道就停，并如实报 capped 与未试数量", async () => {
+    const env = {
+      ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+      SILICONFLOW_API_KEY: "silicon-test-key-012345678901234567890",
+      MODELSCOPE_API_KEY: "modelscope-test-key-012345678901234567890"
+    };
+    let fetches = 0;
+    globalThis.fetch = async () => { fetches++; throw new Error("boom"); };
+    invalidateFreeOrder();
+    const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], scenario: "drain", maxAttempts: 2 });
+    assert.equal(r.ok, false);
+    assert.equal(r.attempts.length, 2, "必须恰好试 2 个通道就停，实际 " + r.attempts.length);
+    assert.equal(fetches, 2, "上游 fetch 也只能有 2 次");
+    assert.equal(r.capped, true, "被截断必须如实上报");
+    assert.equal(r.channels_untried, 1, "没试过的通道要留数");
+    globalThis.fetch = async () => { throw new Error("boom"); };
+    const full = await callModel(env, { messages: [{ role: "user", content: "hi" }], scenario: "drain" });
+    assert.equal(full.attempts.length, 3, "不限 attempts 时全链跑满");
+    assert.equal(full.capped, false);
   });
 
 } finally {

@@ -577,7 +577,9 @@ export async function probeProvider(env, providerId, modelKey) {
     error_code: res.code || null,
     prompt_tokens: u && u.prompt_tokens, completion_tokens: u && u.completion_tokens,
     cache_hit_tokens: u && u.cache_hit_tokens, cache_miss_tokens: u && u.cache_miss_tokens,
-    token_source: u ? "api_usage" : "unavailable",
+    // token_source 只有一个说法：供应商回了 usage 记 'api'，拿不到记 'unavailable'。
+    // 这里以前写 'api_usage'，和主链路的 'api' 是两个词，面板按值过滤时永远漏掉探针行。
+    token_source: u ? "api" : "unavailable",
     free: cand.tier === "free", cost_usd: 0, cost_cny: 0, cost_basis: cand.tier === "free" ? "free" : "estimated",
     fell_back: false, attempts: 1, latency_ms: res.latency_ms || null
   });

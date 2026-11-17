@@ -331,14 +331,23 @@ function matchRows(quota, rows) {
   return [];
 }
 
+// 台账行 → 池子用量。两条口径（2026-11-17 P0 一起定下）：
+//   · 只有成功行才算"消耗了一次额度"。失败/被跳过的请求上游没干活，把 429、timeout 也计进
+//     「魔搭 2000 次/天」会让进度条虚高，看起来像额度被吃光，其实一次都没成。
+//     老数据没有 ok 列值（undefined）时按成功处理，别把历史用量抹成 0。
+//   · token 有两个来源：供应商回的 usage（token_source='api'）和系统按字符估的（'estimated'）。
+//     估算照旧计入 neurons/points（不然那两个池子永远显示 0），但必须留个计数，
+//     面板要能写出"这个数里含 N 次估算"。
 function sumRows(rows) {
-  let calls = 0, pin = 0, pout = 0;
+  let calls = 0, pin = 0, pout = 0, est = 0, failed = 0;
   for (const r of rows) {
+    if (r.ok === 0 || r.ok === false) { failed++; continue; }
     calls += 1;
     pin += Number(r.prompt_tokens) || 0;
     pout += Number(r.completion_tokens) || 0;
+    if (String(r.token_source || "") === "estimated") est += 1;
   }
-  return { calls, pin, pout };
+  return { calls, pin, pout, est, failed };
 }
 
 function usedValue(quota, sums) {
@@ -431,6 +440,7 @@ export function computeQuotaPlan(nowMs, usageRows) {
   const now = Number(nowMs) || Date.now();
   const rows = Array.isArray(usageRows) ? usageRows : [];
   const groupTotals = {};
+  const groupEstTotals = {};
   const usageCache = new Map();
 
   function usageFor(q) {
@@ -444,7 +454,10 @@ export function computeQuotaPlan(nowMs, usageRows) {
     const used = usedValue(q, sums);
     const out = { used, sums };
     usageCache.set(q.key, out);
-    if (q.shared_group) groupTotals[q.shared_group] = (groupTotals[q.shared_group] || 0) + used;
+    if (q.shared_group) {
+      groupTotals[q.shared_group] = (groupTotals[q.shared_group] || 0) + used;
+      groupEstTotals[q.shared_group] = (groupEstTotals[q.shared_group] || 0) + (sums.est || 0);
+    }
     return out;
   }
   // 先算共享池总量，避免第一、第二个 Workers AI 模型只看到部分用量。
@@ -452,7 +465,7 @@ export function computeQuotaPlan(nowMs, usageRows) {
 
   const models = [];
   for (const q of FREE_MODEL_QUOTAS) {
-    const { used } = usageFor(q);
+    const { used, sums } = usageFor(q);
     let limit = q.daily_limit;
     let usedForState = used;
     if (q.shared_group) {
@@ -476,6 +489,10 @@ export function computeQuotaPlan(nowMs, usageRows) {
       shared_group: q.shared_group || null,
       used: Math.round(used * 100) / 100,
       used_unit: q.quota_kind === "calls" ? "次" : (q.quota_kind === "neurons" ? "neurons" : (q.quota_kind === "usage" ? "points" : "次")),
+      // 「这个已用数里有多少是估的」：按 token 计的池子（neurons / points）必须能说清这一点。
+      // 失败行不算消耗，单独给个数，面板上"没用几次却红了"就能一眼看出是失败撑起来的。
+      used_estimated_calls: q.shared_group ? (groupEstTotals[q.shared_group] || 0) : (sums.est || 0),
+      failed_calls_not_counted: sums.failed || 0,
       limit: limit,
       limit_unit: q.daily_unit,
       used_ratio: Math.round(ratio * 1000) / 1000,
@@ -547,7 +564,7 @@ export async function buildFreeQuotaPlan(env, nowMs) {
     try {
       const since = new Date(now - 48 * 3600 * 1000).toISOString();
       const r = await env.DB.prepare(
-        "SELECT provider, model, ts, COALESCE(prompt_tokens,0) AS prompt_tokens, " +
+        "SELECT provider, model, ts, ok, token_source, COALESCE(prompt_tokens,0) AS prompt_tokens, " +
         "COALESCE(completion_tokens,0) AS completion_tokens " +
         "FROM lifeos_ai_usage WHERE ts >= ?1 ORDER BY ts DESC LIMIT 5000"
       ).bind(since).all();

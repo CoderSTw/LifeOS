@@ -10,6 +10,48 @@ const BJ_MS = 8 * 3600 * 1000;
 
 export const FREE_MODEL_QUOTAS = [
   {
+    key: "workbuddy-flash",
+    provider: "workbuddy",
+    model: "hy4flash",
+    display: "WorkBuddy · hy4flash",
+    channel: "本机网关（免费池第一）",
+    archive: true,
+    quota_kind: "rate_only",
+    daily_limit: null,
+    daily_unit: "次",
+    rpm: null,
+    tpm: null,
+    reset: "rate_only",
+    roles: ["general", "code", "json", "extract", "archive_qa"],
+    quality: { general: 5, code: 4, json: 4, archive: 4, classify: 4 },
+    latency_ms: 2600,
+    source_url: "",
+    verified_at: "2026-11-17",
+    confidence: "partial",
+    note: "本机 WorkBuddy 网关每日免费优先档，默认 300K 上下文；额度与登录态由 BuddySwitch 管理，网关无法读取精确余额。Owner 指定为免费池第一。"
+  },
+  {
+    key: "qwen-gw-auto",
+    provider: "qwen_gw",
+    model: "qwork-auto",
+    display: "千问办公 · qwork-auto",
+    channel: "本机网关（免费池第二）",
+    archive: true,
+    quota_kind: "rate_only",
+    daily_limit: null,
+    daily_unit: "次",
+    rpm: null,
+    tpm: null,
+    reset: "rate_only",
+    roles: ["general", "code", "extract"],
+    quality: { general: 4, code: 4, json: 3, archive: 3, classify: 3 },
+    latency_ms: 4400,
+    source_url: "",
+    verified_at: "2026-11-17",
+    confidence: "partial",
+    note: "本机千问办公网关会员免费档；服务端强制思考、关不掉，3.3–7.4 秒。Owner 指定为免费池第二。"
+  },
+  {
     key: "zhipu-free",
     provider: "zhipu",
     model: "glm-4-flash-250414",
@@ -312,6 +354,41 @@ function usedValue(quota, sums) {
   return sums.calls;
 }
 
+// 额度口径统一：进度条只能按「同一种单位 + 同一个池子」加总。
+// Workers AI 三个模型共享 10000 neurons、Radeon 两个模型共享 10 USD 等值——
+// 上限只算一次，用量取成员之和；「次」「neurons」「USD 等值」绝不互相混加。
+export function groupQuotaPools(models) {
+  const rows = (models || []).filter((m) => m && m.limit);
+  const map = new Map();
+  for (const m of rows) {
+    const unit = m.limit_unit || m.used_unit || "次";
+    const gid = m.shared_group ? (unit + "#" + m.shared_group) : (unit + "#" + m.key);
+    const b = map.get(gid) || { group_id: gid, unit, shared: !!m.shared_group, used: 0, limit: 0, pools: [] };
+    b.limit = Math.max(b.limit, Number(m.limit) || 0);
+    b.used += Number(m.used) || 0;
+    b.pools.push({
+      key: m.key,
+      display: m.display,
+      used: m.used,
+      limit: m.limit,
+      remaining: Math.max(0, (Number(m.limit) || 0) - (Number(m.used) || 0)),
+      reset: m.reset_text || ""
+    });
+    map.set(gid, b);
+  }
+  const out = Array.from(map.values()).map((b) => {
+    const used = Math.round(b.used * 100) / 100;
+    return {
+      ...b,
+      used,
+      remaining: Math.max(0, b.limit - used),
+      pct: b.limit > 0 ? Math.min(100, Math.round((used / b.limit) * 100)) : 0
+    };
+  });
+  out.sort((a, x) => x.pct - a.pct);
+  return out;
+}
+
 function stateOf(quota, used, limit) {
   if (quota.quota_kind === "rate_only") return "rate_ok";
   if (quota.quota_kind === "usage") return "unknown";
@@ -396,6 +473,7 @@ export function computeQuotaPlan(nowMs, usageRows) {
       archive: q.archive,
       roles: q.roles.map(roleLabel),
       quota_kind: q.quota_kind,
+      shared_group: q.shared_group || null,
       used: Math.round(used * 100) / 100,
       used_unit: q.quota_kind === "calls" ? "次" : (q.quota_kind === "neurons" ? "neurons" : (q.quota_kind === "usage" ? "points" : "次")),
       limit: limit,

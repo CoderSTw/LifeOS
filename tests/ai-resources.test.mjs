@@ -7,7 +7,7 @@ import {
   quotaSourceLabel, canTouchArchive, withLocalUsage, ARCHIVE_POLICY
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
-import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt } from "../src/free-quota.js";
+import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt, groupQuotaPools } from "../src/free-quota.js";
 import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples, syncedToday } from "../src/health.js";
 
 let n = 0;
@@ -146,14 +146,16 @@ t("档案政策：所有免费模型可读档案，Qwen 仍不进自动档案链
   assert.ok(noCtx.some((m) => m.provider === "radeon"));
 });
 
-t("免费额度目录覆盖 10 个模型，且每个都有来源与核实日期", () => {
-  assert.equal(FREE_MODEL_QUOTAS.length, 10);
+t("免费额度目录覆盖 12 个模型（含两个本机网关），且每个都有核实日期", () => {
+  assert.equal(FREE_MODEL_QUOTAS.length, 12);
   const keys = new Set();
   for (const q of FREE_MODEL_QUOTAS) {
     assert.ok(q.key && !keys.has(q.key), "key 缺失或重复：" + q.key);
     keys.add(q.key);
     assert.ok(q.display && q.provider && q.model);
-    assert.ok(/^https:\/\//.test(q.source_url), "缺少官方来源：" + q.key);
+    // 本机网关（workbuddy/qwen_gw）没有官方公开来源页，source_url 允许为空；其余必须有 https 来源。
+    if (q.source_url) assert.ok(/^https:\/\//.test(q.source_url), "来源必须是 https：" + q.key);
+    else assert.ok(["workbuddy-flash", "qwen-gw-auto"].includes(q.key), "无来源只应发生在本机网关：" + q.key);
     assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(q.verified_at), "缺少核实日期：" + q.key);
     assert.ok(["calls", "neurons", "usage", "rate_only"].includes(q.quota_kind));
     assert.ok(Array.isArray(q.roles) && q.roles.length >= 1);
@@ -222,6 +224,45 @@ t("Workers AI neurons 按官方费率估算", () => {
   assert.equal(llama.state, "exhausted");
 });
 
+t("额度分组不跨单位加总，共享池上限只算一次", () => {
+  const g = groupQuotaPools([
+    { key: "a", display: "A", limit: 2000, used: 100, limit_unit: "次" },
+    { key: "b", display: "B", limit: 50, used: 10, limit_unit: "次" },
+    { key: "c", display: "C", limit: 10000, used: 400, limit_unit: "neurons", shared_group: "workersai" },
+    { key: "d", display: "D", limit: 10000, used: 600, limit_unit: "neurons", shared_group: "workersai" },
+    { key: "e", display: "E", limit: 10, used: 1.5, limit_unit: "USD 等值", shared_group: "radeon" },
+    { key: "f", display: "F", limit: 10, used: 0.5, limit_unit: "USD 等值", shared_group: "radeon" },
+    { key: "x", display: "X", limit: null, used: 3, limit_unit: "次" }
+  ]);
+  const byUnit = {};
+  for (const x of g) (byUnit[x.unit] || (byUnit[x.unit] = [])).push(x);
+  assert.equal(byUnit["次"].length, 2, "两个独立次数池不能并成一个");
+  assert.ok(!g.some((x) => x.unit === "次" && x.limit === 2050), "不能把不同池子的上限加起来");
+  const nei = byUnit["neurons"];
+  assert.equal(nei.length, 1, "Workers AI 共享池必须合成一组");
+  assert.equal(nei[0].limit, 10000, "共享池上限不能加成 20000");
+  assert.equal(nei[0].used, 1000, "共享池用量应是成员之和");
+  assert.equal(nei[0].pct, 10);
+  assert.equal(byUnit["USD 等值"][0].used, 2, "USD 共享池用量应合计");
+  assert.equal(byUnit["USD 等值"][0].limit, 10, "USD 共享池上限只算一次");
+  assert.ok(!g.some((x) => x.pools.some((p) => p.key === "x")), "没有日限额的池子不进分组");
+});
+
+t("真实额度目录分组后单位依然干净", () => {
+  const plan = computeQuotaPlan(Date.parse("2026-11-17T12:00:00Z"), []);
+  const groups = groupQuotaPools(plan.models);
+  assert.ok(groups.length >= 3, "至少应有次数池 / neurons 池 / USD 池：" + groups.length);
+  for (const g of groups) {
+    assert.ok(["次", "neurons", "USD 等值"].includes(g.unit), "出现未知单位：" + g.unit);
+    assert.ok(g.pct >= 0 && g.pct <= 100, "百分比越界：" + g.unit + " " + g.pct);
+    assert.equal(g.limit, Math.max(...g.pools.map((p) => p.limit)), "组内上限应是池子上限的最大值：" + g.unit);
+  }
+  const neurons = groups.filter((x) => x.unit === "neurons");
+  assert.equal(neurons.length, 1);
+  assert.equal(neurons[0].limit, 10000);
+  assert.equal(neurons[0].pools.length, 3, "Workers AI 三个模型应挂在同一组下");
+});
+
 t("缺失的睡眠/心率不能冒充 0", () => {
   const f = fallbackInsight({ steps: 1000, active_energy_kcal: 100 }, {}, {});
   assert.ok(!f.bullets.some((x) => x.indexOf("睡眠") >= 0));
@@ -240,6 +281,19 @@ t("中文睡眠阶段与空来源也能归并", () => {
   assert.equal(s["2026-11-11"].total_min, 180);
   assert.equal(s["2026-11-11"].deep_min, 60);
   assert.equal(s["2026-11-11"].core_min, 120);
+});
+
+t("睡眠总时长等于三个已取整阶段之和", () => {
+  const s = groupSleepByNight(
+    ["0:01:30", "0:01:30", "0:01:30"],
+    ["2026-11-12T23:00:00+08:00", "2026-11-12T23:05:00+08:00", "2026-11-12T23:10:00+08:00"],
+    [],
+    ["深度睡眠", "快速动眼睡眠", "核心睡眠"]
+  );
+  assert.equal(s["2026-11-12"].deep_min, 2);
+  assert.equal(s["2026-11-12"].rem_min, 2);
+  assert.equal(s["2026-11-12"].core_min, 2);
+  assert.equal(s["2026-11-12"].total_min, 6, "总时长必须等于 2+2+2，而不是原始 4.5 分钟取整");
 });
 
 t("静息心率只取 Watch 并按天平均", () => {

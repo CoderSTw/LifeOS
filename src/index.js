@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
+import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
@@ -20,7 +20,7 @@ import {
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
-import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne } from "./model-router.js";
+import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel } from "./model-router.js";
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
@@ -28,7 +28,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, beijingDate } from "./health.js";
-import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike } from "./records.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -2309,7 +2309,9 @@ function parseAssistantAnswer(ai) {
 // —— V6.2 个人事实层：把 D1 结构化检索接进助理，并按"今天"算年龄 ——
 function shanghaiToday() {
   try { return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }); }
-  catch { return new Date().toISOString().slice(0, 10); }
+  // 兜底也必须按北京日：直接 toISOString() 在北京 00:00–08:00 会显示成前一天，
+  // 年龄/年限这类"当前事实"会算错一天。
+  catch { return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10); }
 }
 function personalFactsFor(env) {
   const run = async (sql, binds) => {
@@ -4769,28 +4771,64 @@ function bigramsOf(entities) {
 // "买房"在档案里写作"购房/房产/不动产"，纯字面匹配召回不到关键段落。
 // 只覆盖最常见的人生事件，按需扩充即可。
 const ENTITY_SYNONYMS = {
-  "买房": ["购房", "房产", "不动产", "首付"],
+  "买房": ["购房", "房产", "不动产", "首付", "金色港湾", "农业银行", "银行流水"],
   "房子": ["房产", "购房", "不动产"],
   "结婚": ["婚礼", "婚姻", "领证"],
   "工作": ["入职", "就职", "单位", "离职", "跳槽"],
   "上学": ["大学", "入学", "学校"],
+  "大学": ["江汉大学", "高校", "就读"],
+  "读书": ["大学", "就读", "学校", "江汉大学"],
   "生病": ["住院", "医院", "手术"],
+  "体检": ["健康", "AppleHealth", "就诊", "体检报告", "身体检查"],
+  "就诊": ["体检", "健康", "医院", "看病"],
+  "健康": ["体检", "AppleHealth", "就诊"],
+  "性": ["性经历", "性方面", "性方面经历"],
+  "庄": ["庄谨瑜", "庄_分析报告", "多维报告"],
   "生孩子": ["出生", "生育", "怀孕"],
-  "吃饭": ["餐饮", "食品", "外卖", "伙食"],
-  "花钱": ["消费", "支出", "账单", "开销"]
+  "吃饭": ["餐饮", "食品", "外卖", "伙食", "消费", "交易数据"],
+  "花钱": ["消费", "支出", "账单", "开销", "交易数据"]
 };
 
-function expandEntities(entities) {
-  const out = entities.slice();
+export function expandEntities(entities) {
+  const added = [];
   for (const e of entities) {
     // 包含匹配：「2023年换过工作」里含「工作」，也要能扩成入职/就职/单位。
     // 精确匹配时这种长块永远扩不出来。
     for (const [k, v] of Object.entries(ENTITY_SYNONYMS)) {
-      if (e === k || e.includes(k)) for (const w of v) out.push(w);
+      if (e === k || e.includes(k)) for (const w of v) added.push(w);
     }
   }
-  return Array.from(new Set(out)).slice(0, 8);
+  // 8 个 LIKE 名额先给"档案里的正式叫法"（金色港湾/农业银行/江汉大学…），
+  // 再给其他书面同义词，最后才是原实体。旧版只按 added 顺序拼，长问句
+  // （实体本身就顶满 8 个）会把专名直接挤掉，X02 就是这么一直走不到 synonym 这一路的。
+  const named = added.filter((w) => NAMED_ENTITY_TERMS.has(w));
+  const rest = added.filter((w) => !NAMED_ENTITY_TERMS.has(w));
+  return Array.from(new Set(named.concat(rest, entities))).slice(0, 8);
 }
+
+// 从泛词扩展出来的「档案里的正式叫法」。用户不会说「AppleHealth_训练总表」，
+// 他只会说「体检」；文档里写的是「江汉大学」而他说「哪所大学」。这些专名
+// 一旦命中就值得单独加权，不能让它们困在 weight=0.8 的同义词单票里。
+// 新增专名往这里加一行即可（与 ENTITY_SYNONYMS 的扩展词保持同名）。
+export const NAMED_ENTITY_TERMS = new Set(["江汉大学", "AppleHealth", "农业银行", "交易数据", "金色港湾", "庄谨瑜"]);
+
+// 「多维报告」的维度名 → 触发词。问句里出现触发词才开这一路：
+// 这些维度的报告本体被 CHAT_REPORT_SQL 默认挡在候选池外（44 份条目大表会占满池子），
+// 但问「性方面的经历」时答案就是「庄_多维报告_性_…」。单字维度（性）必须用
+// 更长的触发词，避免「个性/性格」误开这一路。
+const CHAT_DIMENSION_TRIGGERS = {
+  "性": ["性方面", "性经历", "性经验", "性生活"],
+  "健康身体": ["体检", "就诊", "身体健康", "锻炼", "睡眠"],
+  "情绪冲突": ["吵架", "冲突", "冷战", "情绪"],
+  "承诺约定": ["承诺", "约定"],
+  "新经历": ["新经历"],
+  "未决问题": ["未决", "没解决"],
+  "工作日程": ["工作日程", "日程"],
+  "关系称谓": ["称谓", "怎么称呼"],
+  "他与他人": ["他与他人", "别人的事"],
+  "重要事件": ["重要事件"],
+  "金钱往来": ["转账", "借钱", "还钱", "金钱往来"]
+};
 
 // 单次检索：整词 LIKE 召回，按「出现次数 / 文档长度 × 层级权重」排序。
 // 与 lifeos-kit.js 的 contentSearch 共用 buildSearchScoreSql，两端不再各自漂。
@@ -4830,7 +4868,10 @@ async function queryDocsOnce(env, rawTerms, opts) {
   // 付费模型扩出的长句一旦被当成正文关键词，整条检索会直接报错——表现成"没查到"。
   const terms = Array.from(new Set((rawTerms || []).map(likeSafe).filter(Boolean)));
   if (!terms.length) return [];
-  const scoreExpr = buildSearchScoreSql(terms, [], terms);
+  // 标题加权只给有信息量的词：泛词（大学/经历/记录…）在标题里到处都是，
+  // 给了 8000 分反而把答案压到第 4、5 名（F08/X08 的实测病灶）。
+  const tTerms = titleBoostTerms(terms);
+  const scoreExpr = buildSearchScoreSql(terms, [], tTerms);
   const where = terms.map(() => "content LIKE ?").join(" OR ");
   // RAG 检索只排除 system_status：系统状态自述篇幅大（每篇约 25KB），既烧 token
   // 又可能被模型当成用户的人生素材，是检索污染的主源。
@@ -4849,7 +4890,7 @@ async function queryDocsOnce(env, rawTerms, opts) {
     "ORDER BY score DESC, updated DESC LIMIT " + RETRIEVAL_LIMITS.sqlLimit;
   const patterns = terms.map((t) => "%" + t + "%");
   const occBinds = terms.flatMap((t) => [t, t]);
-  const titleBinds = terms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
+  const titleBinds = tTerms.flatMap((t) => ["%" + t + "%", "%" + t + "%"]);
   const rows = await env.DB.prepare(sql).bind(...occBinds, ...titleBinds, ...patterns).all();
   const list = (rows && rows.results) || [];
   // 来源多样性：同一会话/系列最多 2 篇，避免一个「团团_清洗版」占满候选池。
@@ -5093,7 +5134,7 @@ async function retrieveForChat(env, question, extraTerms) {
   const base = extractEntities(question);
   const entities = Array.from(new Set(base.concat(extraTerms || []))).slice(0, 8);
   const startedAt = Date.now();
-  const counts = { deck: 0, sql: 0, daily: 0, synonym: 0, bigram: 0, stream: 0, events: 0, chat_reports: 0, final: 0 };
+  const counts = { deck: 0, sql: 0, daily: 0, synonym: 0, named: 0, dimension: 0, bigram: 0, stream: 0, events: 0, chat_reports: 0, final: 0 };
   let extraPaths = [];
   if (!entities.length) {
     return {
@@ -5162,6 +5203,22 @@ async function retrieveForChat(env, question, extraTerms) {
     } catch { /* 日常记录表还没数据也不影响主链路 */ }
     if (dailyList.length) lists.push({ name: "daily", weight: 1.8, items: dailyList });
 
+    // 维度报告专路：问句里出现维度触发词才多跑这一条 SQL，其他问题一行都不多查。
+    let dimList = [];
+    try {
+      const dims = Object.keys(CHAT_DIMENSION_TRIGGERS).filter((d) => (CHAT_DIMENSION_TRIGGERS[d] || []).some((t) => question.includes(t)));
+      if (dims.length) {
+        const dwhere = dims.map(() => "title LIKE ?").join(" OR ");
+        const drows = await env.DB.prepare(
+          "SELECT doc_id, title, path, category, time_range, updated, LENGTH(content) AS len, content FROM documents " +
+          "WHERE COALESCE(deleted_at, '') = '' AND " + DOC_CANONICAL_SQL + " AND category != 'system_status' AND (" + dwhere + ") " +
+          "ORDER BY updated DESC LIMIT 3"
+        ).bind(...dims.map((d) => "%多维报告_" + d + "%")).all();
+        dimList = (drows && drows.results) || [];
+      }
+    } catch { /* 维度这一路拿不到就走原链路 */ }
+    if (dimList.length) lists.push({ name: "dimension", weight: 1.2, items: dimList });
+
     const rebuild = (st) => {
       const f = fuseRrf(lists);
       fused = f.map.size ? f : null;
@@ -5175,19 +5232,27 @@ async function retrieveForChat(env, question, extraTerms) {
       counts.daily = dailyList.length;
       const syn = lists.find((x) => x.name === "synonym");
       const big = lists.find((x) => x.name === "bigram");
+      const nmp = lists.find((x) => x.name === "named");
+      const dim = lists.find((x) => x.name === "dimension");
       counts.synonym = syn && syn.items ? syn.items.length : 0;
       counts.bigram = big && big.items ? big.items.length : 0;
+      counts.named = nmp && nmp.items ? nmp.items.length : 0;
+      counts.dimension = dim && dim.items ? dim.items.length : 0;
     };
     rebuild();
 
-    // 召回不足（0~1 条）时用同义词扩充："买房" → 购房/房产/不动产
-    // 不只是"召回不足"才扩同义词：召回的文档标题里压根没有原实体时，
-    // 说明只是顺带提了一嘴，也要扩。否则「买房」会被几篇提到"房"的回忆录挡住，
-    // 永远走不到「购房/房产」这一步。
-    const titleHasEntity = list.some((r) => entities.some((t) => String(r.title || "").includes(t)));
-    if (list.length < RETRIEVAL_LIMITS.minRowsBeforeEscalation || !titleHasEntity) {
+    // 同义词扩展：只要能扩出原问句里没有的书面词，就作为低权重一路参与 RRF 融合。
+    // 旧版用「标题是否已命中实体」当门槛，实测会漏：泛词（大学/经历/记录/银行）
+    // 命中任何一篇标题就算"已命中"，把「江汉大学/庄谨瑜/健康/AppleHealth」这些
+    // 真正要找词的扩展整个挡掉。扩展是 weight=0.8 的独立一路，噪声会被 RRF 排序压下去，
+    // 漏召回却补不回来——所以宁可多扩、让其参与排序，也不要在召回阶段就砍掉。
+    {
       const expanded = expandEntities(entities);
-      if (expanded.length > entities.length) {
+      // 判断"有没有扩出新词"不能比长度：长问句的实体本来就顶满 8 个名额，
+      // 扩展后长度不变，旧写法 `expanded.length > entities.length` 等于把
+      // 同义词这一路整个关掉——X02 一直修不动就是这个门槛在挡。
+      const newTerms = expanded.filter((t) => !entities.includes(t));
+      if (newTerms.length) {
         const more = await queryDocsOnce(env, expanded, {});
         const seen = new Set(list.map((r) => String(r.doc_id)));
         const add = more.filter((r) => !seen.has(String(r.doc_id)));
@@ -5195,6 +5260,24 @@ async function retrieveForChat(env, question, extraTerms) {
           lists.push({ name: "synonym", weight: 0.8, items: add });
           terms = expanded;
           rebuild(STAGE.SYNONYM);
+        }
+        // 专名加权（见 NAMED_ENTITY_TERMS）：用 more 而不是 add——同一篇文档
+        // 已经在前面列表里也要再补一票，否则「江汉大学」只写在内文里的档案
+        // 永远追不上标题里带泛词的文档。
+        const named = expanded.filter((t) => NAMED_ENTITY_TERMS.has(t));
+        if (named.length) {
+          // 命中越多专名越靠前，标题命中比正文命中更值钱（标题是档案给这件事起的名字）。
+          // 不排序的话 named 沿用 SQL 原始顺序，真正该有的「农业银行_逐笔」会掉到票池末位——
+          // X02 修到第 4 名就是卡在这里。
+          const scoreNamed = (r) => named.reduce((s, t) =>
+            s + (String(r.title || "").includes(t) ? 2 : 0) + (String(r.content || "").includes(t) ? 1 : 0), 0);
+          const namedDocs = more.map((r) => ({ r, s: scoreNamed(r) })).filter((x) => x.s > 0)
+            .sort((a, b) => b.s - a.s).slice(0, 5).map((x) => x.r);
+          if (namedDocs.length) {
+            lists.push({ name: "named", weight: 2.2, items: namedDocs });
+            terms = expanded;
+            rebuild(STAGE.SYNONYM);
+          }
         }
       }
     }
@@ -5454,6 +5537,25 @@ async function handleReminder(env, cls, content, understanding) {
     });
   } catch { /* 原话保存失败不阻断待办 */ }
   if (rem.needsTitle || rem.needsDate || rem.ambiguous || rem.past) {
+    // 规则认不出时，让免费模型补日期；失败就照旧问一句，等下一批 10 分钟再试。
+    let pm = null;
+    try { pm = await parseTodoFree(env, { text: content, today: rem.today }); } catch {}
+    if (pm && pm.ok) {
+      const rr = await createReminder(env, {
+        title: pm.title, dueDate: pm.dueDate, dueTime: pm.dueTime, rawText: content,
+        sourceInboxId: inbox && inbox.inbox_id
+      });
+      if (rr && rr.ok) {
+        try {
+          if (inbox && inbox.inbox_id) await env.DB.prepare(
+            "UPDATE lifeos_inbox SET status='organized', processed_at=?1, needs_user_action=0 WHERE inbox_id=?2"
+          ).bind(new Date().toISOString(), inbox.inbox_id).run();
+        } catch {}
+        return { ok: true, type: "remind", intent: "remind", understanding,
+          record_kind: "todo", inbox_id: inbox && inbox.inbox_id || null,
+          answer: "已记成待办：" + claimDateLabel(pm.dueDate, rem.today) + (pm.dueTime ? " " + pm.dueTime : "") + " · " + pm.title };
+      }
+    }
     try {
       if (inbox && inbox.inbox_id) await env.DB.prepare(
         "UPDATE lifeos_inbox SET status='awaiting_user', needs_user_action=1 WHERE inbox_id=?1"
@@ -6574,6 +6676,16 @@ async function handleRequest(request, env, requestId) {
           budget: v.budget != null ? Number(v.budget) : 8
         }));
       }
+      // 免费池顺序：面板 ↑↓ 改 KV 覆盖，改完直接回新顺序给前端重绘。
+      if (path === "/m/api/daily/order" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        const dir = Number((b.value || {}).dir);
+        if (dir !== -1 && dir !== 0 && dir !== 1) return err("dir_required", 400);
+        const res = await moveFreeModel(env, String((b.value || {}).key || "").slice(0, 64), dir);
+        if (!res.ok) return err(res.code || "order_failed", 400);
+        return json({ ok: true, ...res }, 200, { "cache-control": "no-store" });
+      }
       if (path === "/m/api/archive/overview" && method === "GET") return archive.overview(env);
       if (path === "/m/api/archive/timeline" && method === "GET") return archive.timeline(env, url);
       if (path === "/m/api/archive/search" && method === "GET") return archive.search(env, url);
@@ -6722,14 +6834,15 @@ async function handleRequest(request, env, requestId) {
       return json({ ok: true, results: await listProviderModels(env) });
     }
     // 诊断：逐个通道发最小请求，返回原始状态码/头/体（不含密钥）
+    // 默认只打免费链；?scope=all 才连付费一起打，?scope=provider:workbuddy 只打那一条
     if (path === "/api/ai/probe") {
       if (method !== "GET") return err("method_not_allowed", 405);
-      return json({ ok: true, results: await probeProviders(env) });
+      return json({ ok: true, results: await probeProviders(env, url.searchParams.get("scope")) });
     }
     // 调度器自检：哪些通道配好了、按什么顺序尝试、今天还剩多少付费预算（不含密钥）
     if (path === "/api/ai/router") {
       if (method !== "GET") return err("method_not_allowed", 405);
-      return json({ ok: true, ...routerStatus(env), budget: await budgetStatus(env) });
+      return json({ ok: true, ...routerStatus(env, await getFreeOrder(env)), budget: await budgetStatus(env) });
     }
 
     // 健康日聚合（电脑端调试用；手机 Shortcut 走 /m/api/health/*）

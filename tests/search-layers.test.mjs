@@ -8,6 +8,7 @@ import {
   isRawStream, RAW_STREAM_SQL, rawStreamExcluded, contentSearchLadder, utf8Bytes
 } from "../src/lifeos-kit.js";
 import { fakeDb } from "./fake-store.mjs";
+import { expandEntities, NAMED_ENTITY_TERMS } from "../src/index.js";
 
 let n = 0;
 async function ok(label, fn) { await fn(); n++; console.log("ok -", label); }
@@ -104,5 +105,21 @@ await ok("阶梯：提纯层够用就不再扫流水（省一次全库 LIKE）",
 
 // fakeDb 把每次 prepare 的 SQL 记在 db.prepared 上，用它数调用次数
 function seenOf(env) { return env.DB.prepared.length; }
+
+// 同义词扩展的两个历史病灶：长问句顶满 8 个实体名额时扩展被静默关掉；
+// 以及名额被泛词占掉、专名（金色港湾/农业银行/江汉大学）挤不进来。
+await ok("长问句实体顶满 8 个时，同义词扩展仍然触发", () => {
+  const many = ["2019", "年买房", "银行流水", "对得上", "吗", "青岛", "的", "事"];
+  const ex = expandEntities(many);
+  assert.ok(ex.length <= 8, "LIKE 名额上限 8 不能破，实际 " + ex.length);
+  assert.ok(ex.some((x) => NAMED_ENTITY_TERMS.has(x)), "扩展结果里必须有专名，实际 " + JSON.stringify(ex));
+  assert.ok(NAMED_ENTITY_TERMS.has(ex[0]), "专名要排在最前，实际第一位是 " + ex[0]);
+});
+
+await ok("泛词扩展出档案里的正式叫法（体检→AppleHealth、大学→江汉大学）", () => {
+  assert.ok(expandEntities(["体检"]).includes("AppleHealth"), "体检要扩出 AppleHealth");
+  assert.ok(expandEntities(["大学"]).includes("江汉大学"), "大学要扩出江汉大学");
+  assert.ok(expandEntities(["2023年换过工作"]).includes("入职"), "长实体里含「工作」也要能扩");
+});
 
 console.log(`\n${n} 项通过`);

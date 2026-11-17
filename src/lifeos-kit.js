@@ -415,6 +415,16 @@ export function docLayerWeight(category, title, path) {
 // 相关性打分 SQL。occTerms 按「出现次数 × 100」计分，hitTerms 只按 0/1 计分，
 // titleTerms 命中标题/路径时给固定加权（字段加权，成熟搜索的常规做法）。
 // 两者相加后除以文档长度（每 10 万字折算一次），再乘层级权重——
+// 标题加权黑名单：这些词在标题里到处都是（「初三至高中毕业经历」「回忆原话记录_大学至2019年前后」），
+// 拿到 8000 分标题加权只会把泛词命中的文档顶到最前，把真正的答案压到第 4、5 名。
+// 实测 2026-11-17：X08「性方面的经历」被两条"…毕业经历"标题挤掉，F08「哪所大学」被"…大学至2019…"挤掉。
+// 名单只针对"整词就是泛词"的情况；「交易数据」「农业银行」这类有信息量的词不受影响。
+export const TITLE_BOOST_STOPWORDS = /^(大学|学校|经历|方面|事情|时候|情况|问题|东西|地方|记录|时间|清单|列表|照片|图片|文件|数据|报告|分析|人物|工作|学习|读书|银行|流水|城市|名字|关系|状态|内容|详情|总结|概览)$/;
+
+export function titleBoostTerms(terms) {
+  return (terms || []).filter((t) => t && !TITLE_BOOST_STOPWORDS.test(String(t)));
+}
+
 // 解决「91 万字账单靠绝对次数压住 3 万字分析报告」的系统性偏差。
 // 绑定顺序：occTerm ×2 → hitTerm ×1 → titleTerm ×2（title/path 各一个）。
 export function buildSearchScoreSql(occTerms = [], hitTerms = [], titleTerms = []) {

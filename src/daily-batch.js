@@ -11,12 +11,12 @@
 //   - 不写提示词原文、不写档案正文、不含任何凭据；detail 只放计数与 id 级别的摘要。
 //   - 一天只自动跑一次（KV 锁）；手动「跑一次」可绕过锁，但仍受 maxCalls 约束。
 
-import { callModel } from "./model-router.js";
-import { beijingDate, healthTodaySummary } from "./health.js";
-import { insightGenerate, personaBirthYear, todayReminders } from "./lifeos-kit.js";
+import { callModel, routerStatus, getFreeOrder } from "./model-router.js";
+import { beijingDate } from "./health.js";
+import { insightGenerate, personaBirthYear } from "./lifeos-kit.js";
 import { extractFactFree } from "./records.js";
 import { classifyIntent } from "./intent.js";
-import { buildFreeQuotaPlan } from "./free-quota.js";
+import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
@@ -122,6 +122,7 @@ const EXTRACT_SYSTEM = [
   "valid=false 的情况：这句是提问、观点、偏好、情绪状态，而不是一件真实发生过的事件。",
   "绝不新增句子里没有的时间、人物、因果。"
 ].join("\n");
+// （已并入 records.js 的 extractFactFree，保留此常量仅为兼容旧引用。）
 
 // 任务一：洞察（weekly + health），纯规则、0 模型。每天只补一次，避免每 10 分钟追加重复行。
 async function jobInsights(env, ctx) {
@@ -134,39 +135,6 @@ async function jobInsights(env, ctx) {
   const gen = (ir && ir.generated) || [];
   try { if (env.KV) await env.KV.put(guardKey, nowIso(), { expirationTtl: 90000 }); } catch {}
   return { status: "ok", calls: 0, rows: gen.length, detail: JSON.stringify({ kinds: gen.map((g) => g.kind) }) };
-}
-
-// 任务：今天页的一句话摘要（只读结构化数字，模型只负责措辞；KV 按天缓存）。
-const TODAY_LINE_SYSTEM = "你在写今天页的一句话摘要。只依据输入的结构化数字，不超过 24 个汉字；不编造、不评价健康、不给建议；没有数据就写实际缺的项。只输出这一句话，不要引号、不要解释。";
-async function jobTodayLine(env, ctx) {
-  const day = beijingDate(Date.now());
-  const key = "dq:todayline:" + day;
-  try { if (env.KV && await env.KV.get(key)) return { status: "skipped", calls: 0, rows: 0, detail: "{"reason":"day_done"}" }; } catch {}
-  let h = null, rem = null, cards = 0;
-  try { h = await healthTodaySummary(env); } catch {}
-  try { rem = await todayReminders(env, day); } catch {}
-  try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report')").first(); cards = Number((r && r.n) || 0); } catch {}
-  const data = { date: day, sleep_min: h && h.sleep_min, steps: h && h.steps, resting_hr: h && h.resting_hr, health_label: h && h.label, todos: Number((rem && rem.total) || 0), pending_confirm: cards };
-  const bits = [];
-  if (data.todos) bits.push(data.todos + " 件待办");
-  if (data.pending_confirm) bits.push(data.pending_confirm + " 条待确认");
-  if (data.sleep_min != null) bits.push("昨晚 " + (Math.round((data.sleep_min / 60) * 10) / 10) + " 小时");
-  if (data.steps != null) bits.push("昨天 " + data.steps + " 步");
-  if (data.health_label) bits.push("状态" + data.health_label);
-  const fallback = bits.length ? bits.join(" · ") : "今天还没有要处理的。";
-  let text = fallback;
-  try {
-    const r = await ctx.call(env, { messages: [
-      { role: "system", content: TODAY_LINE_SYSTEM },
-      { role: "user", content: JSON.stringify(data) }
-    ], maxTokens: 60, temperature: 0.3, timeoutMs: 12000, role: "small", task: "summarize" });
-    if (r && r.ok) {
-      const t = String(r.text || "").replace(/^["“]|["”]$/g, "").replace(/s+/g, " ").trim();
-      if (t && t.length <= 40) text = t;
-    }
-  } catch {}
-  try { if (env.KV) await env.KV.put(key, JSON.stringify({ text: text, at: nowIso() }), { expirationTtl: 60 * 60 * 30 }); } catch {}
-  return { status: "ok", calls: ctx.state.calls, rows: 1, detail: JSON.stringify({ chars: text.length, fallback: text === fallback }) };
 }
 
 // 任务二：候选事实二次抽取（who/when/what），把 regex 保底升级成模型抽取。
@@ -458,7 +426,6 @@ const JOBS = [
   { name: "record_extract", run: jobRecordExtract },
   { name: "intent_hardening", run: jobIntentHardening },
   { name: "doc_digest", run: jobDocDigest },
-  { name: "today_line", run: jobTodayLine }
 ];
 
 // 跑一轮。opts.force 绕过「今天已自动跑过」的 KV 锁；opts.jobs 限定子集（单测/手动）。
@@ -516,6 +483,21 @@ export async function dailyOverview(env, opts = {}) {
     "FROM lifeos_daily_job WHERE day=?1 ORDER BY started_at DESC LIMIT 40"
   ).bind(day).all().then((r) => (r && r.results) || []).catch(() => []);
 
+  // 全天汇总必须走 SQL 聚合，不能用上面的 LIMIT 40：今天跑几百行时最近 40 行恰好全是
+  // skipped，会把 calls 误报成 0（2026-11-17 实测 528 行、最近 40 行全 skip 的坑）。
+  const dayAgg = await env.DB.prepare(
+    "SELECT COUNT(*) AS runs, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(rows_written),0) AS rows, " +
+    "SUM(CASE WHEN status='ok' OR status='partial' THEN 1 ELSE 0 END) AS ok_runs, " +
+    "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped_runs FROM lifeos_daily_job WHERE day=?1"
+  ).bind(day).first().catch(() => null);
+  // 每个 job 今天的战绩（去重汇总），给看板「昨天/今天榨额度都干了什么」用。
+  const jobSummary = await env.DB.prepare(
+    "SELECT job, COUNT(*) AS runs, SUM(CASE WHEN status='ok' OR status='partial' THEN 1 ELSE 0 END) AS ok_runs, " +
+    "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped_runs, " +
+    "COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(rows_written),0) AS rows " +
+    "FROM lifeos_daily_job WHERE day=?1 GROUP BY job ORDER BY calls DESC"
+  ).bind(day).all().then((r) => (r && r.results) || []).catch(() => []);
+
   const insights = {};
   for (const k of ["weekly", "health"]) {
     try {
@@ -526,15 +508,21 @@ export async function dailyOverview(env, opts = {}) {
     } catch {}
   }
 
-  const totals = jobs.reduce((a, j) => { a.calls += Number(j.calls || 0); a.rows += Number(j.rows_written || 0); return a; }, { calls: 0, rows: 0 });
+  const totals = {
+    calls: Number(dayAgg && dayAgg.calls || 0),
+    rows: Number(dayAgg && dayAgg.rows || 0),
+    runs: Number(dayAgg && dayAgg.runs || jobs.length),
+    ok_runs: Number(dayAgg && dayAgg.ok_runs || 0),
+    skipped_runs: Number(dayAgg && dayAgg.skipped_runs || 0)
+  };
   const at_cap = (plan.models || []).filter((m) => m.state === "limited" || m.state === "exhausted").length;
 
-  // 榨干进度：只统计有明确日限额的池子，给出「已用/上限/还剩」，让你看清重置前还有多少没用完。
+  // 榨干进度：按「同单位 + 同池子」分组，共享池上限只算一次。
+  // 以前这里把 次 / neurons / USD 等值 直接加总成一条进度，数字没有意义，已废弃。
   const capped = (plan.models || []).filter((m) => m.limit);
   const drain = {
+    groups: groupQuotaPools(plan.models || []),
     pools: capped.map((m) => ({ display: m.display, used: m.used, limit: m.limit, unit: m.limit_unit || "次", remaining: Math.max(0, m.limit - m.used), reset: m.reset_text || "" })),
-    used: capped.reduce((a, m) => a + Number(m.used || 0), 0),
-    limit: capped.reduce((a, m) => a + Number(m.limit || 0), 0),
     pools_at_cap: at_cap
   };
 
@@ -546,20 +534,51 @@ export async function dailyOverview(env, opts = {}) {
   let intent = null;
   try { intent = env.KV ? await env.KV.get("dq:intent:" + day, "json") : null; } catch {}
 
+  // 模型调用顺序：直接用 Router 的真实链（FREE_CHAIN），而不是额度计划的质量排序。
+  // 这样看板展示的才和"实际先调谁"一致；额度数字从 plan.models 按 key 对应补上。
+  let modelOrder = [];
+  try {
+    // 带 KV 覆盖后的顺序：面板显示必须等于实际先调谁，不能显示代码默认序。
+    const rs = routerStatus(env, await getFreeOrder(env));
+    const quotaByKey = {};
+    for (const m of (plan.models || [])) quotaByKey[m.key] = m;
+    modelOrder = (rs.order || []).filter((x) => x.tier === "free").map((x, i) => {
+      const q = quotaByKey[x.key] || {};
+      // 本机网关额度由桌面客户端管理、网关读不到精确数字，别显示误导性的"按分钟限流"。
+      const local = x.provider === "workbuddy" || x.provider === "qwen_gw";
+      let st = local
+        ? (x.configured ? "额度由电脑客户端管理" : "未连接，需电脑开机开网关")
+        : (q.state_text || (x.configured ? "可用" : "未配置"));
+      let rt = local ? "" : (q.reset_text || "");
+      // rate_only 的"按分钟限流"被"无日额度，按分钟限流"包含时，只留全的那句，别在一行里说两遍。
+      if (rt && st && rt.indexOf(st) >= 0) { st = rt; rt = ""; }
+      return {
+        key: x.key, display: x.label || x.model, provider: x.provider, model: x.model,
+        configured: !!x.configured, rank: i + 1,
+        used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
+        state: q.state || (x.configured ? "ok" : "unconfigured"),
+        state_text: st,
+        reset_text: rt
+      };
+    });
+  } catch {}
+
   return {
     ok: true,
     day,
     ran_today: jobs.length > 0,
     summary: plan.summary,
     models: plan.models,
+    model_order: modelOrder,
     recommendations: plan.recommendations,
     time_slots: plan.time_slots,
     jobs,
+    job_summary: jobSummary,
     insights,
     drain,
     pending_proposals: pendingProposals,
     pending_gaps: pendingGaps,
     intent,
-    totals: { calls: totals.calls, rows: totals.rows, providers_at_cap: at_cap }
+    totals: { ...totals, providers_at_cap: at_cap }
   };
 }

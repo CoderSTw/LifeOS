@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { probeProvider, aiChat } from "../src/ai-gateway.js";
 import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
-import { buildChain } from "../src/model-router.js";
+import { buildChain, probeProviders, PAID_CHAIN, FREE_CHAIN, applyFreeOrder, effectiveFreeOrder, moveFreeModel, getFreeOrder, invalidateFreeOrder } from "../src/model-router.js";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -202,6 +202,135 @@ try {
     assert.ok(!auto.some((c) => c.key === "radeon-qwen"), "auto 不应把 Qwen 拉进普通问答");
     const manual = buildChain(env, { prefer: "radeon-qwen" });
     assert.equal(manual[0].key, "radeon-qwen", "手动选择时 Qwen 必须排第一");
+  });
+
+  // 探针作用域：换 tunnel / 改 base 后要验收单条通道，但不能顺手把付费通道也发一次请求。
+  const probeEnv = {
+    WORKBUDDY_API_KEY: "workbuddy-test-key-0123456789",
+    WORKBUDDY_API_BASE: "https://gw-wb.wangleidejia.asia/v1",
+    QWEN_GW_API_KEY: "qwen-gw-test-key-01234567890",
+    QWEN_GW_API_BASE: "https://gw-qw.wangleidejia.asia/v1",
+    ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890"
+  };
+  const paidModels = new Set(PAID_CHAIN.map((c) => c.model));
+
+  await t("探针默认只打免费链，绝不给付费通道发请求", async () => {
+    const hits = [];
+    globalThis.fetch = async (url, init) => {
+      hits.push({ url: String(url), model: JSON.parse(init.body).model });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    await probeProviders(probeEnv);
+    const paid = hits.filter((h) => paidModels.has(h.model));
+    assert.equal(paid.length, 0, "默认探针打到了付费模型：" + paid.map((p) => p.model).join(","));
+    assert.ok(hits.some((h) => h.model === "hy4flash"), "免费链第一位 hy4flash 必须被探到");
+  });
+
+  await t("探针 scope=provider:x 只打那一条，并用 secret 里的 base", async () => {
+    const hits = [];
+    globalThis.fetch = async (url, init) => {
+      hits.push({ url: String(url), model: JSON.parse(init.body).model });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    await probeProviders(probeEnv, "provider:qwen_gw");
+    assert.equal(hits.length, 1, "点对点探针应该只发一次请求，实际 " + hits.length);
+    assert.equal(hits[0].url, "https://gw-qw.wangleidejia.asia/v1/chat/completions");
+    assert.equal(hits[0].model, "qwork-auto");
+  });
+
+  await t("只有显式 scope=all 才把付费链一起打", async () => {
+    const hits = [];
+    globalThis.fetch = async (url, init) => {
+      hits.push({ url: String(url), model: JSON.parse(init.body).model });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    await probeProviders(probeEnv, "all");
+    assert.ok(hits.some((h) => paidModels.has(h.model)), "scope=all 应该覆盖付费链");
+  });
+
+  await t("OpenRouter 兜底默认必须是 $0 的 openrouter/free，不能是计费的 auto", async () => {
+    const c = FREE_CHAIN.find((x) => x.key === "openrouter-free");
+    assert.ok(c, "OpenRouter 兜底通道必须在免费链里");
+    assert.equal(c.model, "openrouter/free", "openrouter/auto 的 pricing=-1，按实际路由模型计费");
+    assert.ok(!/auto/.test(c.model), "默认值里不能出现 auto");
+    assert.ok(/免费路由/.test(c.warning || ""), "warning 要说明只路由 $0 模型、可能排队");
+  });
+
+  // 免费池顺序覆盖（设置面板 ↑↓）：代码顺序是默认与兜底，覆盖只动免费池成员。
+  await t("顺序覆盖只重排免费池成员，小任务链和付费链的位次不动", async () => {
+    const base = FREE_CHAIN.map((c) => c.key);
+    assert.deepEqual(effectiveFreeOrder([]), base, "没有覆盖时必须等于代码顺序");
+    const swapped = effectiveFreeOrder([base[1], base[0]]);
+    assert.deepEqual(swapped.slice(0, 2), [base[1], base[0]], "覆盖里在前的必须排前面");
+    const junk = effectiveFreeOrder(["不存在的key", base[3]]);
+    assert.equal(junk[0], base[3], "未知 key 应被丢弃而不是插队");
+    assert.deepEqual(junk.slice(1).sort(), base.filter((k) => k !== base[3]).sort(), "其余成员仍要在池子里");
+
+    const mixed = [{ key: "small-x" }].concat(FREE_CHAIN.map((c) => ({ key: c.key })), [{ key: "paid-y" }]);
+    const movedSlots = applyFreeOrder(mixed, [base[2]]);
+    assert.equal(movedSlots[0].key, "small-x", "小任务链不能被免费覆盖挪位");
+    assert.equal(movedSlots[movedSlots.length - 1].key, "paid-y", "付费链不能被免费覆盖挪位");
+    assert.equal(movedSlots[1].key, base[2], "免费池内部按覆盖顺序重排");
+  });
+
+  await t("moveFreeModel：↑↓ 落 KV、dir=0 恢复默认、KV 故障如实报错", async () => {
+    const store = {};
+    const env = { KV: {
+      get: async (k) => (k in store ? JSON.parse(store[k]) : null),
+      put: async (k, v) => { store[k] = typeof v === "string" ? v : JSON.stringify(v); },
+      delete: async (k) => { delete store[k]; }
+    } };
+    const base = FREE_CHAIN.map((c) => c.key);
+
+    invalidateFreeOrder();
+    const up = await moveFreeModel(env, base[1], -1);
+    assert.equal(up.ok, true, JSON.stringify(up));
+    assert.equal(up.order[0], base[1], "第二位上移后必须成为第一位");
+    assert.equal(up.from, 2); assert.equal(up.to, 1);
+
+    invalidateFreeOrder();
+    const again = await moveFreeModel(env, base[1], 1);
+    assert.equal(again.ok, true);
+    assert.deepEqual(again.order, base, "移上去再移回来应回到代码顺序");
+
+    invalidateFreeOrder();
+    const atTop = await moveFreeModel(env, base[0], -1);
+    assert.equal(atTop.ok, true);
+    assert.equal(atTop.unchanged, true, "已经在第一位还点上移，不该写 KV 也不该报错");
+
+    invalidateFreeOrder();
+    const bad = await moveFreeModel(env, "不存在", -1);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, "unknown_model_key");
+
+    invalidateFreeOrder();
+    const reset = await moveFreeModel(env, "", 0);
+    assert.equal(reset.ok, true);
+    assert.equal(reset.reset, true);
+    assert.deepEqual(reset.order, base, "恢复默认必须等于代码顺序");
+    assert.ok(!("dq:model_order_v1" in store), "恢复默认要把覆盖键删掉");
+
+    const broken = { KV: { get: async () => { throw new Error("boom"); }, put: async () => { throw new Error("boom"); }, delete: async () => { throw new Error("boom"); } } };
+    invalidateFreeOrder();
+    const failed = await moveFreeModel(broken, base[0], 1);
+    assert.equal(failed.ok, false, "KV 写不进去必须明确失败，不能假装改好了");
+    assert.equal(failed.code, "kv_write_failed");
+
+    invalidateFreeOrder();
+    const noKv = await moveFreeModel({}, base[0], 1);
+    assert.equal(noKv.ok, false);
+    assert.equal(noKv.code, "kv_not_bound");
+    invalidateFreeOrder();
+  });
+
+  await t("顺序覆盖进链：callModel 用的链第一位跟随 KV", async () => {
+    const store = { "dq:model_order_v1": JSON.stringify(["modelscope-free", "workbuddy-flash"]) };
+    const env = { KV: { get: async (k) => (k in store ? JSON.parse(store[k]) : null) } };
+    invalidateFreeOrder();
+    const chain = applyFreeOrder(buildChain({ WORKBUDDY_API_KEY: "k-0123456789abcdef", MODELSCOPE_API_KEY: "m-0123456789abcdef" }, { freeOnly: true }), await getFreeOrder(env));
+    assert.equal(chain[0].key, "modelscope-free", "覆盖里排第一的必须真的排第一");
+    assert.equal(chain[1].key, "workbuddy-flash");
+    invalidateFreeOrder();
   });
 
 } finally {

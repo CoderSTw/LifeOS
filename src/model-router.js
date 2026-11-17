@@ -163,6 +163,21 @@ const PROVIDERS = {
     baseEnv: "RADEON_API_BASE",
     defaultBase: "https://developer.amd.com.cn/radeon/api/v1"
   },
+  // 本机 OpenAI 兼容网关：WorkBuddy / 千问办公的会员/免费额度，经 Cloudflare Tunnel 暴露为公网 HTTPS。
+  workbuddy: {
+    id: "workbuddy",
+    name: "WorkBuddy 网关（hy4flash）",
+    keyEnv: "WORKBUDDY_API_KEY",
+    baseEnv: "WORKBUDDY_API_BASE",
+    defaultBase: "http://127.0.0.1:57891/v1"
+  },
+  qwen_gw: {
+    id: "qwen_gw",
+    name: "千问办公网关（qwork-auto）",
+    keyEnv: "QWEN_GW_API_KEY",
+    baseEnv: "QWEN_GW_API_BASE",
+    defaultBase: "http://127.0.0.1:8787/v1"
+  },
   deepseek: {
   // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
   nvidia: {
@@ -198,9 +213,30 @@ const PROVIDERS = {
   }
 };
 
-// 免费池：按顺序尝试，任一成功即返回
-// 2026-11-04：扩到六家。顺序 = 稳定性优先（国内直连 > 海外）。
+// 免费池：按顺序尝试，任一成功即返回。
+// 2026-11-17：Owner 指定 WorkBuddy hy4flash 第一、千问 qwork-auto 第二——两条本机会员/免费额度优先消耗。
 export const FREE_CHAIN = [
+  {
+    key: "workbuddy-flash",
+    provider: "workbuddy",
+    model: "hy4flash",
+    label: "WorkBuddy · hy4flash（免费额度）",
+    tier: "free",
+    // 实测仅回 "hi" 也会先输出 reasoning_content，64 token 会被思考吃光导致 content 为空，
+    // 必须按推理模型给足 token（callOnce 的 REASONING_MIN_TOKENS 分支）。默认 300K 上下文。
+    reasoning: true,
+    timeoutMs: 25000
+  },
+  {
+    key: "qwen-gw-auto",
+    provider: "qwen_gw",
+    model: "qwork-auto",
+    label: "千问办公 · qwork-auto（会员免费，强制思考）",
+    tier: "free",
+    // 服务端强制思考、关不掉；实测 64 token 会被思考吃光导致 content 为空，按推理模型给足 token。
+    reasoning: true,
+    timeoutMs: 40000
+  },
   {
     key: "zhipu-free",
     provider: "zhipu",
@@ -226,12 +262,12 @@ export const FREE_CHAIN = [
   {
     key: "openrouter-free",
     provider: "openrouter",
-    model: "openrouter/auto",
-    label: "OpenRouter auto（免费额度）",
+    model: "openrouter/free",
+    label: "OpenRouter 免费路由（兜底）",
     tier: "free",
-    // 注意：openrouter/auto 在 OpenRouter 里的 pricing 是 -1/-1（按实际路由模型计费），
-    // 并不是零成本。这里按需求归入免费池，但它可能产生真实费用，详见 routerStatus().warnings。
-    warning: "openrouter/auto 实际按路由模型计费（pricing=-1），并非免费"
+    // 2026-11-17 官方 API 实测：openrouter/free pricing=0/0（只路由 $0 模型，不产生费用）；
+    // 千万别改回 openrouter/auto——它 pricing=-1/-1，按实际路由模型计费。
+    warning: "免费路由器只路由 $0 模型，不产生费用；但可能排队或 429，只作最后兜底"
   },
   {
     key: "tencent-mimo-free",
@@ -350,7 +386,9 @@ const MODEL_ENV = {
   siliconflow: "SILICONFLOW_MODEL",
   tencent: "TENCENT_MIMO_MODEL",
   radeon: "RADEON_MODEL",
-  radeon_qwen: "RADEON_QWEN_MODEL"
+  radeon_qwen: "RADEON_QWEN_MODEL",
+  workbuddy: "WORKBUDDY_MODEL",
+  qwen_gw: "QWEN_GW_MODEL"
 };
 
 function resolveModel(env, cand) {
@@ -381,6 +419,78 @@ export function buildChain(env, opts) {
   const preferred = resolvePreference(o.prefer);
   const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
   return chain.filter((c) => !!providerConfig(env, c.provider));
+}
+
+// ============================================================
+// 免费池顺序覆盖（设置面板 ↑↓ 用）
+//
+// 口径：代码里的 FREE_CHAIN 顺序是默认值，也是唯一兜底；KV 只存一份 key 列表。
+// 三条硬约束：
+//   1. 覆盖只作用于 FREE_CHAIN 成员，且不跨层挪位置 —— 小任务链、付费链的位置不受影响；
+//   2. KV 里没有、写坏了、读失败，一律回落代码顺序，绝不因为一个覆盖把链打断；
+//   3. 未知 key 直接丢弃，面板改出来的顺序不会因为一次改名而卡死。
+// ============================================================
+
+export const FREE_ORDER_KEY = "dq:model_order_v1";
+const FREE_KEY_SET = new Set(FREE_CHAIN.map((c) => c.key));
+let orderMemo = { ts: 0, keys: null };
+
+export function invalidateFreeOrder() { orderMemo = { ts: 0, keys: null }; }
+
+export async function getFreeOrder(env, ttlMs) {
+  const ttl = ttlMs || 60000;
+  if (!env || !env.KV) return [];
+  if (orderMemo.keys && Date.now() - orderMemo.ts < ttl) return orderMemo.keys;
+  let keys = [];
+  try {
+    const v = await env.KV.get(FREE_ORDER_KEY, "json");
+    if (Array.isArray(v)) keys = v.filter((x) => typeof x === "string" && FREE_KEY_SET.has(x));
+  } catch { keys = []; }
+  orderMemo = { ts: Date.now(), keys };
+  return keys;
+}
+
+// 只重排"属于免费池的那些槽位"：槽位本身的位置不变，SMALL/PAID 的原位次保持不动。
+export function applyFreeOrder(list, orderKeys) {
+  const out = Array.isArray(list) ? list.slice() : [];
+  if (!Array.isArray(orderKeys) || !orderKeys.length) return out;
+  const slots = [];
+  const items = [];
+  out.forEach((c, i) => { if (c && FREE_KEY_SET.has(c.key)) { slots.push(i); items.push(c); } });
+  if (items.length < 2) return out;
+  const rank = new Map(orderKeys.filter((k) => FREE_KEY_SET.has(k)).map((k, i) => [k, i]));
+  const big = Number.MAX_SAFE_INTEGER;
+  items.sort((a, b) => (rank.has(a.key) ? rank.get(a.key) : big) - (rank.has(b.key) ? rank.get(b.key) : big));
+  slots.forEach((pos, i) => { out[pos] = items[i]; });
+  return out;
+}
+
+// 当前生效的免费池顺序（含覆盖），面板与调试都用这一份。
+export function effectiveFreeOrder(orderKeys) {
+  return applyFreeOrder(FREE_CHAIN, orderKeys || []).map((c) => c.key);
+}
+
+// 移动一个模型：dir=-1 上移、dir=+1 下移、dir=0 恢复默认。返回新顺序。
+// 写 KV 失败要如实报错，不能假装改好了（他改完立刻要点下一条验证）。
+export async function moveFreeModel(env, key, dir) {
+  if (!env || !env.KV) return { ok: false, code: "kv_not_bound" };
+  const stored = await getFreeOrder(env);
+  const cur = effectiveFreeOrder(stored);
+  if (Number(dir) === 0) {
+    try { await env.KV.delete(FREE_ORDER_KEY); } catch (e) { return { ok: false, code: "kv_write_failed" }; }
+    invalidateFreeOrder();
+    return { ok: true, order: effectiveFreeOrder([]), reset: true };
+  }
+  if (!FREE_KEY_SET.has(key)) return { ok: false, code: "unknown_model_key" };
+  const step = Number(dir) < 0 ? -1 : 1;
+  const from = cur.indexOf(key);
+  const to = Math.min(cur.length - 1, Math.max(0, from + step));
+  if (from < 0) return { ok: false, code: "unknown_model_key" };
+  if (to === from) return { ok: true, order: cur, from: from + 1, to: from + 1, unchanged: true };
+  cur.splice(to, 0, cur.splice(from, 1)[0]);
+  try { await env.KV.put(FREE_ORDER_KEY, JSON.stringify(cur)); } catch (e) { return { ok: false, code: "kv_write_failed" }; }
+  invalidateFreeOrder();
+  return { ok: true, order: cur, from: from + 1, to: to + 1, moved: key };
 }
 
 // 单次调用。返回 { ok, text, model, provider, label, tier, code, detail, ms }
@@ -478,7 +588,10 @@ async function callOnce(env, cand, args) {
 // 所以 10ms CPU 预算不构成问题；少一个组件、少一份配置、少一类故障。
 export async function callModelStream(env, args) {
   const a = args || {};
-  const chain = buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false });
+  const chain = applyFreeOrder(
+    buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false }),
+    await getFreeOrder(env)
+  );
   for (const cand of chain) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
@@ -512,7 +625,10 @@ export async function callModelStream(env, args) {
 
 export async function callModel(env, args) {
   const a = args || {};
-  const chain = buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly });
+  const chain = applyFreeOrder(
+    buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
+    await getFreeOrder(env)
+  );
 
   if (!chain.length) {
     return {
@@ -668,8 +784,17 @@ export async function listProviderModels(env) {
 
 // 诊断用：对每个已配置通道发一次最小请求，把原始状态/头/体带回来。
 // 只打配置里写死的 baseUrl，不接受外部传入的 URL（避免变成 SSRF 跳板）。
-export async function probeProviders(env) {
-  const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN);
+// scope（第 2 个参数，取自 ?scope=）三种用法：
+//   缺省 / "free" → 只打免费链，绝不给付费通道发请求（对齐"免费失败即暂缓"的硬规则）
+//   "all"        → 明确要把付费链一起打，只有排查付费时才用
+//   "provider:x" 或 "key:x" → 只打匹配的那一条，换 tunnel、改 base 后点对点验收用
+export async function probeProviders(env, scope) {
+  const s = String(scope || "free");
+  let all = s === "all"
+    ? FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN)
+    : FREE_CHAIN.concat(GENERAL_CHAIN);
+  const one = /^(?:provider|key):(.+)$/.exec(s);
+  if (one) all = all.filter((c) => c.provider === one[1] || c.key === one[1]);
   const out = [];
   for (const cand of all) {
     const cfg = providerConfig(env, cand.provider);
@@ -802,7 +927,7 @@ async function quotaOpenRouter(env) {
 
   // 当前用的是 openrouter/free 这类免费模型，不消耗 credits。
   // 这时候余额 0 不该标红——那会让人误以为通道坏了。
-  const usedModel = String(resolveModel(env, { provider: "openrouter", model: "openrouter/auto" }) || "");
+  const usedModel = String(resolveModel(env, { provider: "openrouter", model: "openrouter/free" }) || "");
   const isFreeModel = /free/i.test(usedModel);
 
   return {
@@ -974,7 +1099,8 @@ export async function quotaOne(env, providerId, force) {
 }
 
 // 供 /api/ai-chat 与调试页展示：哪些通道配好了（只报状态，不泄露密钥）
-export function routerStatus(env) {
+export function routerStatus(env, orderKeys) {
+  const ov = Array.isArray(orderKeys) && orderKeys.length ? orderKeys : [];
   const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN);
   const warnings = [];
   for (const c of all) {
@@ -988,7 +1114,7 @@ export function routerStatus(env) {
     }
   }
   return {
-    order: all.map((c) => ({
+    order: applyFreeOrder(all, ov).map((c) => ({
       key: c.key,
       label: c.label,
       tier: c.tier,
@@ -997,6 +1123,7 @@ export function routerStatus(env) {
       configured: !!providerConfig(env, c.provider),
       key_env: PROVIDERS[c.provider] ? PROVIDERS[c.provider].keyEnv : null
     })),
+    order_source: ov.length ? "kv" : "code",
     warnings
   };
 }

@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T10:12Z";
+export const MOBILE_BUILD = "2026-11-17T14:34Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -478,6 +478,11 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:7px;background:var(--ink3)}
 .dot.ok{background:var(--green)}.dot.warn{background:var(--yellow)}.dot.bad{background:var(--red)}
 .dq-block{margin-top:12px}.dq-h{font-size:12px;color:var(--ink3);margin:0 0 4px;letter-spacing:.02em}
+.dq-hero{display:flex;align-items:baseline;gap:8px;padding:10px 0 2px}
+.dq-big{font-size:34px;font-weight:600;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+.dq-cap{font-size:12px;color:var(--ink3)}
+.dq-rank{display:inline-flex;flex:0 0 auto;width:18px;height:18px;align-items:center;justify-content:center;border-radius:6px;background:var(--group);color:var(--ink2);font-size:11px;font-weight:600}
+.dq-rank.top{background:var(--blue);color:#fff}
 .drain-bar{height:6px;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:2px 0 6px}
 .drain-bar i{display:block;height:100%;width:0;background:var(--ink2);transition:width .3s ease}
 .dot.green{background:var(--green)}
@@ -1346,17 +1351,25 @@ dialog.ev-dialog::backdrop{
       </button>
       <div class="fold-body"><div class="fold-inner">
         <p class="subtle" id="dailySummary">今天用免费额度跑了哪些「变准」的活。</p>
-        <button id="dailyRun" class="mini-btn on" type="button">全部跑一次</button>
+        <div class="dq-hero" id="dqHero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">今日免费调用</span></div>
+        <p class="subtle" id="dqHeroNote"></p>
+        <div class="dq-block"><div class="dq-h">模型调用顺序（↑↓ 可调，从上到下依次尝试）</div>
+          <div id="dailyModels"><p class="quiet">展开时加载…</p></div>
+        </div>
+        <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮</button>
         <span id="dailyRunStatus" class="subtle"></span>
-        <div class="dq-block"><div class="dq-h">额度榨干进度（重置前还剩多少没用）</div>
-          <div class="drain-bar"><i id="drainFill"></i></div>
+        <div class="dq-block"><div class="dq-h">昨天/今天榨额度干了什么</div><div id="dailyJobs"><p class="quiet">展开时加载…</p></div></div>
+        <div class="dq-block"><div class="dq-h">额度进度（按单位分开，重置前还剩多少没用）</div>
           <div id="dailyDrain" class="subtle"></div>
         </div>
         <div class="dq-block"><div class="dq-h">等你处理</div><div id="dailyPending"><p class="quiet">展开时加载…</p></div></div>
-        <div class="dq-block"><div class="dq-h">今天跑的任务</div><div id="dailyJobs"><p class="quiet">展开时加载…</p></div></div>
-        <div class="dq-block"><div class="dq-h">免费额度</div><div id="dailyModels"><p class="quiet">展开时加载…</p></div></div>
-        <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
-        <div class="dq-block"><div class="dq-h">今天产出的洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
+        <div class="fold" id="dqMoreFold">
+          <button class="fold-h" type="button" aria-expanded="false"><span>更多（意图复核 · 洞察）</span><span class="caret" aria-hidden="true"></span></button>
+          <div class="fold-body"><div class="fold-inner">
+            <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
+            <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
+          </div></div>
+        </div>
       </div>
       </div>
     </div>
@@ -3375,50 +3388,104 @@ dialog.ev-dialog::backdrop{
   }
 
   // ---------- 每日额度：今天榨了多少免费额度、跑了哪些任务 ----------
-  function dqStatus(zh) {
-    return { ok: 'ok', partial: '部分', skipped: '跳过', error: '失败' }[zh] || zh;
-  }
   function loadDaily() {
     if (!activeKey) return;
     api('/m/api/daily/status').then(function (d) {
       d = d || {};
       var sum = $('dailySummary');
+      var totals = d.totals || {};
       if (sum) sum.textContent = d.ran_today
-        ? ('今天：' + (d.summary || '') + '（调用 ' + ((d.totals && d.totals.calls) || 0) + ' 次，写派生 ' + ((d.totals && d.totals.rows) || 0) + ' 条）')
-        : '今天还没自动跑过点「跑一次」，或等明早 06:00 自动跑。' + (d.summary ? ' ' + d.summary : '');
+        ? ('自动批处理今天已运行 · 累计调用 ' + (totals.calls || 0) + ' 次、写派生 ' + (totals.rows || 0) + ' 条')
+        : '等明早 06:00 自动跑，或点下面的按钮手动跑一轮。';
+      // 主指标：今天用免费额度替代了多少次调用（真实全天汇总，不是最近 40 行）。
+      var big = $('dqBig'), cap = $('dqCap'), note = $('dqHeroNote');
+      var calls = totals.calls || 0;
+      if (big) big.textContent = String(calls);
+      if (cap) cap.textContent = '次免费模型调用（今天）';
+      if (note) {
+        if (!d.ran_today) note.textContent = '今天还没跑；跑起来后这里显示用免费额度做了多少事。';
+        else if (totals.skipped_runs > 0 && !calls) note.textContent = '今天各任务检查过，但提纯层已榨完、暂无新活——这是好事，说明档案已整理干净；调用会在有新素材时自动发生。';
+        else note.textContent = '省钱口径：这些调用走了免费/会员额度，未花 Qoder Credits；付费模型一次都没动。';
+      }
+      // 主区：模型调用顺序（编号 + 状态 + 名称 + 额度剩余），打开第一眼就看到。
+      function moveModel(key, dir) {
+        api('/m/api/daily/order', { method: 'POST', body: JSON.stringify({ key: key, dir: dir }) })
+          .then(function () { loadDaily(); })
+          .catch(function (e) { setConn('顺序没改动：' + ((e && e.message) || e)); });
+      }
+      var mb = $('dailyModels');
+      if (mb) {
+        mb.textContent = '';
+        var models = d.model_order && d.model_order.length ? d.model_order : (d.models || []);
+        if (!models.length) mb.appendChild(el('p', 'quiet', '还没有可用的免费模型。'));
+        models.forEach(function (m, i) {
+          var r = el('div', 'krow');
+          var rank = el('span', 'dq-rank' + (i < 2 ? ' top' : ''), String(i + 1));
+          r.appendChild(rank);
+          r.appendChild(el('span', 'dot ' + (m.state === 'exhausted' ? 'bad' : m.state === 'unconfigured' ? 'pending' : m.state === 'limited' ? 'warn' : 'ok')));
+          var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || (m.configured === false ? '未配置' : '可用')));
+          r.appendChild(el('span', 'kmain', lab));
+          r.appendChild(el('span', 'knum', m.reset_text || ''));
+          var up = el('button', 'mini-btn', '↑');
+          var dn = el('button', 'mini-btn', '↓');
+          up.type = 'button'; dn.type = 'button';
+          up.setAttribute('aria-label', '把 ' + m.display + ' 上移一位');
+          dn.setAttribute('aria-label', '把 ' + m.display + ' 下移一位');
+          up.onclick = function () { moveModel(m.key, -1); };
+          dn.onclick = function () { moveModel(m.key, 1); };
+          r.appendChild(up); r.appendChild(dn);
+          mb.appendChild(r);
+        });
+        if (models.length) {
+          var rst = el('button', 'mini-btn', '恢复默认顺序');
+          rst.type = 'button';
+          rst.onclick = function () { moveModel('', 0); };
+          mb.appendChild(rst);
+        }
+        mb.appendChild(el('p', 'subtle', '顺序说明：从上到下依次尝试，第一个成功的就用它；前面额度用完或失败才轮到下一个。↑↓ 可调整顺序，立即生效；WorkBuddy、千问是本机免费/会员额度，需电脑和网关开着。'));
+      }
       var jb = $('dailyJobs');
       if (jb) {
         jb.textContent = '';
-        var jobs = d.jobs || [];
-        if (!jobs.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
-        jobs.forEach(function (j) {
+        // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
+        var js = d.job_summary || [];
+        if (!js.length) js = (d.jobs || []).map(function (j) { return { job: j.job, calls: j.calls || 0, rows: j.rows_written || 0, ok_runs: j.status === 'ok' || j.status === 'partial' ? 1 : 0, skipped_runs: j.status === 'skipped' ? 1 : 0 }; });
+        if (!js.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
+        js.forEach(function (j) {
+          var did = (j.calls || 0) + (j.rows || 0);
           var r = el('div', 'krow');
-          r.appendChild(el('span', 'dot ' + (j.status === 'error' ? 'bad' : j.status === 'partial' ? 'warn' : 'ok')));
-          r.appendChild(el('span', 'kmain', j.job));
-          r.appendChild(el('span', 'knum', dqStatus(j.status) + ' · ' + (j.calls || 0) + ' 次' + (j.rows_written ? ' · 写 ' + j.rows_written : '')));
+          r.appendChild(el('span', 'dot ' + (did > 0 ? 'ok' : 'pending')));
+          r.appendChild(el('span', 'kmain', jobNames[j.job] || j.job));
+          r.appendChild(el('span', 'knum', did > 0
+            ? ('调用 ' + (j.calls || 0) + ' · 产出 ' + (j.rows || 0))
+            : ('已检查 · 暂无新活')));
           jb.appendChild(r);
         });
+        if (js.length) jb.appendChild(el('p', 'subtle', '“暂无新活”= 该任务检查过、没有符合条件的新素材，不花额度；有新档案或新记录时会自动开跑。'));
       }
-      // 榨干进度：把有日限额的池子加总，给一条进度条 + 每个池子的「已用/上限」。
+      // 榨干进度：单位分组，一条进度只代表一种单位的一个池子；共享池上限只算一次。
       var dr = d.drain || {};
-      var fill = $('drainFill');
-      var pct = dr.limit > 0 ? Math.min(100, Math.round((dr.used / dr.limit) * 100)) : 0;
-      if (fill) fill.style.width = pct + '%';
+      var groups = dr.groups || [];
       var db = $('dailyDrain');
       if (db) {
         db.textContent = '';
-        if (dr.pools && dr.pools.length) {
-          db.appendChild(el('p', 'subtle', '总体已用 ' + dr.used + ' / ' + dr.limit + '（' + pct + '%）· 到点重置前还剩 ' + Math.max(0, dr.limit - dr.used) + ' 次没用'));
-          dr.pools.forEach(function (p) {
+        if (!groups.length) db.appendChild(el('p', 'quiet', '今天没有带日限额的池子。'));
+        groups.forEach(function (g) {
+          var bar = el('div', 'drain-bar');
+          var i = el('i');
+          i.style.width = g.pct + '%';
+          bar.appendChild(i);
+          db.appendChild(bar);
+          db.appendChild(el('p', 'subtle', g.unit + ' 池 已用 ' + g.used + ' / ' + g.limit + '（' + g.pct + '%）· 还剩 ' + g.remaining + (g.shared ? ' · 多模型共享同一份额度' : '')));
+          (g.pools || []).forEach(function (p) {
             var r = el('div', 'krow');
             r.appendChild(el('span', 'dot ' + (p.remaining <= 0 ? 'bad' : p.remaining <= p.limit * 0.1 ? 'ok' : 'warn')));
             r.appendChild(el('span', 'kmain', p.display));
-            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + (p.unit || '次') + (p.reset ? ' · ' + p.reset : '')));
+            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + (p.reset ? ' · ' + p.reset : '')));
             db.appendChild(r);
           });
-        } else {
-          db.appendChild(el('p', 'quiet', '今天没有带日限额的池子。'));
-        }
+        });
       }
       var pb = $('dailyPending');
       if (pb) {
@@ -3427,18 +3494,6 @@ dialog.ev-dialog::backdrop{
         if (!pn && !gn) pb.appendChild(el('p', 'quiet', '没有等你处理的。'));
         if (pn) pb.appendChild(el('p', 'subtle', '· 小抄候选待采纳 ' + pn + ' 条 —— 去「一页小抄」看'));
         if (gn) pb.appendChild(el('p', 'subtle', '· 想问你的事 ' + gn + ' 件 —— 去「今天」页回答'));
-      }
-      var mb = $('dailyModels');
-      if (mb) {
-        mb.textContent = '';
-        (d.models || []).forEach(function (m) {
-          var r = el('div', 'krow');
-          r.appendChild(el('span', 'dot ' + (m.state === 'exhausted' ? 'bad' : m.state === 'limited' ? 'warn' : 'ok')));
-          var lab = m.display + (m.limit ? ('：' + m.used + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || '可用'));
-          r.appendChild(el('span', 'kmain', lab));
-          r.appendChild(el('span', 'knum', m.reset_text || ''));
-          mb.appendChild(r);
-        });
       }
       var ib = $('dailyIntent');
       if (ib) {

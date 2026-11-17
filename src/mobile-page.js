@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T07:05Z";
+export const MOBILE_BUILD = "2026-11-17T07:40Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -124,7 +124,9 @@ body{
   font-size:12.5px;color:var(--ink3);line-height:1.5;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
 }
-.meta{font-size:11px;color:var(--ink3);margin-top:8px}
+.meta{font-size:11px;color:var(--ink3);margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.meta .und{margin:0;gap:5px}
+.meta .und-tag{padding:2px 9px;font-size:11px;line-height:1.45}
 /* 等待中的三点动画 */
 .detail-more{margin-top:6px;border-left:2px solid var(--line);padding-left:10px}
 .detail-more summary{cursor:pointer;color:var(--ink3);font-size:13px;list-style:none}
@@ -257,7 +259,7 @@ body{
   display:flex;align-items:center;justify-content:center;padding:0;
 }
 .send svg{width:16px;height:16px;display:block;transform:none}
-.send:disabled{background:var(--soft);color:var(--ink3);cursor:default}
+.send:disabled{background:var(--card);color:var(--ink3);cursor:default}
 /* 抽屉 */
 .scrim{
   position:fixed;inset:0;background:rgba(20,22,28,.28);opacity:0;pointer-events:none;
@@ -278,6 +280,8 @@ body{
 /* 设置抽屉：滑入覆盖（不再缩放/平移主页，避免四周缝隙和投影被状态栏采样出灰边）。
    右滑手势可跟手拖拽，松手按速度吸附。 */
 :root{--set-w:min(78vw,300px)}
+/* 控件面色：页面底已定为纯白，控件必须自带 1–3% 微明度才看得见（Owner 2026-11-17 真机外屏反馈） */
+:root{--btn-face:#F6F7F9;--btn-rim:#E6E9EF;--field-face:#EDEFF2}
 #app{
   position:relative;height:100%;display:flex;flex-direction:row;
   background:var(--bg);transform-origin:0 50%;
@@ -675,6 +679,7 @@ body{background:var(--bg)}
     --ink:#E9EBF0; --ink2:#A7AEBC; --ink3:#6F7787;
     --line:rgba(255,255,255,.075); --soft:#232833;
     --group:#15181F; --sub:#1E222B;
+    --btn-face:#22262F; --btn-rim:rgba(255,255,255,.10); --field-face:#20252F;
   }
   body{font-weight:300}
   body.set-open{background:#0B0D11}
@@ -957,7 +962,8 @@ html{interpolate-size:allow-keywords}
 }
 .composer{
   display:flex;align-items:flex-end;gap:6px;
-  background:var(--card);border:0;box-shadow:none;border-radius:24px;
+  /* 页面底是纯白，输入条必须比底深一档才看得出来；不加描边、不加阴影 */
+  background:var(--field-face);border:0;box-shadow:none;border-radius:24px;
   padding:3px 4px 3px 10px;
 }
 #input{
@@ -971,10 +977,13 @@ html{interpolate-size:allow-keywords}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
-  background:color-mix(in srgb,var(--card) 72%,transparent);border-color:var(--glass-lo);
+  /* 纯白底上 backdrop-filter 照不出东西（真机已验证）：面用 1–3% 微明度 + 细边 + 高光 + 投影，
+     聊天内容压到后面时 blur 才会显出玻璃感 */
+  background:var(--btn-face);border:1px solid var(--btn-rim);
   -webkit-backdrop-filter:saturate(180%) blur(18px);backdrop-filter:saturate(180%) blur(18px);
-  box-shadow:inset 0 1px 0 var(--glass-hi),0 4px 14px rgba(20,22,28,.10);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.85),inset 0 -1px 0 rgba(20,22,28,.04),0 6px 16px rgba(20,22,28,.12);
 }
+@media (prefers-color-scheme:dark){.rail-btn{box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 -1px 0 rgba(0,0,0,.4),0 6px 16px rgba(0,0,0,.5)}}
 /* 键盘弹出：底部安全区已经在键盘后面，收回去贴键盘上沿；输入框最多四行，剩下的还给内容 */
 body.kbd-open .dock{padding-bottom:6px}
 body.kbd-open #input{max-height:88px}
@@ -1970,7 +1979,8 @@ dialog.ev-dialog::backdrop{
         if (uinfo.cls === 'record') { undSubtypes(); } else { undIntents(); }
       });
       und.appendChild(tag);
-      b.appendChild(und);
+      // 标签不再压在正文上方：改挂到下面「模型 · 免费 · 复制」同一行（Owner 2026-11-17）
+      b.__und = und;
     }
 
     var body = el('div');
@@ -2057,10 +2067,11 @@ dialog.ev-dialog::backdrop{
     // 复制不再单独占一行，挂在模型名/耗时同一行的末尾
     if (meta || text) {
       var metaRow = el('div', 'meta');
+      if (b.__und) metaRow.appendChild(b.__und);
       if (meta) metaRow.appendChild(document.createTextNode(meta + ' · '));
       metaRow.appendChild(cp);
       b.appendChild(metaRow);
-    }
+    } else if (b.__und) { b.appendChild(b.__und); }
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;

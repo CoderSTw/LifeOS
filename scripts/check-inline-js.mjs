@@ -20,13 +20,16 @@ const need = ["精确到日", "armDeleteEvent", "danger-soft", "min-width:700px"
   "backdrop-filter:saturate(180%) blur(22px)", "--safe-t:env(safe-area-inset-top",
   "dialog.ev-dialog[open]", 'datalist id="catList"', "body.kbd-open .dock",
   "#input:focus{outline:none;box-shadow:none", "min-height:30px;outline:none",
-  "--btn-face:rgba(255,255,255,0)", "blur(26px) brightness(1.05)", "inset 0 1px 1px var(--btn-hi),var(--btn-sh)"];
+  "--btn-face:rgba(255,255,255,0)", "blur(26px) brightness(1.05)", "inset 0 1px 1px var(--btn-hi),var(--btn-sh)",
+  "--wide-left:clamp(300px,39%,340px)", "body.posture-wide .tpage{", 'id="wideSet"',
+  "body.posture-wide.set-open #app{transform:none!important;filter:none!important}"];
 const gone = ["duoHint", 'id="today"', "todayItems", "loadToday", "dh-tx",
   "tabbar", "tab-btn", "tabToday", "tabExercise", "tabSettings", "--tab-h",
   "--btn-face:#F6F7F9", "--btn-rim:rgba(255,255,255,.62)", "0 6px 18px rgba(20,22,28",
   "--btn-face:rgba(120,132,152", "saturate(160%) blur(10px)",
   "--btn-face:rgba(255,255,255,.62)", "backdrop-filter:blur(8px)",
-  "--btn-face:rgba(255,255,255,.28)", "backdrop-filter:blur(18px)"];
+  "--btn-face:rgba(255,255,255,.28)", "backdrop-filter:blur(18px)",
+  "exStrip", "ex-strip", "exHint", "exStripOpen", "body.posture-wide .scrim{display:none}"];
 const missing = need.filter((k) => !MOBILE_HTML.includes(k));
 const stillThere = gone.filter((k) => MOBILE_HTML.includes(k));
 console.log("build " + MOBILE_BUILD + "，内联脚本 " + blocks.length + " 段（最大 " + sizes[maxI] + " 字节），语法 " + (bad ? bad + " 段失败" : "全部 OK"));

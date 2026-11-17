@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T09:34Z";
+export const MOBILE_BUILD = "2026-11-17T10:12Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -371,18 +371,34 @@ body.posture-cover .drawer.left:not(.on){box-shadow:none}
 body.posture-cover .drawer.left.on{transform:translateX(0)}
 body.posture-cover .drawer-h{flex-direction:row}/* 外屏抽屉标题栏：不倒序——"设置"在左、关闭在右 */
 body.posture-cover.set-open #app{transform:scale(.94)}
-/* ---- 内屏横屏 / 大窗：常驻左侧栏，推入与手势退场 ---- */
-body.posture-wide #app{margin-left:300px;transform:none!important;border-radius:0!important;box-shadow:none!important}
+/* ---- 内屏横屏 / 大窗：左列＝今天页（常驻），右侧＝对话首页；设置改为浮层抽屉 ---- */
+/* 列宽参照：iPad 分屏侧栏默认 320pt、HIG 侧栏不低于 320pt；实测今天列 300–360px 均无溢出，
+   引号 3 行、健康行 2 行。取 39% → 818 宽时 319px（贴住 320pt 惯例），对话列留 499px ≈ 31 个汉字一行；
+   窗口再宽也只到 340px 封顶，窄到 700px 时兜底 300px。 */
+body.posture-wide{--wide-left:clamp(300px,39%,340px)}
+body.posture-wide #app{margin-left:var(--wide-left);transform:none!important;border-radius:0!important;box-shadow:none!important}
 body.posture-wide .rail{display:none}
-body.posture-wide .scrim{display:none}
-body.posture-wide .drawer.left{
-  transform:none;width:300px;max-width:300px;box-shadow:none;
-  border-right:1px solid var(--line);z-index:10;
+/* 今天列：常驻左侧，圆形展开/收回只在折叠态用，这里一律关掉动画与裁剪 */
+body.posture-wide .tpage{
+  position:fixed;left:0;top:0;bottom:0;right:auto;width:var(--wide-left);z-index:10;
+  visibility:visible;clip-path:none;transform:none;transition:none;
+  background:var(--bg);border-right:1px solid var(--line);
+  padding-top:calc(env(safe-area-inset-top,0px) + var(--safe-t));
 }
-body.posture-wide #setClose{display:none}
+body.posture-wide .tpage .tpage-top,body.posture-wide .tpage .tpage-scroll{opacity:1;transform:none}
+body.posture-wide .tpage-h{display:flex}
+body.posture-wide .tpage-scroll{padding-bottom:calc(16px + var(--safe-b))}
+/* 设置：横屏下不再是常驻栏，回到可开可关的浮层抽屉 */
+body.posture-wide .drawer.left{
+  transform:translateX(-102%);width:var(--set-w);max-width:360px;z-index:60;
+  border-right:1px solid var(--line);box-shadow:0 12px 40px rgba(20,22,28,.18);
+}
+body.posture-wide .drawer.left.on{transform:translateX(0)}
+/* 横屏开设置：右栏不缩放不虚化（scale/blur 是外屏推入专用），否则 fixed 今天列会被祖先 transform 拽偏 */
+body.posture-wide.set-open #app{transform:none!important;filter:none!important}
 body.posture-wide .main-col{max-width:760px;margin:0 auto}
 /* ---- 可读行宽：任何姿态下内容不满铺 ---- */
-#chat,.ex-strip{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
+#chat{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
 .composer{max-width:760px;margin-left:auto;margin-right:auto}
 .drawer.on{transform:translateX(0)}
 .drawer-h{
@@ -720,16 +736,6 @@ body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth,body:n
 @keyframes expop{0%{scale:1}40%{scale:1.14}100%{scale:1}}
 #btnExercise.celebrate{animation:excheer .6s ease}
 @keyframes excheer{0%{transform:scale(1)}35%{transform:scale(1.18)}70%{transform:scale(.96)}100%{transform:scale(1)}}
-.ex-strip{display:flex;align-items:center;gap:10px;padding:2px 20px 8px;flex-wrap:wrap}
-.ex-strip[hidden]{display:none}
-body.posture-cover .ex-strip{display:none}
-.ex-strip-btns{display:flex;gap:10px;align-items:center}
-.ex-strip-btns[hidden]{display:none}
-.ex-strip-done{display:flex;align-items:center;gap:6px;background:none;border:0;padding:0;color:var(--ink3);font-size:12.5px;cursor:pointer}
-.ex-strip-done[hidden]{display:none}
-.ex-strip-done b{color:var(--blue);font-weight:600}
-.ex-hint{font-size:12px;color:var(--ink3)}
-.ex-hint[hidden]{display:none}
 
 /* ===== 今天页（2026-11-13，只增加，不改主页） ===== */
 #btnToday{display:none}
@@ -758,6 +764,8 @@ body.today-open .top{display:none}
 #tRipple.run{opacity:1}
 .tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:4px 16px calc(30px + var(--safe-b))}
 /* 顶部名言：不做卡片，直接当页首大字号（iOS 的 title 层级） */
+.tpage-h{display:none;align-items:center;justify-content:space-between;flex:0 0 auto;padding:6px 10px 2px 14px}
+.tpage-t{font-size:15px;font-weight:600;color:var(--ink2);letter-spacing:.2px}
 .thero{display:block;padding:12px 4px 20px}
 .thero-row{display:flex;align-items:flex-start;gap:10px}
 .tquote{flex:1;min-width:0;font-size:17px;color:var(--ink);font-weight:600;line-height:1.55;letter-spacing:.1px;text-wrap:pretty}
@@ -1019,25 +1027,6 @@ dialog.ev-dialog::backdrop{
 <div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
 
-<div id="exStrip" class="ex-strip" hidden>
-  <div id="exStripBtns" class="ex-strip-btns">
-    <button class="ex-btn" type="button" data-kind="pushup" aria-label="俯卧撑" title="俯卧撑">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="10" r="1.8"/><path d="M6.6 10.9 15.5 13.2M8.2 11.4V18M15.5 13.2 17.8 18M2.5 18h19"/></svg>
-      <span class="ex-n" hidden></span>
-    </button>
-    <button class="ex-btn" type="button" data-kind="squat" aria-label="深蹲" title="深蹲">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.2" cy="4.6" r="1.8"/><path d="M12.5 6.6 10 11M10 11h4.6M14.6 11 14 18M11.6 8.2 15.2 9.6M3 18h18"/></svg>
-      <span class="ex-n" hidden></span>
-    </button>
-    <button class="ex-btn" type="button" data-kind="highknee" aria-label="高抬腿" title="高抬腿">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.3" r="1.8"/><path d="M12 6.3v5.5M12 11.8 11 18M12 11.8h3.6l-.5 3.4M12 8.4 9.2 10.2M12 8.4l2.6-1.6M3.5 18h17"/></svg>
-      <span class="ex-n" hidden></span>
-    </button>
-  </div>
-  <span id="exHint" class="ex-hint">今天动一下，1 个就算</span>
-  <button id="exStripDone" class="ex-strip-done" type="button" hidden>✓ <b id="exStripDoneText"></b><span id="exStripStreak"></span></button>
-</div>
-
 <main id="chat" class="chat">
   <div id="empty" class="empty">
     <svg class="brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
@@ -1065,6 +1054,12 @@ dialog.ev-dialog::backdrop{
 </div>
 
 <section id="tpage" class="tpage" aria-hidden="true">
+  <div class="tpage-h">
+    <span class="tpage-t">今天</span>
+    <button id="wideSet" class="icon" type="button" aria-label="设置" title="设置">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h8M18 7h2M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.3"/><circle cx="9.4" cy="17" r="2.3"/></svg>
+    </button>
+  </div>
   <div class="tpage-scroll" id="tpageScroll">
     <div class="thero">
       <div class="thero-row">
@@ -1647,7 +1642,6 @@ dialog.ev-dialog::backdrop{
     clearDragStyles();
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
-    if (posture() === 'wide') return;   // 内屏横屏：常驻侧栏，无遮罩无推入
     // 设置抽屉不用遮罩：不加深色层，关闭时就不会"遮罩翻深"闪一下；点外部关闭由按钮/手势承担
     if (d === setDrawer) { document.body.classList.add('set-open'); return; }
     scrim.classList.add('on');
@@ -1664,6 +1658,7 @@ dialog.ev-dialog::backdrop{
   }
   scrim.addEventListener('click', closeDrawers);
   $('taskClose').addEventListener('click', closeDrawers);
+  $('wideSet').addEventListener('click', function () { openDrawer(setDrawer); });
   $('setClose').addEventListener('click', closeDrawers);
 
   // ---------- 姿态：narrow 窄屏 / cover 外屏 / wide 内屏横屏 ----------
@@ -1700,8 +1695,27 @@ dialog.ev-dialog::backdrop{
     lastPosture = p;
     document.body.classList.toggle('posture-cover', p === 'cover');
     document.body.classList.toggle('posture-wide', p === 'wide');
-    if (p === 'wide') { closeDrawers(); setDrawer.setAttribute('aria-hidden', 'false'); }
-    else if (!setDrawer.classList.contains('on')) setDrawer.setAttribute('aria-hidden', 'true');
+    // 注意：applyPosture 在初始化时就会跑，那时 var tpage（第 4400 行附近）还没赋值，
+    // 所以这里必须就地取元素，不能引用那个变量——引用过一次的后果是整屏空白。
+    var tp = document.getElementById('tpage');
+    if (p === 'wide') {
+      // 左列固定是今天页：清掉圆形展开留下的内联样式，直接常驻显示
+      closeDrawers();
+      if (tp) {
+        tp.style.clipPath = ''; tp.style.transition = '';
+        tp.classList.add('on');
+        tp.setAttribute('aria-hidden', 'false');
+      }
+      tLoad();
+    } else {
+      // 回到外屏/内屏竖：今天页恢复"按需覆盖"，不残留横屏的常驻状态
+      if (tp) {
+        tp.style.clipPath = ''; tp.style.transition = '';
+        tp.classList.remove('on');
+        tp.setAttribute('aria-hidden', 'true');
+      }
+      if (!setDrawer.classList.contains('on')) setDrawer.setAttribute('aria-hidden', 'true');
+    }
     exRender();
   }
   // 姿态只在窗口尺寸真正变化时重算：iOS 工具栏收放 / 旋转 / 分屏 / 缩放。
@@ -3660,7 +3674,7 @@ dialog.ev-dialog::backdrop{
   }
   /* EX_SRC_END */
   var exSt = exNewState();
-  var exTimer = 0, exRetry = 0, exStripOpen = false;
+  var exTimer = 0, exRetry = 0;
 
   function exRender() {
     if (!exSt) return; // applyPosture 首次调用时状态还没初始化
@@ -3675,15 +3689,6 @@ dialog.ev-dialog::backdrop{
       var badge = b.querySelector('.ex-n');
       if (badge) { badge.textContent = n > 0 ? String(n) : ''; badge.hidden = n <= 0; }
     });
-    // 今天区图标行：只在非外屏姿态出现；达标后收成 ✓ 一行，点它可展开加练
-    $('exStrip').hidden = !activeKey || posture() === 'cover';
-    $('exStripBtns').hidden = exSt.done && !exStripOpen;
-    $('exHint').hidden = exSt.done;
-    $('exStripDone').hidden = !exSt.done;
-    if (exSt.done) {
-      $('exStripDoneText').textContent = exSummaryText(exSt) || ('共 ' + total + ' 次');
-      $('exStripStreak').textContent = exSt.streak > 0 ? (' · 连续 ' + exSt.streak + ' 天') : '';
-    }
     var hl = $('healthExLine');
     if (hl) hl.textContent = '运动：' + (exSt.done
       ? (exSummaryText(exSt) + ' · 连续 ' + exSt.streak + ' 天')
@@ -3788,10 +3793,6 @@ dialog.ev-dialog::backdrop{
   // 刷新按钮（App 里没有地址栏/下拉刷新，用它手动刷新取最新）
   var btnRefresh = $('btnRefresh');
   if (btnRefresh) btnRefresh.addEventListener('click', function () { location.reload(); });
-  $('exStripDone').addEventListener('click', function () {
-    exStripOpen = !exStripOpen;
-    exRender();
-  });
   // ---------- 今日成本：只留一行，和模型额度同一个面板 ----------
   function loadCost() {
     var box = $('costBox'); box.textContent = '';

@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-16T11:20Z";
+export const MOBILE_BUILD = "2026-11-16T12:05Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -860,6 +860,45 @@ button.tsec-h:active{opacity:.7}
 .ev-src .sd{color:var(--ink3)}
 .ev-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
 .ev-tag{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:6px;padding:2px 9px;line-height:1.5}
+/* ── 事件详情弹窗（只作用于 #eventModal，不动其他弹窗）──
+   两处必须记住的坑：
+   1) .modal-body 全局是 white-space:pre-wrap，块之间的换行符会各渲染成一条约 23px 的真空行，
+      板块看着就"空一大块"；这里覆盖成 normal，间距完全由文本自身决定。
+   2) .btn 自带 margin-top:12px，在 flex 的 modal-foot 里会把按钮往下顶，需归零。 */
+#eventModal{padding:10px}
+#eventModal .modal-card{max-width:660px;max-height:min(92vh,880px);position:relative}
+#eventModal .modal-h{position:absolute;top:0;right:0;height:auto;padding:8px;border:0;background:none;z-index:2}
+#eventModal .modal-h .icon{width:30px;height:30px;border-radius:50%;background:var(--soft);font-size:15px}
+#eventModal .modal-body{white-space:normal;padding:14px 18px 2px}
+#eventModal .modal-foot{margin-top:12px;padding:10px 14px}
+#eventModal .modal-foot .btn{margin-top:0}
+/* .btn 自带 width:100%，在 flex 行里会把 flex-basis 撑满整行、把「确认」挤到第二行，
+   所以删除键必须显式 width:auto */
+#eventModal .modal-foot .btn:first-child{flex:0 0 auto;width:auto;padding:11px 18px}
+/* 二次确认态：浅红底加深成实红底白字，明确"再点就真删了" */
+#eventModal .modal-foot .btn.armed{background:#A44A4A;color:#fff}
+.ev-when{font-size:14px;gap:7px}
+/* 首行右侧给浮在卡上的 ✕ 留位，长日期不会被压住 */
+#eventModal .ev-when{padding-right:52px}
+.ev-prec{font-size:11px;border:0;background:var(--soft);color:var(--ink3);padding:2px 9px;line-height:1.5}
+.ev-sum{font-size:19px;line-height:1.45;margin-top:4px}
+.ev-note{font-size:13.5px;line-height:1.7;margin-top:7px}
+/* 证据来源：改成贴着内容的浅底块，不再用"分割线 + 大 margin"堆出空洞 */
+.ev-evi{margin-top:11px;padding:9px 12px;border-top:0;background:var(--soft);border-radius:12px}
+.ev-evi-h{margin-bottom:4px}
+.ev-src{gap:6px;padding:1px 0;font-size:12.5px;line-height:1.6}
+.ev-tags{margin-top:10px}
+.ev-tags:empty{display:none}
+/* 外屏/大屏：字随窗口一起放大，不是把小卡片居中挂着 */
+@media (min-width:700px){
+  #eventModal .modal-body{padding:16px 22px 2px}
+  .ev-when{font-size:15px}
+  .ev-sum{font-size:21px}
+  .ev-note{font-size:15px;line-height:1.75}
+  .ev-src{font-size:14px}
+  .ev-evi-h{font-size:11.5px}
+  .ev-tag{font-size:12px}
+}
 .tstate{font-size:12px;color:var(--ink3);margin-top:6px}
 .idea{display:flex;align-items:baseline;gap:10px;padding:9px 0}
 .idea:first-child{padding-top:0}
@@ -1178,9 +1217,9 @@ html{interpolate-size:allow-keywords}
   </div>
 </div>
 
-<div id="eventModal" class="modal" aria-hidden="true">
+<div id="eventModal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-label="事件详情">
   <div class="modal-card">
-    <div class="modal-h"><span>事件详情</span><button id="eventModalClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-h"><button id="eventModalClose" class="icon" type="button" aria-label="关闭">✕</button></div>
     <div class="modal-body">
       <div class="ev-when"><span id="evDate"></span><span class="ev-prec" id="evPrec"></span></div>
       <div class="ev-sum" id="evSummary"></div>
@@ -1189,7 +1228,7 @@ html{interpolate-size:allow-keywords}
       <div class="ev-tags" id="evTags"></div>
     </div>
     <div class="modal-foot">
-      <button id="evDel" class="btn ghost" type="button">删除</button>
+      <button id="evDel" class="btn danger-soft" type="button">删除这条</button>
       <button id="evConfirm" class="btn" type="button">确认这条</button>
     </div>
   </div>
@@ -4538,7 +4577,7 @@ html{interpolate-size:allow-keywords}
     return row;
   }
   var evCurrent = null;
-  function evPrecLabel(p) { return { day: '到日', month: '到月', year: '到年', approx: '约', unknown: '待核' }[p] || ''; }
+  function evPrecLabel(p) { return { day: '精确到日', month: '精确到月', year: '精确到年', approx: '大致年份', unknown: '日期待核' }[p] || ''; }
   function evGrade(g) { return { A: '强证据', B: '中证据', C: '单源' }[g] || ''; }
   function evNoteBody(e) {
     var n = String(e.notes || '').replace(/\s+/g, ' ').replace(/\*\*/g, '').trim();
@@ -4577,7 +4616,22 @@ html{interpolate-size:allow-keywords}
   function closeEventDetail() {
     var modal = $('eventModal');
     if (modal) { modal.classList.remove('on'); modal.setAttribute('aria-hidden', 'true'); }
+    evDelReset();
     evCurrent = null;
+  }
+  // 删除不可恢复（status=archived，界面上回不来）：第一次点只把按钮变成「确定删除？」，
+  // 4 秒内再点一次才真删。不用系统 confirm，样式跟弹窗一致。
+  var evDelTimer = null;
+  function evDelReset() {
+    var b = $('evDel'); if (!b) return;
+    b.classList.remove('armed'); b.textContent = '删除这条';
+    if (evDelTimer) { clearTimeout(evDelTimer); evDelTimer = null; }
+  }
+  function armDeleteEvent() {
+    var b = $('evDel'); if (!b) return;
+    if (b.classList.contains('armed')) { evDelReset(); decideEvent('delete'); return; }
+    b.classList.add('armed'); b.textContent = '确定删除？';
+    evDelTimer = setTimeout(evDelReset, 4000);
   }
   function decideEvent(action) {
     var e = evCurrent;
@@ -4595,7 +4649,7 @@ html{interpolate-size:allow-keywords}
     var m = $('eventModal'); if (!m) return;
     var c = $('eventModalClose'); if (c) c.onclick = closeEventDetail;
     var y = $('evConfirm'); if (y) y.onclick = function () { decideEvent('confirm'); };
-    var d = $('evDel'); if (d) d.onclick = function () { decideEvent('delete'); };
+    var d = $('evDel'); if (d) d.onclick = function () { armDeleteEvent(); };
     m.addEventListener('click', function (ev) { if (ev.target === m) closeEventDetail(); });
   })();
   function tComplete(item, row) {

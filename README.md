@@ -87,6 +87,7 @@ python Phase4/tools/d1q.py "SELECT COUNT(*) n FROM lifeos_event"
 | `云端任务与操作追溯规范.md` | 任务表、变更表、双向反查 |
 | `云端数据权威性与冲突处理规范.md` | 冲突不裁决原则 |
 | `AI Agent 权限与操作规范.md` | Agent 能做什么、不能做什么 |
+| `UI设计规范.md` | 界面材质与控件规矩（v1.0）：iOS 27 玻璃只上功能层、原生控件优先清单 + Safari 实测支持版本、安全区与 Duo 外屏、验收清单 |
 
 ### 本轮交付（2026-10-31）
 

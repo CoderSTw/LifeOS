@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-17T06:20Z";
+export const MOBILE_BUILD = "2026-11-17T07:05Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -311,7 +311,8 @@ body.posture-cover .main-col{flex:1 1 100%;max-width:100%}
 @media (min-width:600px){body.posture-cover .tpage-scroll{padding-top:calc(env(safe-area-inset-top,0px) + 54px)}}
 /* 操作轨改为右下角竖排浮层：贴在输入框上方、靠右，不占内容宽度 */
 body.posture-cover .rail{
-  position:absolute;right:16px;bottom:calc(80px + var(--safe-b));z-index:15;
+  /* 输入条改矮（74→48）后跟着下移，三键重新贴住输入条上方，不再空出 32px */
+  position:absolute;right:12px;bottom:calc(52px + var(--safe-b));z-index:15;
   display:flex;min-width:0;flex-direction:row-reverse;align-items:center;gap:9px;padding:0;
 }
 /* 横排顺序：row-reverse 下视觉左→右 = 刷新 / 运动 / 今天（今天最右） */
@@ -446,7 +447,7 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .fact-actions{display:flex;gap:8px;margin-top:8px}
 .fact-actions .mini-btn{flex:1;padding:7px 0}
 .mini-btn.danger{color:var(--red);border-color:rgba(229,72,77,.32)}
-.toast{position:fixed;left:16px;right:16px;bottom:calc(84px + var(--safe-b));z-index:70;
+.toast{position:fixed;left:16px;right:16px;bottom:calc(54px + var(--safe-b));z-index:70;
   background:#1F2430;color:#fff;border-radius:12px;padding:12px 14px;font-size:13px;
   display:flex;align-items:center;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
 .toast button{margin-left:auto;background:none;border:0;color:#9DB7FF;font-family:inherit;
@@ -630,8 +631,9 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 body{background:var(--bg)}
 .drawer{background:var(--bg)}
 .modal-card{background:var(--float)}
-/* 2) 输入框聚焦禁描边，改用加深双环 */
-#input:focus,#key:focus,.fold-body input:focus,.fold-body textarea:focus{
+/* 2) 输入框聚焦禁描边，改用加深双环（首页输入框 #input 除外：Owner 2026-11-17 定稿，
+      首页只要光标，不要第二层蓝框，见文件末尾的输入区规则） */
+#key:focus,.fold-body input:focus,.fold-body textarea:focus{
   outline:none;border-color:transparent;
   box-shadow:0 0 0 1px rgba(77,107,254,.26),0 0 0 4px rgba(77,107,254,.09);
 }
@@ -873,7 +875,7 @@ button.tsec-h:active{opacity:.7}
 .tstatus .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
 .tstatus .dot.bad{background:var(--red)}
 .ltoast{
-  position:fixed;left:50%;bottom:calc(88px + var(--safe-b));transform:translate(-50%,10px);
+  position:fixed;left:50%;bottom:calc(58px + var(--safe-b));transform:translate(-50%,10px);
   background:rgba(20,22,28,.90);color:#fff;font-size:12.5px;padding:9px 14px;border-radius:999px;
   opacity:0;pointer-events:none;transition:all .2s;z-index:80;white-space:nowrap;
   display:flex;align-items:center;gap:10px;
@@ -910,7 +912,7 @@ html{interpolate-size:allow-keywords}
 
 /* 安全区：任何视口都吃顶部安全区（standalone、刘海、灵动岛、Duo 外屏都适用，
    旧写法只在 min-width:600px 补，普通 iPhone 宽度下首行会被状态栏压）。 */
-:root{--safe-t:env(safe-area-inset-top,0px);--tab-h:calc(48px + var(--safe-b))}
+:root{--safe-t:env(safe-area-inset-top,0px)}
 .main-col{padding-top:var(--safe-t)}
 .drawer{padding-top:var(--safe-t)}
 .drawer-h{margin-top:0}
@@ -926,7 +928,7 @@ html{interpolate-size:allow-keywords}
 @media (prefers-color-scheme:dark){
   :root{--glass:color-mix(in srgb,var(--float) 76%,transparent);--glass-hi:rgba(255,255,255,.14);--glass-lo:rgba(0,0,0,.55);--glass-sh:0 10px 30px rgba(0,0,0,.5)}
 }
-.dock,.tabbar,.modal-card,.sheet,.drawer{
+.modal-card,.sheet,.drawer{
   background:var(--glass);
   -webkit-backdrop-filter:saturate(180%) blur(22px);
   backdrop-filter:saturate(180%) blur(22px);
@@ -938,57 +940,50 @@ html{interpolate-size:allow-keywords}
 /* toast 保持深色实底（玻璃上放白字会糊），只加背景虚化 */
 .ltoast{-webkit-backdrop-filter:blur(12px) saturate(160%);backdrop-filter:blur(12px) saturate(160%)}
 /* scroll edge：内容滚到浮层下面时，浮层从玻璃变实（iOS 27 的 toolbar 底衬语义） */
-.dock.scrolled,.tabbar.scrolled{background:color-mix(in srgb,var(--card) 94%,transparent)}
 /* Safari 读不到 prefers-reduced-transparency，所以「增强对比度」这条能读的必须读 */
 @media (prefers-contrast:more){
-  .dock,.tabbar,.modal-card,.sheet,.drawer{
+  .modal-card,.sheet,.drawer{
     background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none;
     box-shadow:inset 0 1px 0 var(--glass-hi),0 2px 10px rgba(20,22,28,.10);
   }
 }
 
-/* 底部玻璃 tab 栏：rail 三键并进来，设置入口第一次变成看得见的面。
-   回退：把初始化脚本里的 body.classList.add('tabbar-on') 去掉即可，rail 那套原样还在。 */
-.tabbar{
-  position:absolute;left:0;right:0;bottom:0;z-index:21;
-  display:flex;align-items:stretch;gap:2px;padding:2px 6px var(--safe-b);
+/* 底部输入区（Owner 2026-11-17 定稿）：首页只有这一个输入框，贴着底部安全区。
+   平时一行高，写多少长多少（field-sizing 在下面已开），不写时绝不占第二行；
+   聚焦不加任何蓝环——只该有光标，不该有第二层边框。 */
+.dock{
+  flex:0 0 auto;background:transparent;border-top:0;
+  padding:4px 8px calc(6px + var(--safe-b));
 }
-body:not(.tabbar-on) .tabbar{display:none}
-/* rail 保留但只当坐标锚：运动放射菜单按 #btnExercise 的位置摆弧线，
-   按钮必须留在布局里（用 visibility，不能用 display:none，否则锚点塌到 0,0 菜单飞出屏幕）。
-   位置对齐 tab 栏第二格「运动」，让弧线像是从这一格长出来的。 */
-body.tabbar-on .rail{display:flex;position:absolute;left:25%;right:auto;bottom:calc(var(--tab-h) - 4px);background:none;box-shadow:none;padding:0}
-body.tabbar-on .rail-btn{visibility:hidden}
-body.tabbar-on .main-col{padding-bottom:calc(var(--tab-h) + 6px)}
-body.tabbar-on .tpage-scroll{padding-bottom:calc(var(--tab-h) + 22px)}
-.tab-btn{
-  flex:1 1 0;min-width:0;min-height:44px;display:flex;flex-direction:column;align-items:center;
-  justify-content:center;gap:1px;border:0;background:none;color:var(--ink3);font-family:inherit;
-  font-size:10px;line-height:1.15;cursor:pointer;position:relative;padding:2px 0 1px;
-  transition:transform .4s var(--spring-tap),color .18s ease;
+.composer{
+  display:flex;align-items:flex-end;gap:6px;
+  background:var(--card);border:0;box-shadow:none;border-radius:24px;
+  padding:3px 4px 3px 10px;
 }
-.tab-btn svg{width:21px;height:21px;transform:none}
-.tab-btn:active{transform:scale(.93)}
-body.today-open #tabToday,body.ex-open #tabExercise{color:var(--blue)}
-.tab-btn .dot-badge{position:absolute;top:5px;right:calc(50% - 16px);width:6px;height:6px;border-radius:50%;background:var(--blue)}
-.tab-btn .dot-badge[hidden]{display:none}
+#input{
+  flex:1;resize:none;border:0;background:transparent;color:var(--ink);
+  padding:6px 4px 6px 0;font-family:inherit;
+  /* 必须 >=16px：iOS 对小于 16px 的输入框会自动放大页面 */
+  font-size:16px;line-height:1.45;
+  max-height:120px;min-height:30px;outline:none;
+}
+#input:focus{outline:none;box-shadow:none;border-color:transparent;background:transparent}
+.send{width:32px;height:32px;margin-bottom:1px}
+/* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
+.rail-btn{
+  background:color-mix(in srgb,var(--card) 72%,transparent);border-color:var(--glass-lo);
+  -webkit-backdrop-filter:saturate(180%) blur(18px);backdrop-filter:saturate(180%) blur(18px);
+  box-shadow:inset 0 1px 0 var(--glass-hi),0 4px 14px rgba(20,22,28,.10);
+}
+/* 键盘弹出：底部安全区已经在键盘后面，收回去贴键盘上沿；输入框最多四行，剩下的还给内容 */
+body.kbd-open .dock{padding-bottom:6px}
+body.kbd-open #input{max-height:88px}
 
 /* 外屏紧凑档：Duo 外屏实测视口约 390×520，浮层每省 1px 都是内容 */
 @media (max-height:600px){
-  :root{--tab-h:calc(40px + var(--safe-b))}
-  .dock{padding:4px 10px calc(4px + var(--safe-b))}
-  .composer{padding:4px 4px 4px 6px;border-radius:22px}
-  #input{min-height:34px;max-height:76px;padding:7px 8px 7px 10px}
-  .send{width:30px;height:30px}
-  .tabbar{padding:0 6px var(--safe-b)}
-  .tab-btn{min-height:36px}
-  .tab-btn .tb-t{display:none}
-  .tab-btn svg{width:20px;height:20px}
+  .dock{padding:3px 6px calc(4px + var(--safe-b))}
+  #input{max-height:96px}
 }
-/* 键盘弹出（visualViewport 判定）：tab 栏让位，外屏打字不再被吃掉一行 */
-body.kbd-open .tabbar{display:none}
-body.kbd-open .main-col{padding-bottom:6px}
-body.kbd-open .dock{padding-bottom:calc(6px + var(--kb,0px))}
 
 /* 事件详情改成原生 <dialog>：顶层渲染不再被 .main-col 的 overflow:hidden 裁切，
    Esc、焦点陷阱、背景遮罩交还给浏览器，我们只负责遮罩的玻璃感 */
@@ -1004,7 +999,7 @@ dialog.ev-dialog::backdrop{
 </style>
 </head>
 <body>
-<script type="text/javascript">(function(){try{document.body.classList.add('tabbar-on');var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
+<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
 
 <div class="edge-tint edge-tint-r" aria-hidden="true"></div>
 <div class="edge-tint edge-tint-b" aria-hidden="true"></div>
@@ -1179,25 +1174,6 @@ dialog.ev-dialog::backdrop{
 
 
 </div>
-<nav class="tabbar" id="tabbar" aria-label="首页导航">
-  <button id="tabToday" class="tab-btn" type="button" aria-label="今天" title="今天">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/><circle cx="12" cy="14.5" r="1.3" fill="currentColor" stroke="none"/></svg>
-    <span class="tb-t">今天</span>
-    <span class="dot-badge" hidden></span>
-  </button>
-  <button id="tabExercise" class="tab-btn" type="button" aria-label="运动" title="运动">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
-    <span class="tb-t">运动</span>
-  </button>
-  <button id="tabRefresh" class="tab-btn" type="button" aria-label="刷新" title="刷新页面">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v6h-6"/></svg>
-    <span class="tb-t">刷新</span>
-  </button>
-  <button id="tabSettings" class="tab-btn" type="button" aria-label="设置" title="设置">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .32 1.77l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.6 1.6 0 0 0-1.77-.32 1.6 1.6 0 0 0-1 1.47V22a2 2 0 1 1-4 0v-.09a1.6 1.6 0 0 0-1-1.47 1.6 1.6 0 0 0-1.77.32l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.6 1.6 0 0 0 .32-1.77 1.6 1.6 0 0 0-1.47-1H2a2 2 0 1 1 0-4h.09a1.6 1.6 0 0 0 1.47-1 1.6 1.6 0 0 0-.32-1.77l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.6 1.6 0 0 0 1.77.32h.01a1.6 1.6 0 0 0 1-1.47V2a2 2 0 1 1 4 0v.09a1.6 1.6 0 0 0 1 1.47 1.6 1.6 0 0 0 1.77-.32l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.6 1.6 0 0 0-.32 1.77v.01a1.6 1.6 0 0 0 1.47 1H22a2 2 0 1 1 0 4h-.09a1.6 1.6 0 0 0-1.47 1z"/></svg>
-    <span class="tb-t">设置</span>
-  </button>
-</nav>
 </div><!-- /app：推入式抽屉时整体平移的主体 -->
 
 <div id="scrim" class="scrim"></div>
@@ -1730,33 +1706,16 @@ dialog.ev-dialog::backdrop{
   }
   applyPosture();
 
-  // ---------- 首页底部 tab 栏 · 键盘让位 · 玻璃浮层 scroll edge（2026-11-17） ----------
-  (function homeChrome() {
-    // tab 只做转发，逻辑仍挂在原 rail 按钮上：运动面板、今天页都无需重写
-    var fwd = { tabToday: 'btnToday', tabExercise: 'btnExercise', tabRefresh: 'btnRefresh' };
-    Object.keys(fwd).forEach(function (id) {
-      var b = $(id), t = $(fwd[id]);
-      if (b && t) b.onclick = function () { t.click(); };
-    });
-    var st = $('tabSettings');
-    if (st) st.onclick = function () { openDrawer(setDrawer); };
-    // iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面：用 visualViewport 量出被遮高度
+  // ---------- 键盘让位（2026-11-17）：iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面 ----------
+  (function keyboardChrome() {
     var vv = window.visualViewport;
     function kbd() {
       if (!vv) return;
       var hidden = Math.max(0, (window.innerHeight || 0) - vv.height - vv.offsetTop);
       document.body.classList.toggle('kbd-open', hidden > 120);
-      document.documentElement.style.setProperty('--kb', Math.max(0, hidden - 120) + 'px');
     }
     try { vv.addEventListener('resize', kbd); vv.addEventListener('scroll', kbd); } catch (e) {}
     kbd();
-    // scroll edge：内容滚到输入条/tab 栏下面时，浮层由玻璃转实，保证文字可读
-    var sc = $('chat'), dock = document.querySelector('.dock'), bar = $('tabbar');
-    if (sc) sc.addEventListener('scroll', function () {
-      var on = sc.scrollTop > 8;
-      if (dock) dock.classList.toggle('scrolled', on);
-      if (bar) bar.classList.toggle('scrolled', on);
-    }, { passive: true });
   })();
 
   // ---------- 滑动手势：抽屉从触发钮所在边滑入（空间一致性） ----------
@@ -3809,7 +3768,7 @@ dialog.ev-dialog::backdrop{
   if (btnEx) btnEx.addEventListener('click', function () { if (arcOpen) arcCloseFn(); else arcOpenFn(); });
   document.addEventListener('click', function (e) {
     if (!arcOpen) return;
-    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise') || e.target.closest('#tabExercise'))) return;
+    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise'))) return;
     arcCloseFn();
   });
   window.addEventListener('resize', function () { if (arcOpen) arcCloseFn(); });
@@ -4926,8 +4885,6 @@ dialog.ev-dialog::backdrop{
     var need = total > 0 || cardTotal > 0 || !!h.sleep_missing;
     var bd = btnToday.querySelector('.dot-badge');
     if (bd) bd.hidden = !need;
-    var tb = document.querySelector('#tabToday .dot-badge');
-    if (tb) tb.hidden = !need;
   }
 
   // 导入摘抄：粘贴一大段 → 服务端按句切分、去重、入库。

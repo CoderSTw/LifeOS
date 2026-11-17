@@ -17,9 +17,11 @@ blocks.forEach((b, i) => {
   }
 });
 const need = ["精确到日", "armDeleteEvent", "danger-soft", "min-width:700px",
-  'class="tabbar" id="tabbar"', "classList.add('tabbar-on')", "backdrop-filter:saturate(180%) blur(22px)",
-  "--safe-t:env(safe-area-inset-top", "dialog.ev-dialog[open]", 'datalist id="catList"', "body.kbd-open .tabbar"];
-const gone = ["duoHint", 'id="today"', "todayItems", "loadToday", "dh-tx"];
+  "backdrop-filter:saturate(180%) blur(22px)", "--safe-t:env(safe-area-inset-top",
+  "dialog.ev-dialog[open]", 'datalist id="catList"', "body.kbd-open .dock",
+  "#input:focus{outline:none;box-shadow:none", "min-height:30px;outline:none"];
+const gone = ["duoHint", 'id="today"', "todayItems", "loadToday", "dh-tx",
+  "tabbar", "tab-btn", "tabToday", "tabExercise", "tabSettings", "--tab-h"];
 const missing = need.filter((k) => !MOBILE_HTML.includes(k));
 const stillThere = gone.filter((k) => MOBILE_HTML.includes(k));
 console.log("build " + MOBILE_BUILD + "，内联脚本 " + blocks.length + " 段（最大 " + sizes[maxI] + " 字节），语法 " + (bad ? bad + " 段失败" : "全部 OK"));

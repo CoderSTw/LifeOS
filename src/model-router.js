@@ -897,7 +897,8 @@ async function callOnce(env, cand, args) {
 /**
  * 统一调用层。
  * @param {object} env Worker 环境
- * @param {object} args { messages, maxTokens, temperature, timeoutMs, prefer, freeOnly }
+ * @param {object} args { messages, maxTokens, temperature, timeoutMs, prefer, freeOnly, allowPaid }
+ *                      allowPaid=true（仅 AI 详答）：免费链全失败后允许付费兜底，受日预算护栏约束。
  * @returns {{ok:boolean,text?:string,model?:string,label?:string,tier?:string,
  *            ms:number, attempts:Array, degraded:boolean}}
  */
@@ -906,18 +907,34 @@ async function callOnce(env, cand, args) {
 // 所以 10ms CPU 预算不构成问题；少一个组件、少一份配置、少一类故障。
 export async function callModelStream(env, args) {
   const a = args || {};
+  // allowPaid（Owner 2026-11-18 拍板，仅 AI 详答使用）：免费链全部失败后，允许最后回落到付费档。
+  // 默认 false——普通问答/档案问答/批量仍严格免费，不受影响。
+  const allowPaid = a.allowPaid === true;
   const guarded = orderWithCooldown(
     applyFreeOrder(
-      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false, includeGeneral: a.includeGeneral }),
+      buildChain(env, {
+        prefer: a.prefer, role: a.role,
+        freeOnly: allowPaid ? false : (a.freeOnly !== false),
+        includeGeneral: a.includeGeneral
+      }),
       await getFreeOrder(env)
     ),
     await readCooldowns(env)
   );
   const chain = guarded.chain;
+  // 付费兜底同样受每日预算护栏约束：预算用完就只用免费池，免费全挂就暂缓，绝超支。
+  let paidBudget = { allowed: true, checked: false };
   // AI 详答模式要写 3000 字长文，思考型模型还得先吐 reasoning，60s 会截断。
   // 默认仍是 60s（普通问答/档案问答不变），只有调用方显式放宽才延长。
   const streamTimeout = Number(a.timeoutMs) > 0 ? Number(a.timeoutMs) : 60000;
   for (const cand of chain) {
+    // 走到付费候选时才读一次预算（避免白白打 D1）；超预算就跳过付费档。
+    if (cand.tier === "paid" && allowPaid && !paidBudget.checked) {
+      const r = await readTodayCost(env);
+      paidBudget = { allowed: r.ok && r.spent < dailyBudgetRmb(env), checked: true };
+    }
+    if (cand.tier === "paid" && !allowPaid) continue;
+    if (cand.tier === "paid" && allowPaid && !paidBudget.allowed) continue;
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
     // 流式只走 OpenAI 兼容 HTTP 通道：env.AI.run 的返回不是可透传的 SSE 体，
@@ -946,6 +963,9 @@ export async function callModelStream(env, args) {
         signal: ctrl.signal
       });
       if (!res.ok || !res.body) { clearTimeout(timer); continue; }
+      // 付费兜底成功要立刻记账，否则预算护栏永远读 0、形同虚设。
+      // 固定按次估算 0.01 元（与 callModel / 成本面板同一口径）。
+      if (cand.tier === "paid") await addTodayCost(env, PAID_COST_PER_CALL_RMB);
       return {
         ok: true, body: res.body, model: resolveModel(env, cand),
         label: cand.label, provider: cand.provider, tier: cand.tier, timer, ctrl

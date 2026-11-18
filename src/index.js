@@ -5793,12 +5793,13 @@ async function aiChatStream(request, env) {
       const upAI = await callModelStream(env, {
         messages: prep.messages.concat(history, [{ role: "user", content }]),
         maxTokens: AI_DEEP_MAX_TOKENS, reasoningPad: AI_DEEP_REASONING_PAD,
-        temperature: 0.4, prefer: pref, includeGeneral: true, timeoutMs: AI_DEEP_TIMEOUT_MS
+        temperature: 0.4, prefer: pref, includeGeneral: true, timeoutMs: AI_DEEP_TIMEOUT_MS,
+        allowPaid: true   // Owner 2026-11-18：AI 详答免费链全失败后允许付费兜底（受日预算护栏约束）
       });
       if (!upAI.ok) {
         return quick({
           ok: true, type: "ask", intent: "ask", understanding, degraded: true,
-          answer: "免费模型这次都没接上（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
+          answer: "免费模型这次都没接上，付费兜底也不可用或今日预算已到（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
           ...prep.meta
         });
       }
@@ -6044,20 +6045,20 @@ async function aiChatRouter(request, env) {
 
   // ---------- 2c) ASK：要观点不要档案，跳过检索 ----------
   if (cls.intent === "ask") {
-    // AI 详答档（非流式兜底，与流式同一份 prep）。freeOnly 显式传 true：
-    // callModel 的 freeOnly 默认是 undefined，会把付费候选放进链里，这里绝不能碰付费。
+    // AI 详答档（非流式兜底，与流式同一份 prep）。Owner 2026-11-18：免费链全失败后允许付费兜底，
+    // callModel 内部已有日预算护栏（付费档超预算自动跳过），所以这里放开 freeOnly。
     if (aiMode) {
       const prep = await aiDeepPrep(env, content, maskNote);
       const rAI = await callModel(env, {
         messages: prep.messages.concat(history, [{ role: "user", content }]),
         maxTokens: AI_DEEP_MAX_TOKENS, reasoningPad: AI_DEEP_REASONING_PAD,
-        temperature: 0.4, prefer: pref, freeOnly: true, includeGeneral: true,
+        temperature: 0.4, prefer: pref, freeOnly: false, includeGeneral: true,
         longForm: true, timeoutMs: AI_DEEP_TIMEOUT_MS, task: "ai_deep"
       });
       return json({
         ok: true, type: "ask", intent: "ask", understanding,
         answer: rAI.ok ? String(rAI.text || "").trim()
-          : "免费模型这次都没接上（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
+          : "免费模型这次都没接上，付费兜底也不可用或今日预算已到（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
         keywords: [], degraded: !rAI.ok || !!rAI.degraded,
         model_used: rAI.model, model_label: rAI.label,
         ...prep.meta

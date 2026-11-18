@@ -350,11 +350,17 @@ try {
     assert.deepEqual(DRAIN_TAIL_KEYS, ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"], "准则落点：三条本机网关都在批量尾部");
   });
 
-  await t("批量链强制 freeOnly：小任务链里的付费 MiniMax 不许混进来", async () => {
-    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", MINIMAX_API_KEY: "minimax-test-key-01234567890" };
+  await t("批量链强制 freeOnly，且已删的 NVIDIA / MiniMax 官方两档不许复活", async () => {
+    // 2026-11-18 Owner 拍板删掉这两条：NVIDIA 的 Secret 从没配过，MiniMax 官方是付费档也没配 Key。
+    // 这条测试留两个作用：① 真删干净了（防止只删档位不删 provider 又被人加回来）
+    // ② freeOnly 仍是硬口径——将来谁再往小任务链塞付费档，这里就会红。
+    assert.equal(SMALL_CHAIN.some((c) => c.key === "nvidia-minimax" || c.key === "minimax-official"), false,
+      "NVIDIA NIM / MiniMax 官方两档已删，不该回到小任务链");
+    assert.equal(applyDrainOrder(SMALL_CHAIN.concat(FREE_CHAIN)).some((c) => c.key === "nvidia-minimax"), false,
+      "批量排班表里也不该再有它");
+    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", TENCENT_MINIMAX_API_KEY: "tencent-mm-test-key-01234567890" };
     const chain = buildChain(env, { role: "small", freeOnly: true, scenario: "drain" });
     assert.equal(chain.some((c) => c.tier === "paid"), false, "freeOnly 是硬口径，付费候选必须被滤掉");
-    assert.ok(!chain.some((c) => c.key === "minimax-official"), "付费 MiniMax 不能出现在批量链");
     assert.equal(chain[0].key, "zhipu-small", "没绑 AI 时批量小任务首选 zhipu-small");
   });
 
@@ -469,9 +475,14 @@ try {
     assert.equal(one.length, 1, "点对点应该只命中这一条，实际 " + one.length);
     assert.equal(one[0].configured, true, "配了 TENCENT_MINIMAX_API_KEY 就该探到（以前小任务链专属通道永远探不到）");
     assert.equal(hits.length, 1);
-    // nvidia 没配 Secret：如实报未配置，而不是当成"通道坏了"
-    const nv = await probeProviders({ ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" }, "provider:nvidia");
-    assert.equal(nv[0].configured, false);
+    // 没配 Secret 的通道：如实报未配置，而不是当成"通道坏了"
+    const nv = await probeProviders({ ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" }, "provider:tencent_mm");
+    assert.equal(nv.length, 1, "腾讯 MiniMax 专用 key 这条还在链上，应该探得到它");
+    assert.equal(nv[0].configured, false, "没配 TENCENT_MINIMAX_API_KEY 就报未配置，别报成通道坏了");
+    // NVIDIA / MiniMax 官方两档已删（2026-11-18）：点对点探它们应该一条都不命中，
+    // 而不是返回一行 configured=false 的僵尸记录——那会让人以为"再配个 Key 就能用"
+    assert.equal((await probeProviders(env, "provider:nvidia")).length, 0, "NVIDIA 这条应该已经从代码里消失");
+    assert.equal((await probeProviders(env, "key:minimax-official")).length, 0, "MiniMax 官方这条应该已经从代码里消失");
     // 默认体检不打小任务链专属通道（成本口径不变），也绝不打付费档
     hits.length = 0;
     await probeProviders(env);

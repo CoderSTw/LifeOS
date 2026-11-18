@@ -190,14 +190,9 @@ const PROVIDERS = {
     baseEnv: "QWEN_GW_API_BASE",
     defaultBase: "http://127.0.0.1:8787/v1"
   },
-  // NVIDIA NIM：官方免费端点，MiniMax M3.1 Flash 免费、40 RPM，不按 token 计费
-  nvidia: {
-    id: "nvidia",
-    name: "NVIDIA NIM",
-    keyEnv: "NVIDIA_API_KEY",
-    baseEnv: "NVIDIA_API_BASE",
-    defaultBase: "https://integrate.api.nvidia.com/v1"
-  },
+  // NVIDIA NIM 与 MiniMax 官方两条已于 2026-11-18 删除（Owner 拍板"不要了"）：
+  // 代码当年是就绪的，但 NVIDIA_API_KEY / MINIMAX_API_KEY 从来没配过 Secret，
+  // 生产密钥列表里至今只有腾讯那把 TENCENT_MINIMAX_API_KEY。留着只会让面板多两行"跑不通"。
   // 腾讯 TokenHub 的第二个 key：只授权 minimax-m3.1-flash，和全模型 key 分开
   tencent_mm: {
     id: "tencent_mm",
@@ -205,14 +200,6 @@ const PROVIDERS = {
     keyEnv: "TENCENT_MINIMAX_API_KEY",
     baseEnv: "TENCENT_MINIMAX_API_BASE",
     defaultBase: "https://tokenhub.tencentmaas.com/v1"
-  },
-  // MiniMax 官方：付费兜底，缓存读最便宜（$0.015/M）
-  minimax: {
-    id: "minimax",
-    name: "MiniMax 官方",
-    keyEnv: "MINIMAX_API_KEY",
-    baseEnv: "MINIMAX_API_BASE",
-    defaultBase: "https://api.minimax.chat/v1"
   },
   // Workers AI 不是 HTTP 通道，而是 Worker 绑定（wrangler 里的 "ai": { "binding": "AI" }），
   // 所以它没有 Key/BaseUrl，只有 binding 字段；providerConfig 按"绑定在不在"判断可用性。
@@ -362,25 +349,9 @@ export const SMALL_CHAIN = [
   // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；MiniMax 留作次选
   { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
   { key: "tencent-mm-flash", provider: "tencent_mm", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ TokenHub（专用 key）", tier: "free", small: true, timeoutMs: 8000 },
-  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, thinkPad: true, timeoutMs: 12000 },
-  {
-    key: "nvidia-minimax",
-    provider: "nvidia",
-    model: "minimaxai/minimax-m3.1-flash",
-    label: "MiniMax M3.1 Flash @ NVIDIA NIM（免费）",
-    tier: "free",
-    small: true,
-    timeoutMs: 8000
-  },
-  {
-    key: "minimax-official",
-    provider: "minimax",
-    model: "MiniMax-M3.1-Flash",
-    label: "MiniMax M3.1 Flash（官方）",
-    tier: "paid",
-    small: true,
-    timeoutMs: 8000
-  }
+  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, thinkPad: true, timeoutMs: 12000 }
+  // NVIDIA NIM、MiniMax 官方两档已删（2026-11-18 Owner 拍板）：前者 Secret 从没配过，
+  // 后者是付费档且同样没配 Key。要再加 MiniMax 系通道，先看这两条的理由还在不在。
 ];
 
 // 付费链：仅在免费池全挂、或用户显式指定时才会走到
@@ -448,7 +419,7 @@ const MODEL_ENV = {
 function resolveModel(env, cand) {
   // 通道自己钉住模型（modelPin）时，不读 provider 级的 MODEL_ENV 覆盖。
   // 为什么要这条：同一个网关端口上可以挂多个档位——WorkBuddy 的 hy4flash（每日免费额度）
-  // 与 hy4flash-free（永久免费、倍率 0），魔搭的 Qwen3.8-Flash-Next 与 MiniMax-M3。
+  // 与 hy4flash-free（永久免费、倍率 0）就是这种情况，它们共用一个网关端口。
   // env 覆盖是按 provider 生效的，不钉住的话，第二条通道会打着第一条的名字发请求，
   // 探针、台账、面板说的都不是实话（2026-11-18 部署后线上回读才发现）。
   if (!cand.modelPin) {
@@ -505,7 +476,6 @@ export const DRAIN_ORDER = [
   "siliconflow-free",
   "tencent-mm-flash",
   "tencent-tokenhub-minimax",
-  "nvidia-minimax",
   "tencent-mimo-free",
   "radeon-deepseek",
   "radeon-qwen"
@@ -1192,7 +1162,7 @@ export async function probeProviders(env, scope) {
   const s = String(scope || "free");
   // 默认体检仍只打长文链（FREE+GENERAL），成本不变；
   // 但点对点探针（scope=provider:x / key:x）要能打到小任务链的通道：
-  // tencent_mm / nvidia 这类只出现在 SMALL_CHAIN 里，以前按 FREE+GENERAL 过滤永远探不到，
+  // tencent_mm 这类只出现在 SMALL_CHAIN 里，以前按 FREE+GENERAL 过滤永远探不到，
   // 排查"这条通道到底通不通"只能靠猜。付费档仍然只有 scope=all 才发请求（硬规则）。
   const one = /^(?:provider|key):(.+)$/.exec(s);
   let all = s === "all"

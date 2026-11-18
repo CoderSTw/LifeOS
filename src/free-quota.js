@@ -141,10 +141,13 @@ export const FREE_MODEL_QUOTAS = [
     source_url: "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
     verified_at: "2026-11-18",
     confidence: "official",
-    note: "官方已改为魔粒制：每日登录发 200 魔粒，绑定阿里云再 +50，短期魔粒自发放起 24 小时有效、不结转；本模型 1 魔粒/次。" +
+    note: "官方已改为魔粒制：每日登录发 200 魔粒，绑定阿里云再 +50，短期魔粒自发放起 24 小时有效、不结转；本模型 1 魔粒/次" +
+      "（2026-11-18 实测：连发 3 次探针，官方余额精确 -3）。" +
       "官方口径里没有「签到按钮」这回事——200 是「登录」这个动作的副作用，所以不存在可自动化的签到动作，" +
       "硬要做只能重放网页登录态（那要把账号 Cookie 交出去，平台条款写明会冻结权益）。" +
-      "2026-11-18 起这一行右侧的剩余量直接读官方余额接口（用现成的 API Token），不再靠 250 猜。" +
+      "官方 OpenAPI 64 个端点里与魔粒相关的只有 /magicubes/balance 一个 GET，没有可编程的签到入口。" +
+      "2026-11-18 起这一行右侧的剩余量直接读官方余额接口（用现成的 API Token），不再靠 250 猜；" +
+      "注意「今日已用」按北京 0 点切、「剩余」按官方那个发放起 24 小时滚动的池子，两个数不是一套账，别拿 250-已用 去校验剩余。" +
       "并发按平台动态调整，官方只承诺「保障单并发正常使用」，所以批量要串行、别压并发。" +
       "早期模型会陆续从 API-Inference 下架，模型名要跟着页面核对。"
   },
@@ -694,17 +697,80 @@ export async function buildFreeQuotaPlan(env, nowMs) {
   if (msq && env) {
     try {
       const bal = await fetchMagicubeBalance(env);
-      if (bal !== null) {
-        msq.official_remaining = bal;
-        msq.remaining = bal;
+      if (bal && Number.isFinite(Number(bal.available))) {
+        const avail = Number(bal.available);
+        msq.official_remaining = avail;
+        msq.remaining = avail;
         msq.used_source = "official_remaining";
         msq.used_source_text = "剩余读官方魔粒余额，已用按本地台账";
-        msq.state = bal <= 0 ? "exhausted" : (Number(msq.limit) > 0 && bal <= Number(msq.limit) * 0.2 ? "low" : msq.state);
+        msq.state = avail <= 0 ? "exhausted" : (Number(msq.limit) > 0 && avail <= Number(msq.limit) * 0.2 ? "low" : msq.state);
         msq.state_text = stateText(msq.state);
+        // 官方余额里可能混着 90 天有效的长期魔粒（信息完善、邀请、影响力奖励），
+        // 所以「余额 > 今日该发的 250」不代表当天没发放。把三个数都带出去，
+        // 让人能自己把账算平，而不是靠猜。
+        if (Number.isFinite(Number(bal.total))) msq.official_total = Number(bal.total);
+        if (Number.isFinite(Number(bal.frozen))) msq.official_frozen = Number(bal.frozen);
+        const trend = balanceTrend(bal.history, msq.limit);
+        if (trend) {
+          msq.balance_history = trend.points;
+          msq.balance_trend_text = trend.text;
+        }
       }
     } catch {}
   }
   return plan;
+}
+
+// 每日「高水位」序列：官方写的是"每日登录即可领取 200（绑定阿里云 +50）"，
+// 而 LifeOS 只带 API Token 发请求、从来不走网页登录——所以到底有没有每天补进 250，
+// 光看公告说不准，得看数据。留这条序列后，两三天就能用事实回答"要不要做签到"：
+// 高水位天天往上抬 = 发放照旧到账，签到工具没价值；连续几天只降不升 = 发放确实没触发，
+// 那时再讨论补登录也不迟。写在这里是因为批量 cron 每轮都会算一次额度计划，等于白捡一个每日采样点。
+const MS_HIST_KEY = "dq:ms:balhist";
+
+function beijingDayOf(ms) {
+  return new Date(Number(ms) + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// 返回合并后的序列（最多留 7 天）。peak 取当天见过的最大值：
+// 一天里余额只会因调用而下降，抬高只可能是新发放。
+export async function recordBalancePeak(env, avail, nowMs = Date.now()) {
+  const value = Number(avail);
+  if (!env || !env.KV || !Number.isFinite(value)) return null;
+  let hist = null;
+  try { hist = await env.KV.get(MS_HIST_KEY, "json"); } catch {}
+  if (!hist || typeof hist !== "object") hist = {};
+  const day = beijingDayOf(nowMs);
+  const prev = Number(hist[day] && hist[day].peak);
+  if (Number.isFinite(prev) && prev >= value) return hist;   // 没新高水位就不写，省一次子请求
+  hist[day] = { peak: value };
+  const slim = {};
+  Object.keys(hist).sort().slice(-7).forEach((d) => { slim[d] = { peak: Number(hist[d].peak) }; });
+  try {
+    await env.KV.put(MS_HIST_KEY, JSON.stringify(slim), { expirationTtl: 60 * 60 * 24 * 30 });
+  } catch {}
+  return slim;
+}
+
+// 把序列翻成一句人话。少于两天不给结论，别拿一个点编故事。
+// 判据用"当天最高余额有没有回到满额线"，不是"有没有涨"：
+// 涨可能只是混进来的长期魔粒，只有回到 250 才证明每日发放真的到账了。
+export function balanceTrend(history, dailyLimit) {
+  if (!history || typeof history !== "object") return null;
+  const days = Object.keys(history).filter((d) => Number.isFinite(Number(history[d] && history[d].peak))).sort();
+  if (days.length < 2) return null;
+  const points = days.slice(-4).map((d) => ({ day: d, peak: Number(history[d].peak) }));
+  const limit = Number(dailyLimit);
+  const line = Number.isFinite(limit) && limit > 0 ? limit : 250;
+  const refilled = points.filter((p) => p.peak >= line * 0.9);
+  const rose = refilled.length >= 2;
+  const series = points.map((p) => p.day.slice(5) + " " + p.peak).join(" → ");
+  const text = rose
+    ? "近 " + points.length + " 天魔粒高水位（" + series + "）有 " + refilled.length + " 天回到过 " + line + " 附近：" +
+      "只带 API Token、不打开网页，每日发放也照样到账，所以「签到」没有可做的动作——1 魔粒/次已实测，用多少扣多少。"
+    : "近 " + points.length + " 天魔粒高水位（" + series + "）没有回到过 " + line + "：每日发放可能真要靠网页登录才触发。" +
+      "先手动打开一次 modelscope.cn 看余额有没有跳回 " + line + "，再决定要不要为它做点什么。";
+  return { points, text, rose, line, refilled_days: refilled.length };
 }
 
 // GET https://modelscope.cn/openapi/v1/magicubes/balance → data.available_balance
@@ -713,13 +779,17 @@ export async function buildFreeQuotaPlan(env, nowMs) {
 const MS_CACHE_KEY = "dq:ms:balance";
 const MS_CACHE_TTL_S = 120;
 
+// 返回 { available, history } 或 null。history 直接塞进 2 分钟缓存里带出来，
+// 免得为了看趋势每轮多打一次 KV。
 async function fetchMagicubeBalance(env) {
   const key = env && env.MODELSCOPE_API_KEY ? String(env.MODELSCOPE_API_KEY).trim() : "";
   if (!key) return null;
   try {
     if (env.KV) {
       const hit = await env.KV.get(MS_CACHE_KEY, "json");
-      if (hit && Number.isFinite(Number(hit.available))) return Number(hit.available);
+      if (hit && Number.isFinite(Number(hit.available))) {
+        return { available: Number(hit.available), history: hit.history || null };
+      }
     }
   } catch {}
   const ctrl = new AbortController();
@@ -732,10 +802,18 @@ async function fetchMagicubeBalance(env) {
     });
     if (!res.ok) return null;
     const j = await res.json().catch(() => null);
-    const avail = Number(j && j.data && j.data.available_balance);
+    const d = (j && j.data) || {};
+    const avail = Number(d.available_balance);
     if (!Number.isFinite(avail)) return null;
-    try { if (env.KV) await env.KV.put(MS_CACHE_KEY, JSON.stringify({ available: avail }), { expirationTtl: MS_CACHE_TTL_S }); } catch {}
-    return avail;
+    const out = { available: avail, total: Number(d.total_balance), frozen: Number(d.frozen_amount) };
+    let history = null;
+    try { history = await recordBalancePeak(env, avail); } catch {}
+    try {
+      if (env.KV) {
+        await env.KV.put(MS_CACHE_KEY, JSON.stringify({ ...out, history }), { expirationTtl: MS_CACHE_TTL_S });
+      }
+    } catch {}
+    return { ...out, history };
   } catch {
     return null;
   } finally {

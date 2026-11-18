@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T05:01Z";
+export const MOBILE_BUILD = "2026-11-18T06:05Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3453,6 +3453,14 @@ dialog.ev-dialog::backdrop{
           if (m.official_remaining != null) lab += '（官方余额 ' + m.official_remaining + '）';
           r.appendChild(el('span', 'kmain', lab));
           r.appendChild(el('span', 'knum', m.reset_text || ''));
+          // 魔搭的每日高水位结论（够两天才有）单独一行：这是"要不要签到"的事实依据，
+          // 塞进 kmain 会把一行撑爆，所以另起一行、只给这一个通道显示。
+          if (m.balance_trend_text) {
+            var tr = el('div', 'quiet', m.balance_trend_text);
+            tr.style.gridColumn = '1 / -1';
+            tr.style.marginTop = '4px';
+            r.appendChild(tr);
+          }
           var up = el('button', 'mini-btn', '↑');
           var dn = el('button', 'mini-btn', '↓');
           up.type = 'button'; dn.type = 'button';

@@ -613,6 +613,51 @@ await ta("魔搭剩余读官方魔粒余额，已用仍按本地台账（两个�
     globalThis.fetch = realFetch;
   }
 });
+
+await ta("魔搭每日高水位：只升不写是错误，持平不写是节流，结论句要用事实说话", async () => {
+  const { recordBalancePeak, balanceTrend } = await import("../src/free-quota.js");
+  const day = (offset) => new Date(Date.now() + 8 * 3600 * 1000 - offset * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const mkKV = () => ({
+    map: {},
+    async get(k, type) { const v = this.map[k]; if (v == null) return null; return type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { this.map[k] = v; }
+  });
+  const kv = mkKV();
+
+  // 第一天：250 写入；同一天内 249（只会因调用下降）不覆盖高水位
+  const h1 = await recordBalancePeak({ KV: kv }, 250, new Date(day(1)).getTime() - 8 * 3600 * 1000);
+  const h2 = await recordBalancePeak({ KV: kv }, 249, new Date(day(1)).getTime() - 8 * 3600 * 1000 + 3 * 3600 * 1000);
+  assert.equal(Object.keys(h2).length, 1, "同一天没有新高水位就不新增键");
+  assert.equal(h2[Object.keys(h2)[0]].peak, 250, "高水位取当天见过的最大值");
+
+  // 第二天回到满额线（271 ≥ 250*0.9）→ 两天都在线附近 → 判定"发放照旧到账"
+  const h3 = await recordBalancePeak({ KV: kv }, 271, new Date(day(0)).getTime() - 8 * 3600 * 1000);
+  assert.equal(Object.keys(h3).length, 2, "第二天有自己的键");
+  const rose = balanceTrend(h3, 250);
+  assert.ok(rose && rose.rose === true, "两天都回到满额线才判定 rose");
+  assert.equal(rose.refilled_days, 2);
+  assert.ok(rose.text.indexOf("没有可做的动作") > 0, "到账的结论句要说『签到没有可做的动作』");
+
+  // 从没回到 250 附近（哪怕在涨）→ 不算 rose：涨可能只是混进来的长期魔粒
+  const risingButNeverRefilled = balanceTrend({
+    [day(2)]: { peak: 40 }, [day(1)]: { peak: 90 }, [day(0)]: { peak: 120 }
+  }, 250);
+  assert.ok(risingButNeverRefilled && risingButNeverRefilled.rose === false, "没回到满额线就不能说发放正常");
+  assert.ok(risingButNeverRefilled.text.indexOf("没有回到过 250") > 0);
+  assert.ok(risingButNeverRefilled.text.indexOf("modelscope.cn") > 0, "要给出手动核对的下一步");
+
+  // 一个点不下结论
+  assert.equal(balanceTrend({ [day(0)]: { peak: 250 } }, 250), null, "少于两天不给结论");
+  assert.equal(balanceTrend(null, 250), null, "没序列就不说话");
+
+  // 最多留 7 天
+  const kv2 = mkKV();
+  let hist = null;
+  for (let i = 8; i >= 0; i--) {
+    hist = await recordBalancePeak({ KV: kv2 }, 300 + i, new Date(day(i)).getTime() - 8 * 3600 * 1000);
+  }
+  assert.ok(Object.keys(hist).length <= 7, "序列封顶 7 天，别无限长大");
+});
   console.log("ai-resources: " + n + " tests passed");
 })().catch((e) => {
   console.log("  FAIL - 缺 sleep_sources 时睡眠仍归并\n    " + e.message);

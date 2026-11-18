@@ -325,19 +325,32 @@ async function jobIntentHardening(env, ctx) {
 
 // 任务四：给最近入库、还没有摘要的 canonical 档案补一句话主题，存 KV（不写库）。
 async function jobDocDigest(env, ctx, limit = 6) {
+  // 2026-11-18 修：以前每轮取 18 篇、逐篇 KV.get 探重——18 次子请求全花在"这篇做过没有"上，
+  // 排在后面的候选预检只剩 5 的预算、每轮只能判 1–2 条。改成用 ai_marker 表在 SQL 里过滤
+  // （和 propose 同一套），一次查询拿到"还没摘要过的"，每篇只花真正干活的那几次。
   const rows = await env.DB.prepare(
     "SELECT doc_id, title, substr(content,1,2000) body FROM documents " +
     "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('账单','微信') " +
+    "AND doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='digest') " +
     "ORDER BY updated DESC LIMIT ?1"
-  ).bind(limit * 3).all();
+  ).bind(limit).all();
   const docs = (rows && rows.results) || [];
-  let made = 0, scanned = 0, capped = 0;
+  let made = 0, scanned = 0, capped = 0, marked = 0;
   for (const d of docs) {
     if (made >= limit) break;
     if (ctx.state.halted) break;
     scanned++;
-    const key = "dq:digest:" + d.doc_id;
-    try { const hit = await env.KV.get(key); if (hit) continue; } catch {}
+    // 过渡用：标记表是这次新加的，之前只把摘要写进过 KV。
+    // 这类文档不再重烧模型，补一行标记就走（一次补齐，之后这条 SQL 就再也捞不到它）。
+    try {
+      const hit = await env.KV.get("dq:digest:" + d.doc_id);
+      if (hit) {
+        await env.DB.prepare("INSERT OR IGNORE INTO ai_marker (doc_id, kind, created_at) VALUES (?1,'digest',?2)")
+          .bind(d.doc_id, nowIso()).run();
+        marked++;
+        continue;
+      }
+    } catch {}
     const r = await ctx.call(env, {
       messages: [
         { role: "system", content: "用一句不超过 30 个字的中文概括这份档案在讲什么。只输出那句话，不要引号、不要前缀。" },
@@ -348,11 +361,13 @@ async function jobDocDigest(env, ctx, limit = 6) {
     if (!r || !r.ok) { if (r && r.over_limit) { capped++; continue; } continue; }
     const line = String(r.text || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").slice(0, 80);
     if (!line) continue;
-    try { await env.KV.put(key, line, { expirationTtl: 60 * 60 * 24 * 365 }); } catch {}
+    try { await env.KV.put("dq:digest:" + d.doc_id, line, { expirationTtl: 60 * 60 * 24 * 365 }); } catch {}
+    // 成功才落标记：失败/超限下一轮重试，不会把没摘要过的文档永久跳过。
+    try { await env.DB.prepare("INSERT OR IGNORE INTO ai_marker (doc_id, kind, created_at) VALUES (?1,'digest',?2)").bind(d.doc_id, nowIso()).run(); } catch {}
     made++;
   }
-  return { status: made ? "ok" : (scanned ? "skipped" : "skipped"), calls: ctx.state.calls, rows: 0,
-    detail: JSON.stringify({ scanned, made, capped }) };
+  return { status: made ? "ok" : "skipped", calls: ctx.state.calls, rows: made,
+    detail: JSON.stringify({ scanned, made, marked, capped }) };
 }
 
 // —— 任务 A：从档案抽「多方对照」的简短事实，进 pinned_proposal 待你确认后才入小抄 ——
@@ -439,11 +454,21 @@ const AUDIT_SYSTEM = [
   "score 按「值得他花一次点击的程度」给，不是按确信度。绝不新增句子里没有的事实。"
 ].join("\n");
 
+// 一轮约 40 条子请求，候选预检判一条 ≈4 次（1 次上游 + 1 行用量台账 + 1 次健康度 KV + 1 次结论写库）。
+// 实测过两种偏科都不行：预检排在轮转里，前面几件"今天已做完"的事白吃 35 条，它每轮只能判 1–2 条，
+// 积压三百多条要拖一天多；反过来让它吃满整轮，后面几件又永远轮不到。
+// 所以两件事一起做：它每轮先跑（JOBS 里标 lead，不占游标格），但一轮只取「扣掉预留还装得下」的条数，
+// 剩下的预算留给同一轮里别的事。判不完的部分留在 pinned_proposal 里，下一轮接着判。
+const AUDIT_RESERVE = 16;   // 留给同一轮里别的事的子请求数（8 件各 1 次日锁读 + 1 行台账）
+const AUDIT_COST = 4;       // 判一条大致花掉的子请求数（上游 1 + 台账 1 + 健康度 KV ≤1 + 结论写库 1）
+
 async function jobProposalAudit(env, ctx, perTick = 10) {
+  const left = ctx.budget_left ? ctx.budget_left() : 40;
+  const take = Math.max(1, Math.min(perTick, Math.floor((left - AUDIT_RESERVE) / AUDIT_COST)));
   const rows = await env.DB.prepare(
     "SELECT id, fact_key, value, sources, evidence_json FROM pinned_proposal " +
     "WHERE status='pending' AND audit_json IS NULL ORDER BY id ASC LIMIT ?1"
-  ).bind(perTick).all().then((r) => (r && r.results) || []).catch(() => []);
+  ).bind(take).all().then((r) => (r && r.results) || []).catch(() => []);
   let audited = 0, capped = 0, failed = 0;
   for (const p of rows) {
     if (ctx.state.halted) { capped++; break; }   // 子请求预算用完：剩下的下一条都不判
@@ -479,7 +504,9 @@ async function jobProposalAudit(env, ctx, perTick = 10) {
     } catch { failed++; }
   }
   const status = audited ? "ok" : (capped || failed ? "partial" : "skipped");
-  return { status, calls: ctx.state.calls, rows: audited,
+  // budget_cut：这轮是"还有没判完的候选"就收手的（不是判完了）。预检本身每轮先跑、不占游标，
+  // 这个标记主要给台账和面板看：它回答"为什么这轮只判了 6 条"——是预算切出来的量，不是模型挂了。
+  return { status, calls: ctx.state.calls, rows: audited, budget_cut: capped > 0,
     detail: JSON.stringify({ scanned: rows.length, audited, failed, capped }) };
 }
 
@@ -604,11 +631,41 @@ async function jobWeeklyRecap(env, ctx) {
   return { status: "ok", calls: ctx.state.calls, rows: 1, detail: '{"lines":' + mine.length + '}' };
 }
 
+// 断点游标：这一轮被预算打断后，下一轮从第几件**轮转 job** 接着跑。
+//   ① 拦腰打断在某件还没干完的 job 里（它报了 budget_cut）：游标退回这一件，下一轮从它接着干。
+//      以前一律"越过它"，于是每 10 分钟都要先白跑一遍前面那些"今天已完成"的 job
+//      （实测一次 35 个子请求），真正有活的候选预检每轮只剩 5 的预算、只能判 1–2 条。
+//   ② 账在 job 之间就满了（没进来新的 job）：从下一件开始就是对的。
+//   ③ 整轮跑完没被打断：清零回到默认顺序。
+// 退回不能没完没了：同一件连着退回 RESUME_MAX 轮后先让开一轮，免得一个长 job 把别的饿死。
+// lead job（候选预检）不参与轮转、每轮先跑，所以也不会被游标退回。
+// 返回 { cursor, stuck }：stuck 是"已经在同一件上退回几轮"，跟游标一起存在 KV 里（"3*2" = 下标 3、退回 2 轮）。
+export const RESUME_MAX = 3;
+export function nextCursor(off, executed, lastBudgetCut, halted, span, stuck) {
+  if (!span || !halted) return { cursor: 0, stuck: 0 };
+  const back = lastBudgetCut ? 1 : 0;
+  let cursor = (off + Math.max(0, executed - back)) % span;
+  // 退回目标又被打断：计数 +1；换了新的退回目标：从 1 起算（第一次退回也算 1）
+  let nextStuck = back ? (cursor === off ? (Number(stuck) || 0) + 1 : 1) : 0;
+  if (nextStuck > RESUME_MAX) { cursor = (off + Math.max(0, executed)) % span; nextStuck = 0; }
+  return { cursor, stuck: nextStuck };
+}
+
+export function cursorValue(cursor, stuck) {
+  return stuck > 0 ? cursor + "*" + stuck : String(cursor);
+}
+
+export function parseCursor(raw) {
+  const parts = String(raw == null ? "" : raw).split("*");
+  return { cursor: Math.max(0, Number(parts[0]) || 0), stuck: Math.max(0, Number(parts[1]) || 0) };
+}
+
 const JOBS = [
+  // 攒下来的候选预检是这几天的正事，排在轮转外面每轮先跑：
+  // 放进轮转时它每轮只能捡前面剩下的零头（实测 1–2 条），三百多条要拖一天多。
+  { name: "proposal_audit", run: jobProposalAudit, lead: true },
   { name: "insights", run: jobInsights },
   { name: "proposals", run: jobPinnedProposals },
-  // 预检排在抽取前面：先把攒下来的 450 条判完、让他有得可采纳，再往里添新的
-  { name: "proposal_audit", run: jobProposalAudit },
   { name: "gaps", run: jobTimelineGaps },
   { name: "followups", run: jobFollowups },
   { name: "weekly_recap", run: jobWeeklyRecap },
@@ -637,19 +694,26 @@ export async function runDailyBatch(env, opts = {}) {
   // 而不是等 Cloudflare 把整个请求打成 "Too many subrequests"（那种失败在台账里长得和"模型全挂"一模一样）。
   const ctxEnv = trackBudget(env, state, maxSubrequests);
   const runJobs = JOBS.filter((j) => !opts.jobs || opts.jobs.includes(j.name));
+  // lead job 不参与轮转：它每轮先跑（候选预检就是这件——积压三百多条，
+  // 放进轮转里它每轮只能捡前面剩下的零头，判完要一天多）。游标只描述"轮转队列走到第几件"。
+  const leads = runJobs.filter((j) => j.lead);
+  const rotating = runJobs.filter((j) => !j.lead);
 
   // 公平轮转：一次请求的 subrequest 预算只够跑两三件事。如果每次都从数组头开始，
   // 排在后面的 job 可能永远轮不到（今天就是这样：record_extract 之前先跑的事把预算吃满）。
   // KV 游标记下"上次跑到第几件"，这一轮从那儿接着数；一整轮跑完没被打断就清零。
   const cursorKey = "dq:batch:cursor";
-  let cursor = 0;
-  try { if (env.KV) cursor = Math.max(0, Number(await env.KV.get(cursorKey)) || 0); } catch {}
-  const span = runJobs.length;
+  let cursor = 0, stuck = 0;
+  try { if (env.KV) ({ cursor, stuck } = parseCursor(await env.KV.get(cursorKey))); } catch {}
+  const span = rotating.length;
   const off = span ? cursor % span : 0;
-  const ordered = off ? runJobs.slice(off).concat(runJobs.slice(0, off)) : runJobs.slice();
+  const ordered = leads.concat(off ? rotating.slice(off).concat(rotating.slice(0, off)) : rotating);
 
   const results = [];
   let executed = 0;
+  let rotExecuted = 0;
+  // 轮转队列里最后一件 job 是不是「干到一半被预算拦住」（它自己如实报了 budget_cut）
+  let lastBudgetCut = false;
   for (const j of ordered) {
     // 账已经记满就别再开新 job：job 内部的每次 D1/KV 都被 ctxEnv 记着，
     // 到点会自己抛 subrequest_budget 收手，这里只负责不让下一个 job 再进来。
@@ -664,6 +728,12 @@ export async function runDailyBatch(env, opts = {}) {
       row = { status: "error", calls: 0, rows: 0, detail: "", error: String(e).slice(0, 200) };
     }
     const calls = state.calls - before;
+    // job 自己报的 budget_cut；或它的内部 D1/KV 被记账代理当场抛了 subrequest_budget（catch 成 error）。
+    // 两种都是"这件还没干完"，下一轮要从它接着干，不能越过。lead job 每轮本来就先跑，不计进游标。
+    if (!j.lead) {
+      lastBudgetCut = !!row.budget_cut || (row.status === "error" && /subrequest_budget/.test(String(row.error || "")));
+      rotExecuted++;
+    }
     const job_id = newId();
     try {
       await env.DB.prepare(
@@ -682,11 +752,14 @@ export async function runDailyBatch(env, opts = {}) {
   try {
     if (env.KV) {
       await env.KV.put("dq:day:" + day, JSON.stringify({ at: nowIso(), calls: state.calls }));
-      // 被预算打断：下次从断点接着轮；整轮跑完：清零回到默认顺序
-      await env.KV.put(cursorKey, String(halted ? (off + executed) % (span || 1) : 0), { expirationTtl: 86400 });
+      // 被预算打断：下次从断点接着轮；整轮跑完：清零回到默认顺序。
+      // 断点的两种口径见 nextCursor() 上面的注释（拦腰打断要退回那一件重干）。
+      // 游标只数轮转队列，lead job（每轮先跑的预检）不占它的格。
+      const nxt = nextCursor(off, rotExecuted, lastBudgetCut, halted, span, stuck);
+      await env.KV.put(cursorKey, cursorValue(nxt.cursor, nxt.stuck), { expirationTtl: 86400 });
       // 面板要能回答"上一轮为什么没跑完"：这轮的状态单独存一份，不进 D1、不占写额度
       await env.KV.put("dq:batch:last", JSON.stringify({
-        at: nowIso(), jobs_run: executed, jobs_skipped: span - executed,
+        at: nowIso(), jobs_run: executed, jobs_skipped: runJobs.length - executed,
         calls: state.calls, attempts: state.attempts, subreq: state.subreq, cap: maxSubrequests,
         halted, chain_capped: state.chain_capped
       }), { expirationTtl: 86400 });

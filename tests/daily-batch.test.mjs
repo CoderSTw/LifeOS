@@ -1,7 +1,7 @@
 // 每日免费额度批处理：用假 DB / 假 KV 跑通「记录任务行 + 读视图」的链路。
 // 不连生产、不调模型（无 AI 配置时 callModel 会自然降级，job 记为 skipped/partial）。
 import assert from "node:assert/strict";
-import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget } from "../src/daily-batch.js";
+import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget, nextCursor, cursorValue, parseCursor, RESUME_MAX } from "../src/daily-batch.js";
 
 let n = 0, bad = 0;
 const t = (name, fn) => Promise.resolve().then(fn).then(
@@ -71,6 +71,112 @@ await t("公平轮转：这一轮被预算打断，下一轮从没跑过的那�
   const third = await runDailyBatch(env, { jobs, budget: 3, maxSubrequests: 12 });
   const seen = new Set([].concat(done, second.results.map((x) => x.job), third.results.map((x) => x.job)));
   assert.ok(seen.size > done.length, "连着几轮下来，覆盖面必须在往前走（否则排在后面的永远饿死）");
+});
+
+await t("断点游标：干到一半被打断的 job 要留在断点上，没进来新 job 才越过", async () => {
+  // ③ 整轮跑完：清零
+  assert.deepEqual(nextCursor(3, 4, false, null, 9), { cursor: 0, stuck: 0 });
+  // ② 账在 job 之间就满了：从下一件开始
+  assert.deepEqual(nextCursor(3, 2, false, "subrequest_budget", 9), { cursor: 5, stuck: 0 });
+  // ① 最后一件自己报了 budget_cut（手里还有没干完的活）：退回这一件重干
+  assert.deepEqual(nextCursor(3, 2, true, "subrequest_budget", 9), { cursor: 4, stuck: 1 });
+  // 回绕：off+executed 超过长度要取模，不能把游标存成越界值
+  assert.equal(nextCursor(8, 2, false, "subrequest_budget", 9).cursor, 1);
+  assert.equal(nextCursor(0, 3, true, "subrequest_budget", 3).cursor, 2);
+  // 退回有上限：同一件连退 RESUME_MAX 轮后让开，免得一个长 job 把别的事饿死
+  let st = { cursor: 2, stuck: 0 };
+  for (let i = 0; i < RESUME_MAX; i++) {
+    const nx = nextCursor(2, 1, true, "subrequest_budget", 5, st.stuck);
+    st = nx;
+    assert.equal(st.cursor, 2, "没到上限前一直退回同一件");
+  }
+  const beyond = nextCursor(2, 1, true, "subrequest_budget", 5, st.stuck);
+  assert.equal(beyond.cursor, 3, "到上限后先让开一轮");
+  assert.equal(beyond.stuck, 0, "让开之后重新计数");
+  // 游标值的编解码："2*1" 这种带退回计数的写法要能原样读回
+  assert.deepEqual(parseCursor(cursorValue(2, 1)), { cursor: 2, stuck: 1 });
+  assert.deepEqual(parseCursor(cursorValue(2, 0)), { cursor: 2, stuck: 0 });
+  assert.deepEqual(parseCursor("0"), { cursor: 0, stuck: 0 });
+});
+
+await t("候选预检一轮只取「扣掉预留还装得下」的条数，别的事还能分到预算", async () => {
+  // 预检一条 ≈4 个子请求。一轮 40 条预算：take = min(10, (40-16)/4) = 6。
+  // 不限量的话它会把整轮吃满，别的事全被 skip；排最后又只能捡前面剩下的——两种偏科都实测过。
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    id: 100 + i, fact_key: "k" + i, value: "事实 " + i, sources: 2, evidence_json: "[]"
+  }));
+  const binds = [];
+  const stmt = (sql, bs) => ({
+    bind(...xs) { return stmt(sql, bs.concat(xs)); },
+    async all() {
+      if (!/audit_json IS NULL/.test(sql)) return { results: [] };
+      const lim = Number(bs[0]) > 0 ? Number(bs[0]) : rows.length;   // 按 LIMIT 取，测的才是真实条数
+      return { results: rows.slice(0, lim) };
+    },
+    async first() { return null; },
+    async run() { return { success: true, meta: {} }; }
+  });
+  const env = {
+    ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+    DB: { prepare: (sql) => stmt(sql, []), batch: async () => [] },
+    KV: { get: async () => null, put: async () => {} },
+    ENVIRONMENT: "test"
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: '{"verdict":"adopt","score":80,"why":"稳定"}' } }]
+  }), { status: 200 });
+  try {
+    const r = await runDailyBatch(env, { jobs: ["proposal_audit"], budget: 30, maxSubrequests: 40 });
+    const auditRow = r.results.find((x) => x.job === "proposal_audit");
+    assert.ok(auditRow, "预检必须真的跑了");
+    assert.equal(auditRow.rows, 6, "40 条子请求的预算，一轮该只判 (40-16)/4=6 条，实际 " + auditRow.rows);
+    assert.equal(r.halted, null, "切好的量不该撞到子请求预算");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await t("候选预检不参与轮转：每一轮第一件都是它，积压才不会被零头拖死", async () => {
+  // 这条防的是实测过的偏科：预检排在轮转里时，每轮只能捡前面剩下的零头，
+  // 一轮判 1–2 条、三百多条要拖一天多。现在它每轮先跑，判够一批再把预算让给别的事。
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    id: 100 + i, fact_key: "k" + i, value: "事实 " + i, sources: 2, evidence_json: "[]"
+  }));
+  const stmt = (sql, binds) => ({
+    bind(...xs) { return stmt(sql, binds.concat(xs)); },
+    async all() { return { results: /audit_json IS NULL/.test(sql) ? rows : [] }; },
+    async first() { return null; },
+    async run() { return { success: true, meta: {} }; }
+  });
+  const kvStore = new Map();
+  const env = {
+    ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+    DB: { prepare: (sql) => stmt(sql, []), batch: async () => [] },
+    KV: {
+      get: async (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+      put: async (k, v) => { kvStore.set(k, String(v)); },
+      getJson: (k) => kvStore.get(k)
+    },
+    ENVIRONMENT: "test"
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: '{"verdict":"adopt","score":80,"why":"稳定"}' } }]
+  }), { status: 200 });
+  try {
+    const jobs = ["insights", "proposals", "proposal_audit"];
+    const first = await runDailyBatch(env, { jobs, budget: 20, maxSubrequests: 12 });
+    assert.equal(first.results[0].job, "proposal_audit", "第一件就得是预检");
+    assert.ok(Number(first.results[0].rows) >= 1, "预算再紧也要判出至少一条，不能整轮空转");
+    // 游标只数轮转队列（这里 insights/proposals 两件），预检不占格
+    const cur = Number(String(env.KV.getJson("dq:batch:cursor")).split("*")[0]);
+    assert.ok(cur === 0 || cur === 1, "游标必须落在轮转队列的 0–1 之间，实际 " + cur);
+    const second = await runDailyBatch(env, { jobs, budget: 20, maxSubrequests: 12 });
+    assert.equal(second.results[0].job, "proposal_audit", "第二轮第一件还是预检——积压不清零它就一直排在最前");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 await t("预算=0 时不调模型，job 仍被记录（降级但不卡死）", async () => {

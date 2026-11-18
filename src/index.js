@@ -6676,7 +6676,7 @@ async function handleRequest(request, env, requestId) {
         const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
         const v = (b && b.value) || {};
         return json(await runDailyBatch(env, {
-          jobs: Array.isArray(v.jobs) ? v.jobs : ["insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+          jobs: Array.isArray(v.jobs) ? v.jobs : ["proposal_audit", "insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
           budget: v.budget != null ? Number(v.budget) : 8
         }));
       }

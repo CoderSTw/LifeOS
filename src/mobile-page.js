@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T03:24Z";
+export const MOBILE_BUILD = "2026-11-18T04:14Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3511,7 +3511,7 @@ dialog.ev-dialog::backdrop{
       if (jb) {
         jb.textContent = '';
         // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
-        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（450 条攒着）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（每轮先跑）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
         var js = d.job_summary || [];
         if (!js.length) js = (d.jobs || []).map(function (j) { return { job: j.job, calls: j.calls || 0, rows: j.rows_written || 0, ok_runs: j.status === 'ok' || j.status === 'partial' ? 1 : 0, skipped_runs: j.status === 'skipped' ? 1 : 0 }; });
         if (!js.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));

@@ -346,7 +346,7 @@ try {
     const unlisted = applyDrainOrder([{ key: "workbuddy-flash" }, { key: "future-new-model" }, { key: "workbuddy-free" }, { key: "qwen-gw-auto" }]).map((c) => c.key);
     assert.deepEqual(unlisted, ["future-new-model", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
       "没登记的新通道排在已登记批量位之后、本机网关之前——改名加名都不会插到本机网关前面");
-    assert.equal(FREE_CHAIN[0].key, "workbuddy-flash", "日常链第一位必须还是 hy4flash");
+    assert.equal(FREE_CHAIN[0].key, "zhipu-free", "Owner 2026-11-18 改定日常链第一位是智谱 GLM-4-Flash");
     assert.deepEqual(DRAIN_TAIL_KEYS, ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"], "准则落点：三条本机网关都在批量尾部");
   });
 
@@ -471,26 +471,20 @@ try {
       hits.push({ url: String(url), model: JSON.parse(init.body).model });
       return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
     };
-    // 2026-11-18：腾讯线只保留 hy4-flash（tencent provider），旧的 tencent_mm 专属通道已删。
-    const one = await probeProviders(env, "key:tencent-hy4-flash-small");
-    assert.equal(one.length, 1, "点对点应该只命中这一条，实际 " + one.length);
-    assert.equal(one[0].configured, true, "配了 TENCENT_MIMO_API_KEY 就该探到小任务链的 hy4-flash");
-    assert.equal(one[0].model, "hy4-flash", "modelPin 钉住 hy4-flash，不被 MODEL_ENV 带跑");
+    // 2026-11-18：小任务链只留智谱一条；腾讯 hy4-flash 因太慢（28.9s）已从小任务链移除。
+    const one = await probeProviders(env, "key:zhipu-small");
+    assert.equal(one.length, 1, "点对点应该只命中智谱小任务这一条，实际 " + one.length);
+    assert.equal(one[0].configured, true, "配了 ZHIPU_API_KEY 就该探到小任务链的 zhipu-small");
     assert.equal(hits.length, 1);
-    // 没配 Secret 的通道：如实报未配置，而不是当成"通道坏了"
-    const nv = await probeProviders({ ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" }, "key:tencent-hy4-flash-small");
-    assert.equal(nv.length, 1, "腾讯 hy4-flash 小任务这条还在链上，应该探得到它");
-    assert.equal(nv[0].configured, false, "没配 TENCENT_MIMO_API_KEY 就报未配置，别报成通道坏了");
-    // NVIDIA / MiniMax 官方两档已删（2026-11-18）：点对点探它们应该一条都不命中，
-    // 而不是返回一行 configured=false 的僵尸记录——那会让人以为"再配个 Key 就能用"
+    // 腾讯小任务档、NVIDIA / MiniMax 官方两档都要探不到——不能留僵尸配置让人以为能用
+    assert.equal((await probeProviders(env, "key:tencent-hy4-flash-small")).length, 0, "腾讯 hy4-flash 小任务档已删，不该探到");
+    assert.equal((await probeProviders(env, "provider:tencent_mm")).length, 0, "tencent_mm 专属通道已删，不该探到");
     assert.equal((await probeProviders(env, "provider:nvidia")).length, 0, "NVIDIA 这条应该已经从代码里消失");
     assert.equal((await probeProviders(env, "key:minimax-official")).length, 0, "MiniMax 官方这条应该已经从代码里消失");
     // 默认体检（scope=free）只打 FREE_CHAIN + GENERAL_CHAIN，不打 SMALL_CHAIN、更不打付费档。
-    // 用 base 区分：两条腾讯都在 tokenhub，但小任务链那条在点对点里用 key 命中过，这里只需确认没有多余的
-    // "小任务专属"探测——tencent_mm provider 已删，默认体检里不该再出现任何 provider=tencent_mm 的痕迹。
     hits.length = 0;
     const def = await probeProviders(env);
-    assert.ok(!def.some((r) => r.key === "tencent-hy4-flash-small"), "默认体检不该探小任务链那条 hy4-flash");
+    assert.ok(!def.some((r) => r.key === "zhipu-small"), "默认体检不该探小任务链的 zhipu-small");
     assert.ok(def.some((r) => r.key === "tencent-mimo-free"), "默认体检该探 FREE_CHAIN 里的 tencent-mimo-free");
     assert.equal(def.filter((r) => r.model && paidModels.has(r.model)).length, 0);
   });

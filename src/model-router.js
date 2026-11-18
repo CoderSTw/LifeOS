@@ -220,8 +220,16 @@ const PROVIDERS = {
 };
 
 // 免费池：按顺序尝试，任一成功即返回。
-// 2026-11-17：Owner 指定 WorkBuddy hy4flash 第一、千问 qwork-auto 第二——两条本机会员/免费额度优先消耗。
+// 2026-11-18：Owner 改定智谱 GLM-4-Flash 第一（实测 6s、答案最干净、永久免费每日限额）。
+// 原先第一、二位是 WorkBuddy hy4flash 与千问 qwork-auto 本机会员额度，现挪到智谱之后。
 export const FREE_CHAIN = [
+  {
+    key: "zhipu-free",
+    provider: "zhipu",
+    model: "glm-4-flash-250414",
+    label: "智谱 GLM-4-Flash（免费）",
+    tier: "free"
+  },
   {
     key: "workbuddy-flash",
     provider: "workbuddy",
@@ -252,18 +260,10 @@ export const FREE_CHAIN = [
     tier: "free",
     // 2026-11-18 实测：本机 WorkBuddy 网关 57891 上另有这一档（倍率 x0、不扣积分），
     // 和 hy4flash（每日免费额度、倍率 x0.03）是两回事：额度耗尽时 hy4flash 回 429 而不是悄悄扣积分。
-    // 位置刻意排在 hy4flash 与 qwork-auto **之后**——Owner 准则写的是这两条日常排最前，
-    // 先吃当天会过期的会员额度，再用不会过期的永久档，最后才跨平台到智谱/魔搭。
+    // 日常顺序现为智谱 → 本机三档 → 其他免费池（Owner 2026-11-18 改定）。
     // 批量（榨额度）时它和另外两条本机网关一起垫底（见 DRAIN_TAIL_KEYS）。
     reasoning: true,
     timeoutMs: 25000
-  },
-  {
-    key: "zhipu-free",
-    provider: "zhipu",
-    model: "glm-4-flash-250414",
-    label: "智谱 GLM-4-Flash（免费）",
-    tier: "free"
   },
   {
     key: "siliconflow-free",
@@ -348,15 +348,12 @@ export const GENERAL_CHAIN = [
 // 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
 // 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
 export const SMALL_CHAIN = [
-  // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；腾讯留作次选
-  { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
-  {
-    key: "tencent-hy4-flash-small", provider: "tencent", model: "hy4-flash",
-    modelPin: true, label: "腾讯混元 hy4-flash（TokenHub·小任务次选）",
-    tier: "free", small: true, reasoning: true, timeoutMs: 15000
-  }
-  // 旧的两条 minimax-m3.1-flash 通道（tencent_mm 专用 key / tencent 新人 key）于 2026-11-18 删除：
-  // 历史 25/34 次调用全部降级，新 key 实测证明是旧 key 失效；Owner 决定腾讯线只保留 hy4-flash。
+  // 2026-11-18 Owner 拍板：小任务链只留智谱一条。
+  // 原先第二位是腾讯 hy4-flash，但它是思考型（实测 28.9s），做意图判断/关键词提取这类
+  // 要"快"的小任务太慢，失败时宁可掉进 FREE_CHAIN 兜底也不该让每次判断干等半分钟。
+  { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 }
+  // 旧的两条 minimax-m3.1-flash（tencent_mm 专用 key / tencent 新人 key）于 2026-11-18 删除：
+  // 历史 25/34 次调用全部降级，根因是旧 key 失效；hy4-flash 也因太慢从小任务链移除。
   // NVIDIA NIM、MiniMax 官方两档更早前已删（Secret 从没配过）。
 ];
 
@@ -486,9 +483,7 @@ export const DRAIN_ORDER = [
   "zhipu-free",
   "openrouter-free",        // 50 次/天，但会排队、20 RPM，放在保底位之后而不是之前
   "siliconflow-free",
-  "tencent-mm-flash",
-  "tencent-tokenhub-minimax",
-  "tencent-mimo-free",
+  "tencent-mimo-free",      // 2026-11-18：腾讯线只留 hy4-flash 一条，旧的两条 minimax key 已删
   "radeon-deepseek",
   "radeon-qwen"
 ];

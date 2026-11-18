@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import {
   callModel, routerStatus, cooldownMsFrom, orderWithCooldown,
-  readCooldowns, saveCooldowns, invalidateCooldowns, COOLDOWN_KEY,
+  readCooldowns, saveCooldowns, invalidateCooldowns, COOLDOWN_KEY, FREE_ORDER_KEY,
   getFreeOrder, invalidateFreeOrder
 } from "../src/model-router.js";
 
@@ -89,6 +89,9 @@ try {
       WORKBUDDY_API_KEY: "wb-test-key-0123456789",
       ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890"
     };
+    // 2026-11-18 起默认第一位是智谱；这里用面板自定义顺序把 workbuddy-flash 放回首位，
+    // 保留本测试原意（验证"429 后下一轮不再先打它"），不受默认顺序调整影响。
+    await KV.put(FREE_ORDER_KEY, JSON.stringify(["workbuddy-flash", "zhipu-free", "qwen-gw-auto", "workbuddy-free"]));
     invalidateFreeOrder();
     invalidateCooldowns();
     const hits = [];

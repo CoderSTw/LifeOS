@@ -451,6 +451,12 @@ export function buildChain(env, opts) {
   // freeOnly 是硬口径：批量/榨额度链里任何时候都不许出现付费候选。
   // 小任务链历史上混着一档付费 MiniMax，一次"判是记录还是查询"也可能被记成付费调用。
   if (o.freeOnly) pool = pool.filter((c) => c.tier !== "paid");
+  // AI 详答模式：把通用链（Radeon Qwen3.8-27B）补进候选，但**追加在末尾**，
+  // 不插队——Owner 2026-11-18 明确"按现在的最新顺序"，日常顺序仍由设置面板 ↑↓ 决定。
+  if (o.includeGeneral) {
+    const have = new Set(pool.map((c) => c.key));
+    pool = pool.concat(GENERAL_CHAIN.filter((c) => !have.has(c.key) && (!o.freeOnly || c.tier !== "paid")));
+  }
   if (o.scenario === "drain") pool = applyDrainOrder(pool);
   const preferred = resolvePreference(o.prefer);
   const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
@@ -727,7 +733,9 @@ function workersAiResult(res) {
 // 超时靠 Promise.race——绑定调用拿不到 AbortController signal。
 async function callWorkersAi(env, cand, model, args, maxTokens, started) {
   if (!env.AI) return { ok: false, code: "binding_missing", label: cand.label, ms: Date.now() - started };
-  const timeoutMs = Number(cand.timeoutMs) || Number(args.timeoutMs) || DEFAULT_TIMEOUT_MS;
+  const timeoutMs = args.longForm
+    ? (Math.max(Number(cand.timeoutMs) || 0, Number(args.timeoutMs) || 0) || DEFAULT_TIMEOUT_MS)
+    : (Number(cand.timeoutMs) || Number(args.timeoutMs) || DEFAULT_TIMEOUT_MS);
   let timer = null;
   const run = Promise.resolve().then(() => env.AI.run(model, {
     messages: args.messages,
@@ -789,12 +797,19 @@ async function callOnce(env, cand, args) {
   const started = Date.now();
   // 小任务只允许很短输出：这类调用一旦放任思考，1–2 个字的结论也会烧掉上千 token
   const smallCap = cand.small ? (cand.thinkPad ? 900 : (args.maxTokens || 150)) : 0;   // 会思考的模型：150 会被思考吃光，content 为空
-  const maxTokens = smallCap || (cand.reasoning ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS) : (args.maxTokens || 700));
+  // reasoningPad 只加在思考型模型上：普通免费模型（GLM-4-Flash 等）输出上限就在 4095 附近，
+  // 一律抬高会 400。AI 详答模式用它给思考留预算，正文额度仍是 maxTokens。
+  const maxTokens = smallCap || (cand.reasoning ? Math.max(args.maxTokens || 0, REASONING_MIN_TOKENS) + (Number(args.reasoningPad) || 0) : (args.maxTokens || 700));
 
   if (cfg.binding) return callWorkersAi(env, cand, model, args, maxTokens, started);
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), cand.timeoutMs || args.timeoutMs || DEFAULT_TIMEOUT_MS);
+  // longForm（AI 详答）显式放宽：候选自带的 15–40s 是为短答定的，写 3000 字会被截断。
+  // 普通调用保持原语义——候选优先，tencent-mimo 那条"15s 就放弃"的实测结论不动。
+  const timeoutMs = args.longForm
+    ? (Math.max(Number(cand.timeoutMs) || 0, Number(args.timeoutMs) || 0) || DEFAULT_TIMEOUT_MS)
+    : (cand.timeoutMs || args.timeoutMs || DEFAULT_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
   try {
     const res = await fetch(cfg.base + "/chat/completions", {
@@ -893,12 +908,15 @@ export async function callModelStream(env, args) {
   const a = args || {};
   const guarded = orderWithCooldown(
     applyFreeOrder(
-      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false }),
+      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false, includeGeneral: a.includeGeneral }),
       await getFreeOrder(env)
     ),
     await readCooldowns(env)
   );
   const chain = guarded.chain;
+  // AI 详答模式要写 3000 字长文，思考型模型还得先吐 reasoning，60s 会截断。
+  // 默认仍是 60s（普通问答/档案问答不变），只有调用方显式放宽才延长。
+  const streamTimeout = Number(a.timeoutMs) > 0 ? Number(a.timeoutMs) : 60000;
   for (const cand of chain) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
@@ -906,7 +924,7 @@ export async function callModelStream(env, args) {
     // 硬拼 cfg.base 会变成 "/chat/completions" 这种相对地址。日常交互不依赖 Workers AI 流式。
     if (cfg.binding) continue;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 60000);
+    const timer = setTimeout(() => ctrl.abort(), streamTimeout);
     try {
       const res = await fetch(cfg.base + "/chat/completions", {
         method: "POST",
@@ -917,7 +935,11 @@ export async function callModelStream(env, args) {
         body: JSON.stringify({
           model: resolveModel(env, cand),
           messages: a.messages,
-          max_tokens: cand.small ? (a.maxTokens || 150) : (cand.reasoning ? Math.max(a.maxTokens || 0, REASONING_MIN_TOKENS) : (a.maxTokens || 700)),
+          // reasoningPad：只给思考型模型加思考预算，不动普通模型的 max_tokens——
+          // 普通免费模型（如 GLM-4-Flash）输出上限就在 4095 附近，一律抬高会 400。
+          max_tokens: cand.small ? (a.maxTokens || 150)
+            : (cand.reasoning ? Math.max(a.maxTokens || 0, REASONING_MIN_TOKENS) + (Number(a.reasoningPad) || 0)
+              : (a.maxTokens || 700)),
           temperature: a.temperature === undefined ? 0 : a.temperature,
           stream: true
         }),
@@ -948,7 +970,7 @@ export async function callModel(env, args) {
     drain
       ? buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: true, scenario: "drain" })
       : applyFreeOrder(
-        buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
+        buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly, includeGeneral: a.includeGeneral }),
         await getFreeOrder(env)
       ),
     cool

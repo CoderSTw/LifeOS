@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T06:25Z";
+export const MOBILE_BUILD = "2026-11-18T09:10Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -991,6 +991,16 @@ html{interpolate-size:allow-keywords}
   max-height:120px;min-height:30px;outline:none;
 }
 #input:focus{outline:none;box-shadow:none;border-color:transparent;background:transparent}
+/* AI 详答：固定宽度两态开关，放输入框前；ON 用主色实心，OFF 透明描边。
+   .ctrlrow 是故意隐藏的（Owner 决策），开关必须活在 composer 里。 */
+.ai-toggle{
+  flex:0 0 auto;align-self:center;border:1px solid var(--line);border-radius:999px;
+  background:transparent;color:var(--ink3);font-family:inherit;font-size:12px;line-height:1;
+  padding:7px 9px;cursor:pointer;outline:none;white-space:nowrap;
+  -webkit-tap-highlight-color:transparent;transition:background .18s ease,color .18s ease,border-color .18s ease;
+}
+.ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
+.ai-toggle:active{opacity:.75}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
@@ -1055,6 +1065,7 @@ dialog.ev-dialog::backdrop{
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
+    <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
     <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
     <button id="send" class="send" type="button" aria-label="发送">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
@@ -1542,12 +1553,14 @@ dialog.ev-dialog::backdrop{
   var SESSION_STORE = 'lifeos_session_v1';
   var MASK_MODULE = { intimate: 'intimate', bazi: 'bazi', socratic: 'socratic', analyst: 'socratic' };
   var CHAT_STORE = 'lifeos_chat_v1';
+  var AI_MODE_STORE = 'lifeos_ai_mode_v1';
   var chatHistory = [];
   try { chatHistory = JSON.parse(localStorage.getItem(CHAT_STORE) || '[]') || []; } catch (e) { chatHistory = []; }
   if (!Array.isArray(chatHistory)) chatHistory = [];
 
   var $ = function (id) { return document.getElementById(id); };
   var chat = $('chat'), empty = $('empty'), input = $('input'), sendBtn = $('send');
+  var aiToggleBtn = $('aiToggle');
   var taskList = $('taskList'), scrim = $('scrim');
   var taskDrawer = $('taskDrawer'), setDrawer = $('setDrawer');
   // 底部面板遮罩与当前面板：提前到 DOM 引用区初始化。首屏若直接是内屏宽栏，
@@ -1558,6 +1571,7 @@ dialog.ev-dialog::backdrop{
   var activeKey = '';
   var modelPref = 'auto';
   var maskPref = 'default';
+  var aiMode = false;
   var busy = false;
   // 跨设备会话号：本机第一次打开时生成，之后换手机 / 电脑都用它把聊天拉回来。
   var sessionId = '';
@@ -1565,6 +1579,7 @@ dialog.ev-dialog::backdrop{
   try { activeKey = localStorage.getItem(KEY_STORE) || ''; } catch (e) {}
   try { modelPref = localStorage.getItem(MODEL_STORE) || 'auto'; } catch (e) {}
   try { maskPref = localStorage.getItem(MASK_STORE) || 'default'; } catch (e) {}
+  try { aiMode = localStorage.getItem(AI_MODE_STORE) === '1'; } catch (e) {}
   try { sessionId = localStorage.getItem(SESSION_STORE) || ''; } catch (e) {}
   if (!sessionId) {
     sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1856,6 +1871,22 @@ dialog.ev-dialog::backdrop{
     if (s) s.textContent = '免费接口 · 自动';
   }
 
+  // AI 详答两态开关：只切内容深度，不切模型/角色（模型仍走自动免费池）。
+  function renderAiToggle() {
+    if (!aiToggleBtn) return;
+    aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
+    aiToggleBtn.textContent = aiMode ? 'AI 详答 · 开' : 'AI 详答';
+    input.placeholder = aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…';
+  }
+  if (aiToggleBtn) {
+    aiToggleBtn.addEventListener('click', function () {
+      aiMode = !aiMode;
+      try { localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0'); } catch (e) {}
+      renderAiToggle();
+    });
+  }
+  renderAiToggle();
+
   // ---------- 底部面板（AI 模式 / ＋ 共用一套开合） ----------
   // sheetScrim / openSheet 已在顶部 DOM 引用区初始化，此处只定义开合逻辑。
   function closeSheets() {
@@ -2020,8 +2051,14 @@ dialog.ev-dialog::backdrop{
       b.__und = und;
     }
 
+    var isAi = String(info.mode || '') === 'ai';
     var body = el('div');
     var rawText = String(text || '');
+    if (isAi) {
+      // AI 详答：长文用 Markdown 渲染，不折叠（小标题/清单是答案的主体）。
+      renderMd(rawText, body);
+      body.className = 'md';
+    } else {
     // 先给结论，细节折起来：只在有 --- 分隔时拆，普通回答原样显示
     // 用逐行找 --- 代替正则：正则字面量跨行会把整段脚本写坏（今天真发生了）
     // 换行一律用 NL 变量：正则/转义字面量在这个文件里已经坑过两次
@@ -2052,6 +2089,7 @@ dialog.ev-dialog::backdrop{
       var inner2 = el('div', 'detail-body', rawText.slice(cut).trim());
       det2.appendChild(sum2); det2.appendChild(inner2); body.appendChild(det2);
     } else { body.textContent = rawText; }
+    }
     b.appendChild(body);
 
     // 出处只留一行；其余收进“更多出处”，不把回答下面堆成三行。
@@ -2059,7 +2097,11 @@ dialog.ev-dialog::backdrop{
       var citeLine = function (c) {
         var line = el('div', 'cite', '出处：' + (c.title || '未命名资料') +
           (c.where ? ' · ' + c.where : ''));
-        if (c.doc_id) line.addEventListener('click', function () { openDoc(c.doc_id, c.title); });
+        if (c.url) {
+          line.addEventListener('click', function () {
+            window.open(c.url, '_blank', 'noopener,noreferrer');
+          });
+        } else if (c.doc_id) { line.addEventListener('click', function () { openDoc(c.doc_id, c.title); }); }
         return line;
       };
       b.appendChild(citeLine(info.cites[0]));
@@ -2102,10 +2144,19 @@ dialog.ev-dialog::backdrop{
       } else fb();
     };
     // 复制不再单独占一行，挂在模型名/耗时同一行的末尾
-    if (meta || text) {
+    if (meta || text || isAi) {
       var metaRow = el('div', 'meta');
       if (b.__und) metaRow.appendChild(b.__und);
-      if (meta) metaRow.appendChild(document.createTextNode(meta + ' · '));
+      if (isAi) {
+        var webN = Number(info.web && info.web.n || 0);
+        var aiLabel = webN > 0 ? '联网 · ' + webN + ' 条来源' : '通用回答 · 未查档案';
+        metaRow.appendChild(el('span', 'und-tag kind-chip ask', aiLabel));
+      }
+      if (meta) {
+        if (metaRow.childNodes.length) metaRow.appendChild(document.createTextNode(' · '));
+        metaRow.appendChild(document.createTextNode(meta));
+      }
+      if (metaRow.childNodes.length) metaRow.appendChild(document.createTextNode(' · '));
       metaRow.appendChild(cp);
       b.appendChild(metaRow);
     } else if (b.__und) { b.appendChild(b.__und); }
@@ -2200,9 +2251,11 @@ dialog.ev-dialog::backdrop{
     if (!text) return;
     if (!activeKey) { openDrawer(setDrawer); setConn('请先输入访问密钥'); return; }
 
-    // 带最近 8 轮给服务端：只用于理解指代和延续语气，不当档案证据。
-    var historyForModel = chatHistory.slice(-8).map(function (m) {
-      return { role: m.r === 'u' ? 'user' : 'assistant', content: String(m.t || '').slice(0, 1200) };
+    // 带最近对话给服务端：只用于理解指代和延续语气，不当档案证据。
+    // 普通模式 8 轮 × 1200 字（原样）；AI 详答 12 轮 × 4000 字（后端已放宽）。
+    var histTurns = aiMode ? 12 : 8, histChars = aiMode ? 4000 : 1200;
+    var historyForModel = chatHistory.slice(-histTurns).map(function (m) {
+      return { role: m.r === 'u' ? 'user' : 'assistant', content: String(m.t || '').slice(0, histChars) };
     }).filter(function (m) { return !!m.content; });
     if (historyForModel.length && historyForModel[historyForModel.length - 1].role === 'user' &&
         historyForModel[historyForModel.length - 1].content === text) historyForModel.pop();
@@ -2221,9 +2274,11 @@ dialog.ev-dialog::backdrop{
     streamOrApi('/m/api/ai-chat/stream', {
       method: 'POST',
       body: JSON.stringify({
-        content: text, model_preference: 'auto', mask: 'default',
+        content: text, model_preference: modelPref || 'auto', mask: maskPref || 'default',
         history: historyForModel,
-        session_id: sessionId, operation_id: op, force_intent: opts.forceIntent || ''
+        session_id: sessionId, operation_id: op,
+        force_intent: aiMode ? '' : (opts.forceIntent || ''),
+        mode: aiMode ? 'ai' : 'normal'
       })
     }).then(function (d) {
       setBusy(false);
@@ -2252,6 +2307,8 @@ dialog.ev-dialog::backdrop{
       }
       var info = { understanding: d.understanding, question: text,
         intent: d.intent,
+        mode: d.mode || (aiMode ? 'ai' : ''),
+        web: d.web || null,
         recordKind: d.record_kind, inboxId: d.inbox_id,
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
         plan: d.plan || '', task_id: d.task_id || 0 };

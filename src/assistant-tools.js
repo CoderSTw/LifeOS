@@ -109,7 +109,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "web.none", permission: "read", archive: false,
-    description: "当前版本没有联网检索工具；需要外部最新信息时如实说明无法联网。",
+    description: "助理这条路径没有联网检索工具；需要外部最新信息时如实说明无法联网，并提示用户改用聊天框的「AI 详答」开关（那条路径会先联网检索再作答）。",
     params: {}
   }
 ];

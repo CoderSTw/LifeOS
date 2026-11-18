@@ -21,6 +21,9 @@ import {
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
 import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
+// AI 详答模式的联网检索：查外部世界，与档案检索（retrieveForChat）证据等级不同，
+// 结果必须带 URL 回查，且不进小抄/事实账本。
+import { webSearch, searchContext, webCites, searchProbe } from "./web-search.js";
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
@@ -4043,6 +4046,22 @@ async function aiProbeEndpoint(request, env) {
   }, r.ok ? {} : { user_message: r.user_message }));
 }
 
+// 联网检索探针：三条通道各打一次真实请求，逐条报状态/耗时/条数/样本（不含密钥）。
+// 为什么必须有这条路由：本机 IP 与 Cloudflare 出口 IP 被目标站区别对待，
+// 本机测通的通道线上未必通，不能拿本机结果当线上结论。
+async function aiSearchProbeEndpoint(request, env, url) {
+  const rl = await mobileRateLimit(env, request, "search_probe", 6);
+  if (!rl.allowed) return json({ error: "rate_limited", retry_after_seconds: 60 }, 429, { "retry-after": "60" });
+  let q = url && url.searchParams ? String(url.searchParams.get("q") || "") : "";
+  if (!q) {
+    let body = {};
+    try { body = await request.json().catch(() => ({})); } catch { body = {}; }
+    q = typeof body.query === "string" ? body.query : "";
+  }
+  const r = await searchProbe(env, q);
+  return json({ probe: "web-search", ...r });
+}
+
 async function assistantConfig(env) {
   const model = resolveModel(env.AI_MODEL);
   const peak = isPeak();
@@ -5469,19 +5488,64 @@ async function retrieveForChat(env, question, extraTerms) {
 }
 
 // 客户端带来的最近几轮对话：只用于理解指代和延续语气，不当作档案证据。
-function chatHistoryForModel(value, current) {
+// opts 只在 AI 详答模式放宽（多轮长对话要记住上文）；普通模式仍是 8 轮 × 1200 字。
+function chatHistoryForModel(value, current, opts) {
   if (!Array.isArray(value)) return [];
+  const o = opts || {};
+  const turns = Number(o.turns) > 0 ? Number(o.turns) : 8;
+  const chars = Number(o.chars) > 0 ? Number(o.chars) : 1200;
   const out = [];
-  for (const m of value.slice(-8)) {
+  for (const m of value.slice(-turns)) {
     if (!m || typeof m !== "object") continue;
     const role = m.role === "user" ? "user" : "assistant";
-    const content = String(m.content || "").trim().slice(0, 1200);
+    const content = String(m.content || "").trim().slice(0, chars);
     if (!content) continue;
     out.push({ role, content });
   }
   const last = out[out.length - 1];
   if (last && last.role === "user" && last.content === String(current || "").trim()) out.pop();
   return out;
+}
+
+// ---------- AI 详答模式（聊天框两态开关的 ON 档）----------
+// Owner 2026-11-18 拍板的三条口径：同时接联网搜索；免费链按设置面板的最新顺序（不插队）；
+// 约 3000 字、超时放宽到 120s。付费通道一律不碰（freeOnly 硬口径）。
+const AI_DEEP_MAX_TOKENS = 3000;      // 正文额度：约 3000 字
+const AI_DEEP_REASONING_PAD = 2000;   // 只给思考型模型额外加的 thinking 预算
+const AI_DEEP_TIMEOUT_MS = 120000;
+
+// 流式与非流式共用这一份 prep：prompt 和 meta 只写一次，避免两个分支日后漂移。
+async function aiDeepPrep(env, content, maskNote) {
+  const ws = await webSearch(env, content);
+  const system = [
+    "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及时间、版本、“最新/目前”的判断，以这一天为准。",
+    "【当前角色】" + maskNote, "",
+    "现在是 AI 详答模式：用户要有深度、可核查的长回答，不是寒暄，也不是查他的个人档案。",
+    "不要假装翻过他的档案，不要编造他档案里的内容。你没有保存权限：不要说“已记录 / 已保存 / 已记住”。",
+    ws.ok
+      ? "下面【联网资料】是刚检索到的外部资料，编号就是引用号。事实性内容必须依据这些资料，并在句末用 [1] [2] 标注编号；"
+        + "资料没覆盖的部分，明说“资料里没查到”，再给你的判断并标注这是推断。不要编造资料里没有的名称、数字、日期或链接。"
+      : "本次联网检索没拿到可用资料（原因：" + (ws.code || "unknown") + "）。开头必须如实说明“这次没查到外部资料，下面是我基于已有知识的回答，可能过时或有误”，"
+        + "然后再答。绝不编造来源、链接或清单；清单类问题只列你有把握的条目，其余放进“待核实”。",
+    "用中文写，Markdown 排版：先一句结论，再分小节展开（## 小标题、列表，必要时表格）。",
+    "篇幅约 3000 字（2500–3500 字）。信息密度优先：不凑字数、不重复结论、不写“希望对你有帮助”这类客套。",
+    "清单类问题（“有哪些”）逐条列：名称 + 关键事实 + 来源编号；不确定的条目单独放“待核实”小节。",
+    "这是多轮对话：延续上文，用户追问时不要从头重复已经说过的内容。"
+  ].join("\n");
+  const messages = [{ role: "system", content: system }];
+  if (ws.ok) messages.push({ role: "system", content: "【联网资料】\n" + searchContext(ws.results) });
+  return {
+    ws, messages,
+    meta: {
+      mode: "ai",
+      web: {
+        ok: !!ws.ok, provider: ws.provider || null, n: (ws.results || []).length,
+        code: ws.code || null, ms: ws.ms || 0, credits: ws.credits || 0, cached: !!ws.cached,
+        credits_today: ws.credits_today ?? null, credits_cap: ws.credits_cap ?? null
+      },
+      sources: ws.ok ? webCites(ws.results) : []
+    }
+  };
 }
 
 // 记录四类的派生：妙想进想法库；往事/当下的事件进候选事实；纯状态只做观察。
@@ -5597,7 +5661,11 @@ async function aiChatStream(request, env) {
   const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
   if (!content.trim()) return err("content_required", 400);
 
-  const history = chatHistoryForModel(parsed.value.history, content);
+  // AI 详答模式（聊天框两态开关的 ON 档）：通用知识长回答 + 联网资料。
+  // 刻意不查档案、不走 0 token 快捷直答（那些都是短答）、不写小抄/事实账本——
+  // 外部世界的说法和他自己的档案证据等级不同，混在一起就毁掉可追溯这条底线。
+  const aiMode = String(parsed.value.mode || "").trim() === "ai";
+  const history = chatHistoryForModel(parsed.value.history, content, aiMode ? { turns: 12, chars: 4000 } : null);
   const pref = typeof parsed.value.model_preference === "string" ? parsed.value.model_preference.trim() : "auto";
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
   let maskNote = MASKS[maskKey] || MASKS.default;
@@ -5614,7 +5682,7 @@ async function aiChatStream(request, env) {
     start(c) { c.enqueue(sse({ ...o, done: true })); c.close(); }
   }), { status: 200, headers: SSE_HEADERS });
 
-  const cancelHit = await tryCancelReminder(env, content);
+  const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
   if (cancelHit) return quick(cancelHit);
 
   // 快速路径：事实 / 建议直读，一个事件就结束，0 token
@@ -5622,26 +5690,30 @@ async function aiChatStream(request, env) {
   // 这里和 aiChatRouter 共用同一份，避免两处各写一份之后互相漂移。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
   const gateSaysQuestion = looksLikeFactQuestion(content);
-  if (gateSaysQuestion) {
+  if (!aiMode && gateSaysQuestion) {
     const h = await tryFactAnswer(env, content);
     if (h) return quick(h);
   }
-  const ih = await tryInsightAnswer(env, content);
+  const ih = aiMode ? null : await tryInsightAnswer(env, content);
   if (ih) return quick(ih);
 
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
   // v3：一次分类同时拿到意图 + 检索词，替代原来「先判 RECORD/QUERY，再单独扩写检索词」两次调用。
   // 高置信走规则（0 token、0 网络），拿不准才问免费模型；这与 RouteLLM 的便宜优先同源。
-  const cls = await classifyIntent(env, content, { callModel });
+  // AI 详答模式恒为 ask：省掉一次分类调用，也免得长问题被误判成 record 写进档案。
+  const cls = aiMode
+    ? { intent: "ask", source: "ai_mode", keywords: [], provider: null, ms: 0 }
+    : await classifyIntent(env, content, { callModel });
   // 门禁说这是问句、分类却说是日记时改判 query。依据与 aiChatRouter 里的同一处注释：
   // glm-4-flash 把「我老婆叫什么名字」判成 RECORD，导致问题被静默吞掉，3/3 稳定复现；
   // 而生产 chat_logs 里 41 条真实用户消息中，含疑问词的 6 条全是真问题，
   // 不含疑问词的 35 条全是陈述句日记，误改判风险实测 0/35。
   if (cls.intent === "record" && gateSaysQuestion) { cls.intent = "query"; cls.source = "gate_override"; }
   // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
-  const forced = String(parsed.value.force_intent || "").trim();
+  // AI 详答模式不接受改判——改判成 query/record 就等于把外部回答塞进档案流水线。
+  const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
-  const understanding = understandingLine(cls, content);
+  const understanding = aiMode ? "AI 详答 · 通用知识（不查档案）" : understandingLine(cls, content);
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
@@ -5715,6 +5787,23 @@ async function aiChatStream(request, env) {
 
   // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
   if (cls.intent === "ask") {
+    // AI 详答档：联网 + 长文 + 120s，走同一份免费链（通用链只追加在末尾，不插队）。
+    if (aiMode) {
+      const prep = await aiDeepPrep(env, content, maskNote);
+      const upAI = await callModelStream(env, {
+        messages: prep.messages.concat(history, [{ role: "user", content }]),
+        maxTokens: AI_DEEP_MAX_TOKENS, reasoningPad: AI_DEEP_REASONING_PAD,
+        temperature: 0.4, prefer: pref, includeGeneral: true, timeoutMs: AI_DEEP_TIMEOUT_MS
+      });
+      if (!upAI.ok) {
+        return quick({
+          ok: true, type: "ask", intent: "ask", understanding, degraded: true,
+          answer: "免费模型这次都没接上（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
+          ...prep.meta
+        });
+      }
+      return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta });
+    }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
@@ -5868,10 +5957,12 @@ async function aiChatRouter(request, env) {
   const content = typeof parsed.value.content === "string" ? parsed.value.content : "";
   if (!content.trim()) return err("content_required", 400);
 
-  const cancelHit = await tryCancelReminder(env, content);
+  // AI 详答模式：与 aiChatStream 同一口径（不查档案、不走快捷直答、恒为 ask）。
+  const aiMode = String(parsed.value.mode || "").trim() === "ai";
+  const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
   if (cancelHit) return json(cancelHit);
 
-  const history = chatHistoryForModel(parsed.value.history, content);
+  const history = chatHistoryForModel(parsed.value.history, content, aiMode ? { turns: 12, chars: 4000 } : null);
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
@@ -5882,13 +5973,13 @@ async function aiChatRouter(request, env) {
   // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
   const gateSaysQuestion = looksLikeFactQuestion(content);
-  if (gateSaysQuestion) {
+  if (!aiMode && gateSaysQuestion) {
     const pinnedHit = await tryFactAnswer(env, content);
     if (pinnedHit) return json(pinnedHit);
   }
 
   // 建议类：读上周预计算好的洞察卡，同样 0 token
-  const insightHit = await tryInsightAnswer(env, content);
+  const insightHit = aiMode ? null : await tryInsightAnswer(env, content);
   if (insightHit) return json(insightHit);
 
   // 前端模型选择器传来的偏好：
@@ -5900,12 +5991,14 @@ async function aiChatRouter(request, env) {
 
   // ---------- 1) 理解：一次调用同时拿意图 + 检索词（v3）----------
   // 高置信走规则（0 token），拿不准才叫免费模型；付费模型只用在真正要写方案的地方。
-  const cls = await classifyIntent(env, content, { callModel });
+  const cls = aiMode
+    ? { intent: "ask", source: "ai_mode", keywords: [], provider: null, ms: 0 }
+    : await classifyIntent(env, content, { callModel });
   if (cls.intent === "record" && gateSaysQuestion) { cls.intent = "query"; cls.source = "gate_override"; }
   // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
-  const forced = String(parsed.value.force_intent || "").trim();
+  const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
-  const understanding = understandingLine(cls, content);
+  const understanding = aiMode ? "AI 详答 · 通用知识（不查档案）" : understandingLine(cls, content);
 
   if (cls.intent === "remind") {
     return json(await handleReminder(env, cls, content, understanding));
@@ -5951,6 +6044,25 @@ async function aiChatRouter(request, env) {
 
   // ---------- 2c) ASK：要观点不要档案，跳过检索 ----------
   if (cls.intent === "ask") {
+    // AI 详答档（非流式兜底，与流式同一份 prep）。freeOnly 显式传 true：
+    // callModel 的 freeOnly 默认是 undefined，会把付费候选放进链里，这里绝不能碰付费。
+    if (aiMode) {
+      const prep = await aiDeepPrep(env, content, maskNote);
+      const rAI = await callModel(env, {
+        messages: prep.messages.concat(history, [{ role: "user", content }]),
+        maxTokens: AI_DEEP_MAX_TOKENS, reasoningPad: AI_DEEP_REASONING_PAD,
+        temperature: 0.4, prefer: pref, freeOnly: true, includeGeneral: true,
+        longForm: true, timeoutMs: AI_DEEP_TIMEOUT_MS, task: "ai_deep"
+      });
+      return json({
+        ok: true, type: "ask", intent: "ask", understanding,
+        answer: rAI.ok ? String(rAI.text || "").trim()
+          : "免费模型这次都没接上（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
+        keywords: [], degraded: !rAI.ok || !!rAI.degraded,
+        model_used: rAI.model, model_label: rAI.label,
+        ...prep.meta
+      });
+    }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
@@ -6618,6 +6730,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ai/status" && method === "GET") return aiStatusEndpoint(env);
       if (path === "/m/api/ai/usage" && method === "GET") return aiUsageEndpoint(env, url);
       if (path === "/m/api/ai/probe" && method === "POST") return aiProbeEndpoint(request, env);
+      if (path === "/m/api/ai/search-probe" && (method === "POST" || method === "GET")) return aiSearchProbeEndpoint(request, env, url);
       if (path === "/m/api/ai/resources" && method === "GET") return aiResourcesEndpoint(env, url);
       if (path === "/m/api/ai/reminders" && method === "GET") return aiRemindersEndpoint(env);
       if (path === "/m/api/ai/resources/quota" && method === "POST") return aiResourceQuotaUpdate(request, env);
@@ -6848,6 +6961,11 @@ async function handleRequest(request, env, requestId) {
     if (path === "/api/ai/probe") {
       if (method !== "GET") return err("method_not_allowed", 405);
       return json({ ok: true, results: await probeProviders(env, url.searchParams.get("scope")) });
+    }
+    // 诊断：联网检索三条通道各打一次真实请求（AI 详答模式用），?q= 换问句
+    if (path === "/api/ai/search-probe") {
+      if (method !== "GET" && method !== "POST") return err("method_not_allowed", 405);
+      return aiSearchProbeEndpoint(request, env, url);
     }
     // 调度器自检：哪些通道配好了、按什么顺序尝试、今天还剩多少付费预算（不含密钥）
     if (path === "/api/ai/router") {

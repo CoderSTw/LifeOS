@@ -420,6 +420,30 @@ try {
     assert.equal(full.capped, false);
   });
 
+  await t("点对点探针能打到小任务链专属通道，默认体检不去打", async () => {
+    const env = {
+      ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+      TENCENT_MINIMAX_API_KEY: "tencent-mm-test-key-01234567890"
+    };
+    const hits = [];
+    globalThis.fetch = async (url, init) => {
+      hits.push({ url: String(url), model: JSON.parse(init.body).model });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const one = await probeProviders(env, "provider:tencent_mm");
+    assert.equal(one.length, 1, "点对点应该只命中这一条，实际 " + one.length);
+    assert.equal(one[0].configured, true, "配了 TENCENT_MINIMAX_API_KEY 就该探到（以前小任务链专属通道永远探不到）");
+    assert.equal(hits.length, 1);
+    // nvidia 没配 Secret：如实报未配置，而不是当成"通道坏了"
+    const nv = await probeProviders({ ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" }, "provider:nvidia");
+    assert.equal(nv[0].configured, false);
+    // 默认体检不打小任务链专属通道（成本口径不变），也绝不打付费档
+    hits.length = 0;
+    await probeProviders(env);
+    assert.ok(!hits.some((h) => h.model === "minimax-m3.1-flash"), "默认体检不该顺手打小任务链专属通道");
+    assert.equal(hits.filter((h) => paidModels.has(h.model)).length, 0);
+  });
+
 } finally {
   globalThis.fetch = realFetch;
 }

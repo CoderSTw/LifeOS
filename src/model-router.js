@@ -1022,10 +1022,14 @@ export async function listProviderModels(env) {
 //   "provider:x" 或 "key:x" → 只打匹配的那一条，换 tunnel、改 base 后点对点验收用
 export async function probeProviders(env, scope) {
   const s = String(scope || "free");
-  let all = s === "all"
-    ? FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN)
-    : FREE_CHAIN.concat(GENERAL_CHAIN);
+  // 默认体检仍只打长文链（FREE+GENERAL），成本不变；
+  // 但点对点探针（scope=provider:x / key:x）要能打到小任务链的通道：
+  // tencent_mm / nvidia 这类只出现在 SMALL_CHAIN 里，以前按 FREE+GENERAL 过滤永远探不到，
+  // 排查"这条通道到底通不通"只能靠猜。付费档仍然只有 scope=all 才发请求（硬规则）。
   const one = /^(?:provider|key):(.+)$/.exec(s);
+  let all = s === "all"
+    ? FREE_CHAIN.concat(GENERAL_CHAIN).concat(SMALL_CHAIN).concat(PAID_CHAIN)
+    : FREE_CHAIN.concat(GENERAL_CHAIN).concat(one ? SMALL_CHAIN.filter((c) => c.tier !== "paid") : []);
   if (one) all = all.filter((c) => c.provider === one[1] || c.key === one[1]);
   const out = [];
   for (const cand of all) {

@@ -146,8 +146,8 @@ t("档案政策：所有免费模型可读档案，Qwen 仍不进自动档案链
   assert.ok(noCtx.some((m) => m.provider === "radeon"));
 });
 
-t("免费额度目录覆盖 12 个模型（含两个本机网关），且每个都有核实日期", () => {
-  assert.equal(FREE_MODEL_QUOTAS.length, 12);
+t("免费额度目录覆盖 13 个模型（含三个本机网关），且每个都有核实日期", () => {
+  assert.equal(FREE_MODEL_QUOTAS.length, 13);
   const keys = new Set();
   for (const q of FREE_MODEL_QUOTAS) {
     assert.ok(q.key && !keys.has(q.key), "key 缺失或重复：" + q.key);
@@ -155,7 +155,7 @@ t("免费额度目录覆盖 12 个模型（含两个本机网关），且每个�
     assert.ok(q.display && q.provider && q.model);
     // 本机网关（workbuddy/qwen_gw）没有官方公开来源页，source_url 允许为空；其余必须有 https 来源。
     if (q.source_url) assert.ok(/^https:\/\//.test(q.source_url), "来源必须是 https：" + q.key);
-    else assert.ok(["workbuddy-flash", "qwen-gw-auto"].includes(q.key), "无来源只应发生在本机网关：" + q.key);
+    else assert.ok(["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"].includes(q.key), "无来源只应发生在本机网关：" + q.key);
     assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(q.verified_at), "缺少核实日期：" + q.key);
     assert.ok(["calls", "neurons", "usage", "rate_only"].includes(q.quota_kind));
     assert.ok(Array.isArray(q.roles) && q.roles.length >= 1);

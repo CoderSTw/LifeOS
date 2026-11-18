@@ -31,6 +31,27 @@ export const FREE_MODEL_QUOTAS = [
     note: "本机 WorkBuddy 网关每日免费优先档，默认 300K 上下文；额度与登录态由 BuddySwitch 管理，网关无法读取精确余额。Owner 指定为免费池第一。"
   },
   {
+    key: "workbuddy-free",
+    provider: "workbuddy",
+    model: "hy4flash-free",
+    display: "WorkBuddy · hy4flash-free",
+    channel: "本机网关（日常第三）",
+    archive: true,
+    quota_kind: "rate_only",
+    daily_limit: null,
+    daily_unit: "次",
+    rpm: null,
+    tpm: null,
+    reset: "rate_only",
+    roles: ["general", "code", "json", "extract", "archive_qa"],
+    quality: { general: 4, code: 4, json: 4, archive: 4, classify: 4 },
+    latency_ms: 3900,
+    source_url: "",
+    verified_at: "2026-11-18",
+    note: "WorkBuddy 的永久免费档（倍率 0、不扣积分），2026-11-18 实测 57891 直连 200 / 3.9s。" +
+      "额度与限流由 WorkBuddy 客户端管理，读不到数字；排在 hy4flash 与 qwork-auto 之后——先吃当天会过期的会员额度，再轮到这档。"
+  },
+  {
     key: "qwen-gw-auto",
     provider: "qwen_gw",
     model: "qwork-auto",

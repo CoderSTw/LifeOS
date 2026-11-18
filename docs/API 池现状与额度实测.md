@@ -12,6 +12,7 @@
 | 通道 | provider / model | 层级 | 用在哪 | 实测状态 |
 |---|---|---|---|---|
 | WorkBuddy 网关 | `workbuddy` / hy4flash | 免费 | **日常第一**（你的准则），批量垫底 | 探针 200 / 1.9s |
+| WorkBuddy 永久免费档 | `workbuddy` / hy4flash-free | 免费（倍率 0） | 日常第三，批量垫底（2026-11-18 新增，见第七节） | 本机直连 57891 实测 200 / 3.9s |
 | 千问办公网关 | `qwen_gw` / qwork-auto | 免费 | **日常第二**，批量垫底 | 探针 200 / 3.4s |
 | 智谱 GLM-4-Flash | `zhipu` / glm-4-flash-250414 | 免费 | 日常池 + 小任务链首选（7 天 678 成 674） | 探针 200 / 0.5s |
 | 硅基流动 Qwen3-8B | `siliconflow` / Qwen/Qwen3-8B | 免费 | 日常池 | 探针 200 / 4.3s |
@@ -22,7 +23,6 @@
 | **Workers AI（绑定）** | `workersai` / @cf/meta/llama-3.1-8b-instruct-fp8 | 免费 | **批量第一**（10k neurons/天共享） | 绑定探针 ok / 1.0s；当晚 201 次全成功 |
 | Radeon Qwen3.8-27B | `radeon_qwen` / Qwen3.8-27B | 免费·手动 | 通用/代码手动选 | 探针 200 / 1.2s |
 | 腾讯 TokenHub MiniMax | `tencent_mm` / minimax-m3.1-flash | 免费·小任务链 | 意图分类第二 | 探针 200 / 2.8s（**11-18 才恢复**，见第四节） |
-| 魔搭 MiniMax-M3 | `modelscope` + MiniMax/MiniMax-M3 | 免费·小任务链 | 意图分类第三 | Secret 复用魔搭 Key，未单独实测 |
 
 配置存在、**Secret 没配**、所以不参与路由（代码已就绪，配上 Key 即生效）：
 
@@ -87,6 +87,7 @@
 | R2 存储 / Queues / Durable Objects | 一直未开 | 没有对应场景；流式明确不引入 DO | 配置里无绑定 |
 | 魔粒当调用额度 | 2026-11-10 那次"纠正"本身是错的 | 11-10 以为魔粒只是算力点数，把额度页改成"2000 次/天" | 2026-11-18 官网复核：官方已改成**魔粒兑换调用**（本模型 1 魔粒/次，日发 200+50），目录与探针文案回到魔粒口径 |
 | 本地 PP-OCR 换代（v3→v6） | 2026-11-05 实测 | 总产出几乎不涨（约 +0.2%），碎渣依旧 | 转百度在线高精度；本地结果降为对照附录 |
+| 魔搭 MiniMax/MiniMax-M3（小任务链第三档） | 2026-11-18 探针实测 | 平台直接回 400 `Model id : MiniMax/MiniMax-M3 , has no provider supported`——账号里根本没有这个 provider | 已从小任务链删除；同族 MiniMax M3.1 Flash 在 WorkBuddy 57891 实测 200，要补位得先决定它算不算"本机网关垫底" |
 | NVIDIA NIM / MiniMax 官方 | 未作废，但一直没配上 | Secret 从未写入；且 11-17 之前代码里还有嵌套错位让它们读不到 | 代码已修通，等 Key |
 
 ---
@@ -98,6 +99,13 @@
    （`scope=provider:x` / `key:x`）现在覆盖小任务链（付费档仍只在 `scope=all` 才发请求）。
 2. **配置表嵌套错位**（上一轮已修）：NVIDIA / 腾讯 TokenHub / MiniMax 官方三条曾嵌在
    DeepSeek 格子里读不到。修好后 `tencent_mm` 首次探针 200（2.8s）。
+
+3. **同一 provider 挂两个档位时，第二条会被 provider 级模型变量带跑**（2026-11-18 部署后线上回读抓到）：
+   `resolveModel` 先读 `MODEL_ENV[provider]`（如 `WORKBUDDY_MODEL`）再回落到通道自己的 model，
+   于是新加的 `workbuddy-free`（hy4flash-free）在 `/api/ai/router` 里显示成 `hy4flash`——
+   探针、台账、面板说的都不是同一件事。现在通道可以 `modelPin: true` 钉住自己的模型名，
+   `tests/ai-provider.test.mjs` 里「同 provider 多档位」一条断言"实际发出去的 model"而不只是显示值。
+   同一次排查顺手探针打死了魔搭 MiniMax-M3（见第三节）。
 
 ---
 
@@ -156,3 +164,33 @@
   排查单条用 `scope=key:通道名`。
 - 台账口径：失败行不计消耗；token 有 `token_source='api'/'estimated'/'unavailable'` 三种来源，
   面板显示"含估算 N 次"。
+- 冷却记录：`/api/ai/router` 的 `cooling` 与每行 `cooling_until` 如实显示；
+  网关重启或客户端重新登录后，面板「清掉冷却记录」（`POST /m/api/daily/order {action:"clear_cooldowns"}`）立刻恢复原位。
+
+---
+
+## 七、本机新增的统一智能网关（57900）与 LifeOS 的取舍（2026-11-18）
+
+Qoder IDE 那侧新起了一个「统一智能网关」`smart_gateway.py`（127.0.0.1:57900），把 WorkBuddy 与千问两条线
+合并成一份模型清单，并自带**健康度记忆降级**：`hy4flash-free → qwork-auto → deepseek-v4.1-flash-sg`，
+429 会解析报错里的 `reset at … UTC+8` 精确冷却、5xx 冷却 5 分钟，响应头 `X-Smart-GW-Served-By` 标明实际服务者。
+
+**LifeOS 不改连它，两条本机通道继续直连 57891 / 8787。** 两个理由，都不是嫌新：
+
+1. **它的最后一档扣 WorkBuddy 积分。** LifeOS 的硬口径是"只用免费额度，免费失败就暂缓，绝不回落付费"，
+   把命运交给一个会自费兜底的网关，等于让后台批量悄悄花他的积分。
+2. **台账归属会失真。** 智能网关按入口模型名选链，LifeOS 请求 `hy4flash` 时可能被另一档服务，
+   D1 里写的 provider/model 就不再是实话——而"谁真的服务了这一句"正是这套系统唯一能复盘的证据。
+
+**借的是思路，不是链路**：LifeOS 自己在 `model-router.js` 里实现了同一套健康度记忆（`dq:cool:v1`），
+日常链和批量链都吃——429/5xx/超时的通道自动挪到链尾、到点或被试成功一次即回原位；
+只挪不删，全池都在冷却时退回原顺序，绝不把池子判死。面板与 `/api/ai/router` 都会如实写出冷却截止时刻。
+
+同时新增一条本机通道 `workbuddy-free`（模型 `hy4flash-free`，倍率 0、不扣积分，实测 200 / 3.9s），
+排在日常第三、批量垫底：日常顺序仍然是他定的 hy4flash 第一、qwork-auto 第二，
+新增档只负责"当天会员额度撞壁后先在自家兜一层，再跨平台"。
+
+**明天要人做一件事**：千问通道的 refresh token 已过期、access token 约剩几十小时。
+失效后 LifeOS 会自动跳过它（不影响其它通道），但要恢复得靠本机操作：
+① 打开千问办公客户端重新登录；② Buddy2api 管理页（127.0.0.1:8787）→ 账号 → 重新检测/导入；
+③ 回 LifeOS 面板点一下「清掉冷却记录」。

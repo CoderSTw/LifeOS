@@ -257,6 +257,21 @@ export const FREE_CHAIN = [
     timeoutMs: 40000
   },
   {
+    key: "workbuddy-free",
+    provider: "workbuddy",
+    model: "hy4flash-free",
+    modelPin: true,                       // 不能被 WORKBUDDY_MODEL（hy4flash）带跑，见 resolveModel
+    label: "WorkBuddy · hy4flash-free（永久免费档，倍率 0）",
+    tier: "free",
+    // 2026-11-18 实测：本机 WorkBuddy 网关 57891 上另有这一档（倍率 x0、不扣积分），
+    // 和 hy4flash（每日免费额度、倍率 x0.03）是两回事：额度耗尽时 hy4flash 回 429 而不是悄悄扣积分。
+    // 位置刻意排在 hy4flash 与 qwork-auto **之后**——Owner 准则写的是这两条日常排最前，
+    // 先吃当天会过期的会员额度，再用不会过期的永久档，最后才跨平台到智谱/魔搭。
+    // 批量（榨额度）时它和另外两条本机网关一起垫底（见 DRAIN_TAIL_KEYS）。
+    reasoning: true,
+    timeoutMs: 25000
+  },
+  {
     key: "zhipu-free",
     provider: "zhipu",
     model: "glm-4-flash-250414",
@@ -344,7 +359,6 @@ export const SMALL_CHAIN = [
   { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
   { key: "tencent-mm-flash", provider: "tencent_mm", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ TokenHub（专用 key）", tier: "free", small: true, timeoutMs: 8000 },
   { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, thinkPad: true, timeoutMs: 12000 },
-  { key: "modelscope-minimax-m3", provider: "modelscope", model: "MiniMax/MiniMax-M3", label: "MiniMax M3 @ 魔搭（免费额度）", tier: "free", small: true, timeoutMs: 8000 },
   {
     key: "nvidia-minimax",
     provider: "nvidia",
@@ -428,10 +442,17 @@ const MODEL_ENV = {
 };
 
 function resolveModel(env, cand) {
-  const envName = MODEL_ENV[cand.provider];
-  if (envName) {
-    const m = String(env[envName] || "").trim();
-    if (m) return m;
+  // 通道自己钉住模型（modelPin）时，不读 provider 级的 MODEL_ENV 覆盖。
+  // 为什么要这条：同一个网关端口上可以挂多个档位——WorkBuddy 的 hy4flash（每日免费额度）
+  // 与 hy4flash-free（永久免费、倍率 0），魔搭的 Qwen3.8-Flash-Next 与 MiniMax-M3。
+  // env 覆盖是按 provider 生效的，不钉住的话，第二条通道会打着第一条的名字发请求，
+  // 探针、台账、面板说的都不是实话（2026-11-18 部署后线上回读才发现）。
+  if (!cand.modelPin) {
+    const envName = MODEL_ENV[cand.provider];
+    if (envName) {
+      const m = String(env[envName] || "").trim();
+      if (m) return m;
+    }
   }
   return cand.model;
 }
@@ -480,14 +501,13 @@ export const DRAIN_ORDER = [
   "siliconflow-free",
   "tencent-mm-flash",
   "tencent-tokenhub-minimax",
-  "modelscope-minimax-m3",
   "nvidia-minimax",
   "tencent-mimo-free",
   "radeon-deepseek",
   "radeon-qwen"
 ];
 // 本机网关：批量场景永远垫底（未登记的新通道排在它们之前，不会因为一次改名插到后面去）
-export const DRAIN_TAIL_KEYS = ["workbuddy-flash", "qwen-gw-auto"];
+export const DRAIN_TAIL_KEYS = ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"];
 
 export function applyDrainOrder(list) {
   const arr = Array.isArray(list) ? list.slice() : [];
@@ -501,6 +521,117 @@ export function applyDrainOrder(list) {
     .map((c, i) => ({ c, r: rank(c, i) }))
     .sort((a, b) => a.r - b.r)
     .map((x) => x.c);
+}
+
+// ============================================================
+// 通道健康度记忆（冷却）
+//
+// 2026-11-18 把本机「统一智能网关」那套健康度记忆搬进 LifeOS 自己的路由。
+// 为什么要搬：智能网关的降级链最后一档是 WorkBuddy 积分档（deepseek-v4.1-flash-sg），
+// 那是扣积分的——LifeOS 的硬规则是"只用免费额度、免费失败就暂缓，绝不回落付费"，
+// 所以 LifeOS 不能把命运交给它，只借它的思路：失败的通道记进 KV，下一轮自动跳过。
+//
+// 三条硬约束：
+//   1. 冷却只把候选挪到链尾，不删候选。全部在冷却里时自动退化成原顺序——
+//      "没有可用通道"必须是真没配置，不能是一份冷却记录把整池判死。
+//   2. 冷却时长来自证据：报错里写了官方给的重置时刻（WorkBuddy 形如
+//      `reset at 2026-11-18 10:17:06 UTC+8`）就用那个时刻，其次 Retry-After 头，
+//      都没有才按档默认（429 → 10 分钟；5xx / 超时 / 连不上 → 5 分钟）。
+//      上限 6 小时：一个写错的重置时间不能把通道锁一整天。
+//   3. 成功即销账：冷却中的通道被试成功了（说明上游恢复），立刻抹掉它的冷却。
+//
+// 4xx 里只冷却 429 与 5xx：400/401/403/404 是请求或配置的问题，冷却治不了它。
+// ============================================================
+export const COOLDOWN_KEY = "dq:cool:v1";
+export const COOLDOWN_429_MS = 10 * 60 * 1000;
+export const COOLDOWN_FAIL_MS = 5 * 60 * 1000;
+export const COOLDOWN_MAX_MS = 6 * 60 * 60 * 1000;
+const RESET_AT_RE = /reset at (\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*UTC\+8/i;
+
+// 由一次失败算该冷却多久（毫秒）。0 = 不冷却。
+export function cooldownMsFrom(code, detail, retryAfterS, nowMs) {
+  const now = nowMs || Date.now();
+  const c = String(code || "");
+  const is429 = c.indexOf("http_429") === 0;
+  const is5xx = /^http_5\d\d/.test(c);
+  const isDown = c === "timeout" || c.indexOf("network:") === 0;
+  if (!is429 && !is5xx && !isDown) return 0;
+
+  const m = RESET_AT_RE.exec(String(detail || ""));
+  if (m) {
+    const until = Date.parse(m[1] + "T" + m[2] + ":" + m[3] + ":" + (m[4] || "00") + "+08:00");
+    if (!Number.isNaN(until)) {
+      const ms = until - now;
+      // 官方说的重置时刻已经过去（或就在眼前）：不冷却，下一轮立刻重试。
+      return ms > 0 ? Math.min(ms, COOLDOWN_MAX_MS) : 0;
+    }
+  }
+  const ra = Number(retryAfterS);
+  if (Number.isFinite(ra) && ra > 0) return Math.min(Math.round(ra * 1000), COOLDOWN_MAX_MS);
+  if (is429) return COOLDOWN_429_MS;
+  return COOLDOWN_FAIL_MS;   // 5xx / 超时 / 连不上
+}
+
+// 把冷却中的候选挪到链尾，其余保持原顺序（日常链、批量链、覆盖顺序都不受影响）。
+export function orderWithCooldown(list, cool, nowMs) {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  const now = nowMs || Date.now();
+  const live = [], cooled = [];
+  for (const c of arr) {
+    const until = Number(cool && cool[c.key]) || 0;
+    if (until > now) cooled.push(c); else live.push(c);
+  }
+  return { chain: live.concat(cooled), cooled_keys: cooled.map((c) => c.key) };
+}
+
+const COOLDOWN_MEMO_MS = 45000;
+let coolMemo = { ts: 0, map: null };
+export function invalidateCooldowns() { coolMemo = { ts: 0, map: null }; }
+
+// 记账用：本次调用读冷却会不会真的打一次 KV（命中同实例的记忆就不打）。
+// Workers 一个实例里并发请求共享这份记忆，所以不能拿模块级计数器算，只能问"现在新不新"。
+export function cooldownReadWillHitKv() { return !!coolMemo.map && Date.now() - coolMemo.ts < COOLDOWN_MEMO_MS ? 0 : 1; }
+
+export async function readCooldowns(env, ttlMs) {
+  if (!env || !env.KV) return {};
+  if (coolMemo.map && Date.now() - coolMemo.ts < (ttlMs || COOLDOWN_MEMO_MS)) return coolMemo.map;
+  let map = {};
+  try {
+    const v = await env.KV.get(COOLDOWN_KEY, "json");
+    const raw = typeof v === "string" ? JSON.parse(v) : v;
+    const now = Date.now();
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const k of Object.keys(raw)) {
+        const until = Number(raw[k]);
+        if (until > now) map[k] = until;
+      }
+    }
+  } catch { map = {}; }
+  coolMemo = { ts: Date.now(), map };
+  return map;
+}
+
+// 整份覆盖写入：只留在未来的冷却；空了就删键，不留一条脏 KV。
+export async function saveCooldowns(env, map) {
+  const now = Date.now();
+  const keep = {};
+  let maxUntil = 0;
+  for (const k of Object.keys(map || {})) {
+    const until = Number(map[k]);
+    if (until > now) { keep[k] = until; if (until > maxUntil) maxUntil = until; }
+  }
+  if (env && env.KV) {
+    try {
+      if (Object.keys(keep).length) {
+        const ttl = Math.min(86400, Math.max(60, Math.ceil((maxUntil - now) / 1000)));
+        await env.KV.put(COOLDOWN_KEY, JSON.stringify(keep), { expirationTtl: ttl });
+      } else if (env.KV.delete) {
+        await env.KV.delete(COOLDOWN_KEY);
+      }
+    } catch { /* 冷却写不进去只影响下一次排序，不动主链路 */ }
+  }
+  coolMemo = { ts: Date.now(), map: keep };
+  return keep;
 }
 
 // ============================================================
@@ -715,10 +846,14 @@ async function callOnce(env, cand, args) {
 
     if (!res.ok) {
       const inner = (data && data.error && (data.error.code || data.error.type || data.error.message)) || "";
+      // detail 放宽到 400 字：WorkBuddy 的 429 把"reset at ... UTC+8"写在 message 里，
+      // 截到 200 字有几率把重置时刻切掉，冷却就只能按默认 10 分钟算，白等。
+      const raRaw = Number(res.headers && res.headers.get ? res.headers.get("retry-after") : 0);
       return {
         ok: false,
         code: "http_" + res.status + (inner ? ":" + inner : ""),
-        detail: raw.slice(0, 200),
+        detail: raw.slice(0, 400),
+        retry_after_s: Number.isFinite(raRaw) && raRaw > 0 ? raRaw : 0,
         label: cand.label,
         ms
       };
@@ -782,10 +917,14 @@ async function callOnce(env, cand, args) {
 // 所以 10ms CPU 预算不构成问题；少一个组件、少一份配置、少一类故障。
 export async function callModelStream(env, args) {
   const a = args || {};
-  const chain = applyFreeOrder(
-    buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false }),
-    await getFreeOrder(env)
+  const guarded = orderWithCooldown(
+    applyFreeOrder(
+      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly !== false }),
+      await getFreeOrder(env)
+    ),
+    await readCooldowns(env)
   );
+  const chain = guarded.chain;
   for (const cand of chain) {
     const cfg = providerConfig(env, cand.provider);
     if (!cfg) continue;
@@ -822,18 +961,27 @@ export async function callModelStream(env, args) {
 
 export async function callModel(env, args) {
   const a = args || {};
-  // scenario:"drain" = 后台批量（榨干额度）。三点差别：
+  // scenario:"drain" = 后台批量（榨干额度）。四点差别：
   //   1. 强制 freeOnly——批量绝不碰付费通道（硬规则）；
   //   2. 顺序用 DRAIN_ORDER，不读 KV 的日常顺序（设置面板 ↑↓ 只影响日常）；
   //   3. 配合 maxAttempts 把一次调用的链长压到 2–3 个通道，
   //      避免批量任务里一个问句连着试 9 个通道、把 subrequest 预算吃光后整批失败。
+  //   4. 健康度记忆（冷却）两条链都生效：近一轮 429/5xx/超时的通道自动挪到链尾。
   const drain = a.scenario === "drain";
-  const chain = drain
-    ? buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: true, scenario: "drain" })
-    : applyFreeOrder(
-      buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
-      await getFreeOrder(env)
-    );
+  const coolReadOps = env && env.KV ? cooldownReadWillHitKv() : 0;
+  const cool = await readCooldowns(env);
+  const guarded = orderWithCooldown(
+    drain
+      ? buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: true, scenario: "drain" })
+      : applyFreeOrder(
+        buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly }),
+        await getFreeOrder(env)
+      ),
+    cool
+  );
+  const chain = guarded.chain;
+  const cooledKeys = guarded.cooled_keys;
+  let coolDirty = false;
   const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 
   if (!chain.length) {
@@ -896,7 +1044,16 @@ export async function callModel(env, args) {
       ms: r.ms || 0
     });
 
+    // 健康度记忆：429/5xx/超时/连不上记进冷却，下一轮（含 10 分钟后的批量）自动跳过它。
+    // 只看真实失败原因，不看 empty_content 这类内容问题——那是模型的输出质量，不是通道健康。
+    if (!r.ok) {
+      const coolMs = cooldownMsFrom(r.code, r.detail, r.retry_after_s);
+      if (coolMs > 0) { cool[cand.key] = Date.now() + coolMs; coolDirty = true; }
+    }
+
     if (r.ok) {
+      // 冷却中的通道被试成功 = 上游恢复了，立刻销账，别让它白白躺到点。
+      if (cool[cand.key]) { delete cool[cand.key]; coolDirty = true; }
       // 付费成功才记账，免费的不记
       if (cand.tier === "paid") {
         const saved = await addTodayCost(env, PAID_COST_PER_CALL_RMB);
@@ -910,8 +1067,10 @@ export async function callModel(env, args) {
         task: a.task || "chat", ok: true, free: cand.tier !== "paid", cost_cny: charged,
         fell_back: attempts.length > 1, attempts: attempts.length, latency_ms: Date.now() - started
       });
+      if (coolDirty) await saveCooldowns(env, cool);
       return {
         ok: true,
+        kv_ops_health: coolReadOps + (coolDirty ? 1 : 0),
         text: r.text,
         model: r.model,
         provider: r.provider,
@@ -924,6 +1083,7 @@ export async function callModel(env, args) {
         tokens_estimated: r.tokens_estimated,
         ms: Date.now() - started,
         attempts,
+        cooled: cooledKeys,
         degraded: attempts.length > 1,
         cost_rmb: charged,
         budget: {
@@ -945,17 +1105,21 @@ export async function callModel(env, args) {
     ok: false, free: true, error_code: capReached ? failCode + "_capped" : failCode,
     fell_back: true, attempts: attempts.length, latency_ms: Date.now() - started
   });
+  if (coolDirty) await saveCooldowns(env, cool);
 
   return {
     ok: false,
+    kv_ops_health: coolReadOps + (coolDirty ? 1 : 0),
     code: failCode,
     ms: Date.now() - started,
     attempts,
+    cooled: cooledKeys,
     degraded: true,
     capped: capReached,
     attempt_cap: maxAttempts || null,
     channels_untried: capReached ? chain.length - attempts.length : 0,
-    detail: attempts.map((x) => x.label + "=" + (x.code || "fail")).join("; ").slice(0, 300),
+    detail: attempts.map((x) => x.label + "=" + (x.code || "fail")).join("; ").slice(0, 300)
+      + (cooledKeys.length ? " ｜本轮跳过冷却中的 " + cooledKeys.join("、") : ""),
     budget: {
       limit_rmb: dailyBudgetRmb(env),
       spent_today_rmb: Math.round(budget.spent * 10000) / 10000,
@@ -1355,8 +1519,10 @@ export async function quotaOne(env, providerId, force) {
 }
 
 // 供 /api/ai-chat 与调试页展示：哪些通道配好了（只报状态，不泄露密钥）
-export function routerStatus(env, orderKeys) {
+export function routerStatus(env, orderKeys, cool) {
   const ov = Array.isArray(orderKeys) && orderKeys.length ? orderKeys : [];
+  const coolMap = cool && typeof cool === "object" ? cool : {};
+  const now = Date.now();
   const all = FREE_CHAIN.concat(GENERAL_CHAIN).concat(PAID_CHAIN);
   const warnings = [];
   for (const c of all) {
@@ -1371,6 +1537,10 @@ export function routerStatus(env, orderKeys) {
       });
     }
   }
+  const cooledAt = (k) => {
+    const until = Number(coolMap[k]) || 0;
+    return until > now ? until : 0;
+  };
   return {
     order: applyFreeOrder(all, ov).map((c) => ({
       key: c.key,
@@ -1380,12 +1550,19 @@ export function routerStatus(env, orderKeys) {
       provider: c.provider,
       configured: !!providerConfig(env, c.provider),
       key_env: PROVIDERS[c.provider] ? (PROVIDERS[c.provider].keyEnv || null) : null,
-      transport: PROVIDERS[c.provider] && PROVIDERS[c.provider].binding ? "binding" : "http"
+      transport: PROVIDERS[c.provider] && PROVIDERS[c.provider].binding ? "binding" : "http",
+      // 冷却中的通道照实标出来（含截止时刻）：面板要能说清"现在为什么不是它先答"。
+      cooling_until: cooledAt(c.key) || null
     })),
     order_source: ov.length ? "kv" : "code",
     // 批量（榨额度）顺序单列一份：它由代码里的 DRAIN_ORDER 决定，不受面板 ↑↓ 影响，
     // 面板要能如实写出"日常按你排的，批量按额度排的"两条不同的顺序。
     drain_order: applyDrainOrder(FREE_CHAIN).map((c) => c.key),
+    // 当前冷却名单（只含还在未来的）。空对象 = 没有通道在冷却。
+    cooling: Object.keys(coolMap).filter((k) => cooledAt(k)).reduce((o, k) => {
+      o[k] = new Date(cooledAt(k)).toISOString();
+      return o;
+    }, {}),
     warnings
   };
 }

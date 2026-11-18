@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T02:55Z";
+export const MOBILE_BUILD = "2026-11-18T03:24Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3445,7 +3445,8 @@ dialog.ev-dialog::backdrop{
           var r = el('div', 'krow');
           var rank = el('span', 'dq-rank' + (i < 2 ? ' top' : ''), String(i + 1));
           r.appendChild(rank);
-          r.appendChild(el('span', 'dot ' + (m.state === 'exhausted' ? 'bad' : m.state === 'unconfigured' ? 'pending' : m.state === 'limited' ? 'warn' : 'ok')));
+          var cooling = !!m.cooling_until;
+          r.appendChild(el('span', 'dot ' + (cooling ? 'warn' : m.state === 'exhausted' ? 'bad' : m.state === 'unconfigured' ? 'pending' : m.state === 'limited' ? 'warn' : 'ok')));
           var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || (m.configured === false ? '未配置' : '可用')));
           r.appendChild(el('span', 'kmain', lab));
           r.appendChild(el('span', 'knum', m.reset_text || ''));
@@ -3465,7 +3466,21 @@ dialog.ev-dialog::backdrop{
           rst.onclick = function () { moveModel('', 0); };
           mb.appendChild(rst);
         }
+        var coolingNow = models.filter(function (m) { return !!m.cooling_until; });
+        if (coolingNow.length) {
+          var clr = el('button', 'mini-btn', '清掉冷却记录');
+          clr.type = 'button';
+          clr.onclick = function () {
+            api('/m/api/daily/order', { method: 'POST', body: JSON.stringify({ action: 'clear_cooldowns' }) })
+              .then(function () { loadDaily(); })
+              .catch(function (e) { setConn('没清掉：' + ((e && e.message) || e)); });
+          };
+          mb.appendChild(clr);
+        }
         mb.appendChild(el('p', 'subtle', '顺序说明：从上到下依次尝试，第一个成功的就用它；前面额度用完或失败才轮到下一个。↑↓ 可调整顺序，立即生效；WorkBuddy、千问是本机免费/会员额度，需电脑开着网关。这里改的是「你问话时」的顺序，后台批量不看它（见下一块）。'));
+        if (coolingNow.length) {
+          mb.appendChild(el('p', 'subtle', '有 ' + coolingNow.length + ' 条在冷却：上一轮撞到限流或故障，已自动挪到队尾，到点（或它被试成功一次）就回原位。网关重启、重新登录之后如果它还挂着，点「清掉冷却记录」。'));
+        }
       }
       // 批量顺序单独一块：Owner 准则——本机网关日常排最前、榨额度排最后。
       var dob = $('dailyDrainOrder');
@@ -3476,13 +3491,14 @@ dialog.ev-dialog::backdrop{
         dor.forEach(function (m, i) {
           var r = el('div', 'krow');
           r.appendChild(el('span', 'dq-rank' + (i < 3 ? ' top' : ''), String(i + 1)));
-          r.appendChild(el('span', 'dot ' + (m.configured === false ? 'pending' : 'ok')));
+          var cool = d.cooling && d.cooling[m.key];
+          r.appendChild(el('span', 'dot ' + (m.configured === false ? 'pending' : cool ? 'warn' : 'ok')));
           var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '');
           r.appendChild(el('span', 'kmain', lab));
-          r.appendChild(el('span', 'knum', m.state_text || ''));
+          r.appendChild(el('span', 'knum', cool ? ('冷却中 · ' + (m.state_text || '')) : (m.state_text || '')));
           dob.appendChild(r);
         });
-        dob.appendChild(el('p', 'subtle', '批量先吃「有日额度、不用就作废」的池子（Workers AI 的 10000 neurons、魔搭 2000 次、OpenRouter 50 次），本机网关永远垫底——这是你定的准则：日常第一、批量最后。'));
+        dob.appendChild(el('p', 'subtle', '批量先吃「有日额度、不用就作废」的池子（Workers AI 的 10000 neurons、魔搭日发约 250 魔粒、OpenRouter 50 次），本机网关永远垫底——这是你定的准则：日常第一、批量最后。'));
         var bl = d.batch_last;
         if (bl) {
           var why = bl.halted === 'subrequest_budget'

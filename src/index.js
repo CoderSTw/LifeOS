@@ -20,7 +20,7 @@ import {
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
-import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel } from "./model-router.js";
+import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
@@ -6684,9 +6684,15 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/daily/order" && method === "POST") {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
-        const dir = Number((b.value || {}).dir);
+        const v = b.value || {};
+        // 清冷却：网关重启/重新登录之后，别让一条旧的冷却记录继续挡着它。
+        if (v.action === "clear_cooldowns") {
+          const cleared = await saveCooldowns(env, {});
+          return json({ ok: true, cleared: Object.keys(cleared).length }, 200, { "cache-control": "no-store" });
+        }
+        const dir = Number(v.dir);
         if (dir !== -1 && dir !== 0 && dir !== 1) return err("dir_required", 400);
-        const res = await moveFreeModel(env, String((b.value || {}).key || "").slice(0, 64), dir);
+        const res = await moveFreeModel(env, String(v.key || "").slice(0, 64), dir);
         if (!res.ok) return err(res.code || "order_failed", 400);
         return json({ ok: true, ...res }, 200, { "cache-control": "no-store" });
       }
@@ -6846,7 +6852,7 @@ async function handleRequest(request, env, requestId) {
     // 调度器自检：哪些通道配好了、按什么顺序尝试、今天还剩多少付费预算（不含密钥）
     if (path === "/api/ai/router") {
       if (method !== "GET") return err("method_not_allowed", 405);
-      return json({ ok: true, ...routerStatus(env, await getFreeOrder(env)), budget: await budgetStatus(env) });
+      return json({ ok: true, ...routerStatus(env, await getFreeOrder(env), await readCooldowns(env)), budget: await budgetStatus(env) });
     }
 
     // 健康日聚合（电脑端调试用；手机 Shortcut 走 /m/api/health/*）

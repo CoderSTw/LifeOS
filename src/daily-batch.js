@@ -11,7 +11,7 @@
 //   - 不写提示词原文、不写档案正文、不含任何凭据；detail 只放计数与 id 级别的摘要。
 //   - 一天只自动跑一次（KV 锁）；手动「跑一次」可绕过锁，但仍受 maxCalls 约束。
 
-import { callModel, routerStatus, getFreeOrder } from "./model-router.js";
+import { callModel, routerStatus, getFreeOrder, readCooldowns } from "./model-router.js";
 import { beijingDate } from "./health.js";
 import { insightGenerate, personaBirthYear } from "./lifeos-kit.js";
 import { extractFactFree } from "./records.js";
@@ -205,7 +205,9 @@ function makeFreeCaller(env, state, maxCalls, maxSubrequests) {
     if (r && r.capped) state.chain_capped = (state.chain_capped || 0) + 1;
     const att = (r && r.attempts && r.attempts.length) || 1;
     state.attempts = (state.attempts || 0) + att;
-    state.subreq = (state.subreq || 0) + att + 1;   // +1：这一行用量台账
+    // +1：这一行用量台账；再加 callModel 为健康度记忆实际打的那几次 KV。
+    // 冷却读走同一实例的记忆时不额外算，只有真打 KV 才计入——子请求数是硬限制，账必须做全。
+    state.subreq = (state.subreq || 0) + att + 1 + ((r && r.kv_ops_health) || 0);
     return r;
   };
 }
@@ -778,28 +780,38 @@ export async function dailyOverview(env, opts = {}) {
   // 这样看板展示的才和"实际先调谁"一致；额度数字从 plan.models 按 key 对应补上。
   let modelOrder = [];
   let drainOrder = [];
+  let coolingMap = {};
   try {
     // 带 KV 覆盖后的顺序：面板显示必须等于实际先调谁，不能显示代码默认序。
-    const rs = routerStatus(env, await getFreeOrder(env));
+    const rs = routerStatus(env, await getFreeOrder(env), await readCooldowns(env));
+    coolingMap = rs.cooling || {};
     const quotaByKey = {};
     for (const m of (plan.models || [])) quotaByKey[m.key] = m;
     modelOrder = (rs.order || []).filter((x) => x.tier === "free").map((x, i) => {
       const q = quotaByKey[x.key] || {};
       // 本机网关额度由桌面客户端管理、网关读不到精确数字，别显示误导性的"按分钟限流"。
       const local = x.provider === "workbuddy" || x.provider === "qwen_gw";
+      const cooling = Number(x.cooling_until) || 0;
       let st = local
         ? (x.configured ? "额度由电脑客户端管理" : "未连接，需电脑开机开网关")
         : (q.state_text || (x.configured ? "可用" : "未配置"));
       let rt = local ? "" : (q.reset_text || "");
       // rate_only 的"按分钟限流"被"无日额度，按分钟限流"包含时，只留全的那句，别在一行里说两遍。
       if (rt && st && rt.indexOf(st) >= 0) { st = rt; rt = ""; }
+      // 冷却中的通道要说清"现在为什么不是它先答"：给截止时刻，不给一句模糊的"不可用"。
+      if (cooling > Date.now()) {
+        const d = new Date(cooling + 8 * 3600 * 1000);
+        st = "冷却至 " + d.toISOString().slice(11, 16) + "（最近一次 429/故障）";
+        rt = "到点自动回到队首，不用手动改";
+      }
       return {
         key: x.key, display: x.label || x.model, provider: x.provider, model: x.model,
         configured: !!x.configured, rank: i + 1,
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
         state: q.state || (x.configured ? "ok" : "unconfigured"),
         state_text: st,
-        reset_text: rt
+        reset_text: rt,
+        cooling_until: cooling > Date.now() ? new Date(cooling).toISOString() : null
       };
     });
     // 批量（榨额度）顺序单列：它不跟面板 ↑↓ 走。_owner 准则——本机网关日常第一、批量垫底。
@@ -827,6 +839,8 @@ export async function dailyOverview(env, opts = {}) {
     model_order: modelOrder,
     // 批量顺序和日常顺序是两套：面板 ↑↓ 只改日常，批量按额度排（本机网关垫底）
     drain_order: drainOrder,
+    // 当前在冷却里的通道（键 → 截止时刻）：面板据此解释"为什么这一轮不是它先答"。
+    cooling: coolingMap,
     batch_last: batchLast,
     recommendations: plan.recommendations,
     time_slots: plan.time_slots,

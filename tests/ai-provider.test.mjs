@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { probeProvider, aiChat } from "../src/ai-gateway.js";
 import { AI_MODEL_POOL, modelsForTask } from "../src/ai-providers.js";
-import { buildChain, callModel, probeProviders, PAID_CHAIN, FREE_CHAIN, applyFreeOrder, applyDrainOrder, DRAIN_TAIL_KEYS, effectiveFreeOrder, moveFreeModel, getFreeOrder, invalidateFreeOrder } from "../src/model-router.js";
+import { buildChain, callModel, probeProviders, PAID_CHAIN, FREE_CHAIN, SMALL_CHAIN, applyFreeOrder, applyDrainOrder, DRAIN_TAIL_KEYS, effectiveFreeOrder, moveFreeModel, getFreeOrder, invalidateFreeOrder, routerStatus } from "../src/model-router.js";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
@@ -339,15 +339,15 @@ try {
   //   批量先吃"有日额度、不用就作废"的池子（Workers AI neurons / 魔搭 2000 次 / OpenRouter 50 次）。
   // ============================================================
   await t("批量顺序：有日额度的池子在前，本机网关永远垫底，未登记通道不许插队", async () => {
-    const keys = ["workbuddy-flash", "qwen-gw-auto", "zhipu-free", "modelscope-free", "workersai-llama", "radeon-deepseek"];
+    const keys = ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto", "zhipu-free", "modelscope-free", "workersai-llama", "radeon-deepseek"];
     const sorted = applyDrainOrder(keys.map((k) => ({ key: k }))).map((c) => c.key);
-    assert.deepEqual(sorted, ["workersai-llama", "modelscope-free", "zhipu-free", "radeon-deepseek", "workbuddy-flash", "qwen-gw-auto"],
+    assert.deepEqual(sorted, ["workersai-llama", "modelscope-free", "zhipu-free", "radeon-deepseek", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
       "批量顺序必须是：日额度池 → 无日额度池 → 本机网关");
-    const unlisted = applyDrainOrder([{ key: "workbuddy-flash" }, { key: "future-new-model" }, { key: "qwen-gw-auto" }]).map((c) => c.key);
-    assert.deepEqual(unlisted, ["future-new-model", "workbuddy-flash", "qwen-gw-auto"],
+    const unlisted = applyDrainOrder([{ key: "workbuddy-flash" }, { key: "future-new-model" }, { key: "workbuddy-free" }, { key: "qwen-gw-auto" }]).map((c) => c.key);
+    assert.deepEqual(unlisted, ["future-new-model", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
       "没登记的新通道排在已登记批量位之后、本机网关之前——改名加名都不会插到本机网关前面");
     assert.equal(FREE_CHAIN[0].key, "workbuddy-flash", "日常链第一位必须还是 hy4flash");
-    assert.deepEqual(DRAIN_TAIL_KEYS, ["workbuddy-flash", "qwen-gw-auto"], "准则落点：本机网关在批量尾部");
+    assert.deepEqual(DRAIN_TAIL_KEYS, ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"], "准则落点：三条本机网关都在批量尾部");
   });
 
   await t("批量链强制 freeOnly：小任务链里的付费 MiniMax 不许混进来", async () => {
@@ -383,6 +383,40 @@ try {
     assert.equal(r.tokens_estimated, 0, "上游回了 usage 就必须用真值，不许估算");
     assert.equal(runs[0].model, "@cf/meta/llama-3.1-8b-instruct-fp8");
     assert.equal(runs[0].body.max_tokens, 700);
+  });
+
+  // 2026-11-18 部署后线上回读抓到的真问题：MODEL_ENV 是按 provider 生效的，
+  // 同一端口挂两个档位时，第二条通道会打着第一条的模型名发请求（workbuddy-free 显示成 hy4flash）。
+  // 这条测试把"钉住模型的通道不许被 provider 级 env 带跑"锁死。
+  await t("同 provider 多档位：钉住模型的通道必须打自己的模型名", async () => {
+    const env = {
+      WORKBUDDY_API_KEY: "wb-test-key-0123456789",
+      WORKBUDDY_MODEL: "hy4flash",
+      MODELSCOPE_API_KEY: "ms-test-key-0123456789",
+      MODELSCOPE_MODEL: "Qwen/Qwen3.8-Flash-Next"
+    };
+    const st = routerStatus(env, [], {});
+    const byKey = (k) => st.order.find((x) => x.key === k);
+    assert.equal(byKey("workbuddy-flash").model, "hy4flash", "日常第一档还是跟 WORKBUDDY_MODEL 走");
+    assert.equal(byKey("workbuddy-free").model, "hy4flash-free", "永久免费档不许被 WORKBUDDY_MODEL 带跑");
+
+    // 真发请求这一路也必须打自己的模型名：以前 provider 级 env 会把第二条带跑。
+    invalidateFreeOrder();
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+      sent.push(JSON.parse(init.body).model);
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 2, completion_tokens: 1 } }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], prefer: "workbuddy-free", maxAttempts: 1 });
+    assert.equal(r.attempts[0].key, "workbuddy-free");
+    assert.equal(sent[0], "hy4flash-free", "实际发出去的模型名必须是永久免费档，实际发了 " + sent[0]);
+    assert.equal(r.attempts[0].model, "hy4flash-free", "台账归属必须与真实发出的模型一致");
+
+    // 魔搭平台的 MiniMax-M3 官方确认不可用（探针实测 400 "Model id : MiniMax/MiniMax-M3 , has no provider supported"），
+    // 该档位已从小任务链删除：留着它，每次意图分类兜底都会白撞一个 400。
+    assert.ok(!SMALL_CHAIN.some((c) => c.key === "modelscope-minimax-m3"), "死档不该再留在小任务链里");
+    invalidateFreeOrder();
   });
 
   await t("上游没回 usage 时按字符估算，并标 tokens_estimated=1", async () => {

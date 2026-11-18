@@ -381,7 +381,8 @@ try {
     assert.equal(r.prompt_tokens, 100);
     assert.equal(r.completion_tokens, 10);
     assert.equal(r.tokens_estimated, 0, "上游回了 usage 就必须用真值，不许估算");
-    assert.equal(runs[0].model, "@cf/meta/llama-3.1-8b-instruct-fp8");
+    assert.equal(runs[0].model, "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+      "批量主力是 -fast 变体：输入 4,119 vs 13,778 neurons/1M，同样 10k 额度能多跑约 2.4 倍");
     assert.equal(runs[0].body.max_tokens, 700);
   });
 

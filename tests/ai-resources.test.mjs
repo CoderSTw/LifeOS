@@ -7,7 +7,7 @@ import {
   quotaSourceLabel, canTouchArchive, withLocalUsage, ARCHIVE_POLICY
 } from "../src/ai-resources.js";
 import { modelsForTask, providerArchiveGate, AI_MODEL_POOL } from "../src/ai-providers.js";
-import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt, groupQuotaPools } from "../src/free-quota.js";
+import { FREE_MODEL_QUOTAS, computeQuotaPlan, periodStart, nextResetAt, groupQuotaPools, buildFreeQuotaPlan } from "../src/free-quota.js";
 import { clampHealthMetrics, fallbackInsight, beijingDate, mapAutoExportMetrics, groupSamplesByDate, sampleDate, dedupeSamplesByDate, dedupeSamplesBySource, dedupeBySourceOverlap, averageBySourceDate, groupSleepByNight, healthIngestSamples, syncedToday } from "../src/health.js";
 
 let n = 0;
@@ -218,7 +218,7 @@ t("额度计划能识别用尽与低余量，并排除用尽模型", () => {
     "用尽的模型不应再被推荐批量");
 });
 
-t("Workers AI neurons 按官方费率估算", () => {
+t("Workers AI neurons 按官方费率估算（逐行取当时模型名的费率）", () => {
   const now = Date.parse("2026-11-10T12:00:00Z");
   const rows = [{
     provider: "workersai",
@@ -229,8 +229,21 @@ t("Workers AI neurons 按官方费率估算", () => {
   }];
   const plan = computeQuotaPlan(now, rows);
   const llama = plan.models.find((m) => m.key === "workersai-llama");
-  assert.equal(llama.used, 13778);
+  // 换名前的历史行必须按 -fp8 的老费率（13,778）算，不能拿 -fast 的新单价重算历史
+  assert.equal(llama.used, 13778, "历史行按当时的模型名取费率，实际 " + llama.used);
   assert.equal(llama.state, "exhausted");
+});
+
+t("换模型名之后：新旧两个模型名的用量都进同一个共享池，各按各的费率", () => {
+  const now = Date.parse("2026-11-18T12:00:00Z");
+  const rows = [
+    // 换名后的新行：入 1M × 4,119 + 出 1M × 34,868
+    { provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast", ts: new Date(now).toISOString(), ok: 1, prompt_tokens: 1000000, completion_tokens: 1000000, token_source: "api" },
+    // 换名前的老行：入 1M × 13,778 + 出 0
+    { provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8", ts: new Date(now).toISOString(), ok: 1, prompt_tokens: 1000000, completion_tokens: 0, token_source: "api" }
+  ];
+  const llama = computeQuotaPlan(now, rows).models.find((m) => m.key === "workersai-llama");
+  assert.equal(llama.used, 4119 + 34868 + 13778, "两个名字的用量都要算进这一个通道，实际 " + llama.used);
 });
 
 t("额度已用只算成功行：429/timeout 不占魔搭的魔粒日额", () => {
@@ -512,6 +525,94 @@ t("Health Auto Export 载荷能映射到 LifeOS 日聚合", () => {
   assert.equal(r.diagnostics.sleep.inbed_min, 60);
   assert.equal(r.diagnostics.sleep.category_counts["核心睡眠"], 1);
   n++;
+  // 异步用例必须串行 await，而且要专用注册器：文件顶上那个 t() 是同步的，
+  // 把 async 用例交给它会立刻打印 ok、断言稍后才炸——等于假绿（本文件踩过一次）。
+  // 这几条还要临时接管 globalThis.fetch，并行会互相覆盖 mock。
+  const ta = async (name, fn) => {
+    try { await fn(); n++; console.log("  ok - " + name); }
+    catch (e) { console.log("  FAIL - " + name + "\n    " + (e && e.message)); process.exitCode = 1; }
+  };
+
+await ta("OpenRouter 已用量优先读官方接口，读不到才回落台账并如实标注来源", async () => {
+  const realFetch = globalThis.fetch;
+  const env = {
+    OPENROUTER_API_KEY: "sk-or-test-0123456789012345678901234567890",
+    DB: {
+      prepare: () => ({
+        bind() { return this; },
+        async all() {
+          // 台账里只有 3 次成功调用，和官方口径（比如 17 次）本来就不一样
+          return { results: [
+            { provider: "openrouter", model: "openrouter/free", ts: new Date().toISOString(), ok: 1, prompt_tokens: 10, completion_tokens: 5, token_source: "api" },
+            { provider: "openrouter", model: "openrouter/free", ts: new Date().toISOString(), ok: 1, prompt_tokens: 10, completion_tokens: 5, token_source: "api" },
+            { provider: "openrouter", model: "openrouter/free", ts: new Date().toISOString(), ok: 1, prompt_tokens: 10, completion_tokens: 5, token_source: "api" }
+          ] };
+        }
+      })
+    }
+  };
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      data: { free_model_daily_requests: { used: 17, limit: 50, remaining: 33 } }
+    }), { status: 200, headers: { "content-type": "application/json" } });
+    const plan = await buildFreeQuotaPlan(env, Date.now());
+    const or = plan.models.find((m) => m.key === "openrouter-free");
+    assert.equal(or.used, 17, "有官方数字就用官方的，不能用台账的 3");
+    assert.equal(or.limit, 50);
+    assert.equal(or.remaining, 33);
+    assert.equal(or.used_source, "official", "面板要能说出这个数来自官方");
+
+    // 官方接口挂了：回落到台账，并且不许冒充官方
+    globalThis.fetch = async () => new Response("bad gateway", { status: 502 });
+    const plan2 = await buildFreeQuotaPlan(env, Date.now());
+    const or2 = plan2.models.find((m) => m.key === "openrouter-free");
+    assert.equal(or2.used, 3, "读不到官方数字时退回台账口径");
+    assert.equal(or2.used_source, "ledger", "回落时必须如实标注来源");
+
+    // 没配 Key：直接走台账，连请求都不发
+    let called = false;
+    globalThis.fetch = async () => { called = true; return new Response("{}", { status: 200 }); };
+    const plan3 = await buildFreeQuotaPlan({ ...env, OPENROUTER_API_KEY: "" }, Date.now());
+    assert.equal(called, false, "没配 Key 就不该打官方接口");
+    assert.equal(plan3.models.find((m) => m.key === "openrouter-free").used_source, "ledger");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await ta("魔搭剩余读官方魔粒余额，已用仍按本地台账（两个数各说各的事）", async () => {
+  const realFetch = globalThis.fetch;
+  const env = {
+    MODELSCOPE_API_KEY: "ms-test-token-012345678901234567890",
+    DB: {
+      prepare: () => ({
+        bind() { return this; },
+        async all() {
+          return { results: [
+            { provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date().toISOString(), ok: 1, prompt_tokens: 200, completion_tokens: 40, token_source: "api" },
+            { provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date().toISOString(), ok: 1, prompt_tokens: 200, completion_tokens: 40, token_source: "api" }
+          ] };
+        }
+      })
+    }
+  };
+  try {
+    globalThis.fetch = async (url) => String(url).indexOf("magicubes/balance") >= 0
+      ? new Response(JSON.stringify({ success: true, data: { total_balance: 249, available_balance: 249, frozen_amount: 0 } }), { status: 200 })
+      : new Response("{}", { status: 404 });
+    const ms = (await buildFreeQuotaPlan(env, Date.now())).models.find((m) => m.key === "modelscope-free");
+    assert.equal(ms.used, 2, "「已用」还是我们台账里的成功次数");
+    assert.equal(ms.official_remaining, 249, "「剩余」要用官方余额，不能拿 250-2 推算");
+    assert.equal(ms.used_source, "official_remaining");
+
+    // 接口挂了：不许把推算值标成官方值
+    globalThis.fetch = async () => new Response("nope", { status: 500 });
+    const ms2 = (await buildFreeQuotaPlan(env, Date.now())).models.find((m) => m.key === "modelscope-free");
+    assert.equal(ms2.official_remaining, undefined, "读不到就不编一个官方数出来");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
   console.log("ai-resources: " + n + " tests passed");
 })().catch((e) => {
   console.log("  FAIL - 缺 sleep_sources 时睡眠仍归并\n    " + e.message);

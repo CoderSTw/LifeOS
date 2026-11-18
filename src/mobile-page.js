@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T04:14Z";
+export const MOBILE_BUILD = "2026-11-18T05:01Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3448,6 +3448,9 @@ dialog.ev-dialog::backdrop{
           var cooling = !!m.cooling_until;
           r.appendChild(el('span', 'dot ' + (cooling ? 'warn' : m.state === 'exhausted' ? 'bad' : m.state === 'unconfigured' ? 'pending' : m.state === 'limited' ? 'warn' : 'ok')));
           var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || (m.configured === false ? '未配置' : '可用')));
+          if (m.used_source === 'official') lab += '（官方实时）';
+          // 魔搭这类"上限是折算出来的、剩余是官方读的"：两个数来源不同，必须写清楚，不然像算错了
+          if (m.official_remaining != null) lab += '（官方余额 ' + m.official_remaining + '）';
           r.appendChild(el('span', 'kmain', lab));
           r.appendChild(el('span', 'knum', m.reset_text || ''));
           var up = el('button', 'mini-btn', '↑');
@@ -3548,7 +3551,9 @@ dialog.ev-dialog::backdrop{
             // 「已用」里含估算 token 的次数要标出来：估算只在上游没回 usage 时兜底，不冒充实数。
             var est = p.estimated_calls ? (' · 含估算 ' + p.estimated_calls + ' 次') : '';
             var fail = p.failed_not_counted ? (' · 失败 ' + p.failed_not_counted + ' 次不计') : '';
-            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + est + fail + (p.reset ? ' · ' + p.reset : '')));
+            // 上游给了权威余额（魔搭魔粒 / OpenRouter 官方计数）就写出来，别让人以为这是 limit-used 推算的
+            var off = p.official_remaining != null ? (' · 官方余额 ' + p.official_remaining) : (p.used_source === 'official' ? ' · 官方实时' : '');
+            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + est + fail + off + (p.reset ? ' · ' + p.reset : '')));
             db.appendChild(r);
           });
         });

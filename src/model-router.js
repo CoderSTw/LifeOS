@@ -330,8 +330,12 @@ export const FREE_CHAIN = [
     // 2026-11-17 起进批量链：以前只有助理网关（ai-gateway）用 env.AI，
     // 每日批处理完全不碰它，10,000 neurons/天 天天空转。
     // 实测 1.3–2.0 秒、JSON 最干净，适合抽取/分类；中文闲聊质量一般，所以日常交互留在末位。
-    model: "@cf/meta/llama-3.1-8b-instruct-fp8",
-    label: "Workers AI · Llama-3.1-8B-FP8（共享 10k neurons/天）",
+    // 2026-11-18 换成 -fast 变体（Owner 拍板）：官方费率输入 4,119 vs 13,778 neurons/1M（便宜 3.3 倍），
+    // 输出 34,868 vs 26,128（贵 1.3 倍）。按昨晚真实 token 结构（每次约 381 入 / 26 出）算，
+    // 每次 2.5 vs 5.9 neurons——同样 10k 额度能多跑约 2.4 倍。
+    // 盈亏点在"输出 > 输入的 1.1 倍"，我们的批量输出只有输入的 6.7%，离得很远。
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    label: "Workers AI · Llama-3.1-8B-FP8-fast（共享 10k neurons/天）",
     tier: "free",
     timeoutMs: 20000
   }
@@ -1364,22 +1368,34 @@ async function quotaModelScope(env) {
   if (!cfg) return { provider: "魔搭 ModelScope", status: "not_configured", unit: "次/天", available: null };
 
   // 2026-11-18 官网复核：「API-Inference 使用限制」页已不再写"每日 2000 次"，
-  // 改为用魔粒兑换调用（注册登录 200 魔粒/日 + 绑定阿里云 50 魔粒/日，当日有效），
+  // 改为用魔粒兑换调用（注册登录 200 魔粒/日 + 绑定阿里云 50 魔粒/日，发放起 24 小时有效），
   // Qwen/Qwen3.8-Flash-Next 模型页写着「调用消耗 1 魔粒/次」。
-  // 旧实现查 magicubes/balance 把魔粒当纯算力余额、也不给折算，同样是半个口径：
-  // 现在按"魔粒=调用次数额度"报，并注明是折算值、读不到实时余额。
-  const reachable = await probeReachable(env, "modelscope");
+  // 官方 OpenAPI 规范（modelscope.cn/.well-known/openapi.json）里 Magicube 标签下有正式余额端点，
+  // 用的就是这把 API Token（bearerAuth 的说明写的就是 ModelScope API Token）——
+  // 所以不必为了"今天魔粒到没到"去自动化登录：直接读余额，读不到再退回静态口径。
+  const bal = await getJson("https://modelscope.cn/openapi/v1/magicubes/balance", cfg.key, 8000);
+  const b = (bal.data && bal.data.data) || {};
+  const avail = Number(b.available_balance);
+  const total = Number(b.total_balance);
+  const hasBalance = bal.ok && Number.isFinite(avail);
+  const reachable = hasBalance || await probeReachable(env, "modelscope");
   return {
     provider: "魔搭 ModelScope",
-    available: null,
-    unit: "魔粒/日（≈次/日）",
-    status: reachable ? "ok" : "unavailable",
+    available: hasBalance ? avail : null,
+    unit: "魔粒（1 魔粒 ≈ 1 次本模型调用）",
+    status: hasBalance ? "ok" : (reachable ? "ok" : "unavailable"),
     reachable,
+    balance_source: hasBalance ? "official_api" : "none",
+    frozen: Number.isFinite(Number(b.frozen_amount)) ? Number(b.frozen_amount) : null,
+    total_balance: Number.isFinite(total) ? total : null,
     url: "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
-    detail: reachable
-      ? "官方已改魔粒制：每日登录发 200 魔粒、绑定阿里云再 +50（当日有效）；Qwen3.8-Flash-Next 1 魔粒/次，约等于 250 次/天。" +
-        "并发按平台压力动态调整，官方只承诺保障单并发——批量要串行。魔粒实时余额接口读不到，看账户「魔粒值」页。"
-      : "无法连接（Key 失效或端点不可达）"
+    detail: (hasBalance
+      ? ("官方余额接口读到当前可用 " + avail + " 魔粒（≈" + avail + " 次调用）。")
+      : "余额接口没读到（" + (bal.status ? "HTTP " + bal.status : "不可达") + "），只能给静态口径。") +
+      (reachable
+        ? " 发放口径：每日登录 200 魔粒 + 绑定阿里云 50，短期魔粒自发放起 24 小时有效、不结转；本模型 1 魔粒/次。" +
+          "并发按平台压力动态调整，官方只承诺保障单并发——批量要串行。"
+        : " 无法连接（Key 失效或端点不可达）")
   };
 }
 

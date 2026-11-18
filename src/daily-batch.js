@@ -175,7 +175,7 @@ export function trackBudget(env, state, maxSubrequests) {
 //
 // 批量口径（2026-11-17，Owner 准则）：
 //   · scenario:"drain" —— 顺序由 DRAIN_ORDER 决定：先吃有日额度、不用就作废的池子
-//     （Workers AI 10k neurons、魔搭 2000 次、OpenRouter 50 次），本机网关 hy4flash /
+//     （Workers AI 10k neurons、魔搭约 250 魔粒、OpenRouter 50 次），本机网关 hy4flash /
 //     qwen-auto 永远垫底；它们要在白天他真问话时还有额度。设置面板 ↑↓ 改的是日常顺序，不改这里。
 //   · maxAttempts:4 —— 一次调用最多试 4 个通道。以前批量里的一个问句能连试 9 个，
 //     整批的 subrequest 预算被前面几句吃光，后面全报 "Too many subrequests"，
@@ -825,7 +825,11 @@ export async function dailyOverview(env, opts = {}) {
     groups: groupQuotaPools(plan.models || []),
     pools: capped.map((m) => ({
       display: m.display, used: m.used, limit: m.limit, unit: m.limit_unit || "次",
-      remaining: Math.max(0, m.limit - m.used), reset: m.reset_text || "",
+      // 剩余：官方读了余额/用量的通道（魔搭、OpenRouter）用官方那个数，其余按 limit-used 算。
+      remaining: Number.isFinite(Number(m.remaining)) ? Number(m.remaining) : Math.max(0, m.limit - m.used),
+      reset: m.reset_text || "",
+      used_source: m.used_source || "ledger",
+      official_remaining: m.official_remaining ?? null,
       // 「已用」里有多少次是估算 token 撑起来的：按 neurons/points 计的池子必须能说这一句
       estimated_calls: m.used_estimated_calls || 0,
       failed_not_counted: m.failed_calls_not_counted || 0
@@ -881,6 +885,11 @@ export async function dailyOverview(env, opts = {}) {
         key: x.key, display: x.label || x.model, provider: x.provider, model: x.model,
         configured: !!x.configured, rank: i + 1,
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
+        // 已用量从哪来：OpenRouter 读的是官方接口，其余是本机台账。面板要能说出来，
+        // 免得两个数对不上时（官方按"发出请求数"、台账按"成功次数"）让人以为哪里算错了。
+        used_source: q.used_source || "ledger",
+        used_source_text: q.used_source_text || "",
+        official_remaining: q.official_remaining ?? null,
         state: q.state || (x.configured ? "ok" : "unconfigured"),
         state_text: st,
         reset_text: rt,
@@ -898,6 +907,8 @@ export async function dailyOverview(env, opts = {}) {
         display: x.label || key,
         configured: !!x.configured,
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
+        official_remaining: q.official_remaining ?? null,
+        used_source: q.used_source || "ledger",
         state_text: isLocal ? "批量最后才轮到（你的准则）" : (q.state_text || "")
       };
     });

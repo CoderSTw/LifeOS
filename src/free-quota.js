@@ -141,7 +141,10 @@ export const FREE_MODEL_QUOTAS = [
     source_url: "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
     verified_at: "2026-11-18",
     confidence: "official",
-    note: "官方已改为魔粒制：每日登录发 200 魔粒，绑定阿里云再 +50，当日有效；本模型 1 魔粒/次。" +
+    note: "官方已改为魔粒制：每日登录发 200 魔粒，绑定阿里云再 +50，短期魔粒自发放起 24 小时有效、不结转；本模型 1 魔粒/次。" +
+      "官方口径里没有「签到按钮」这回事——200 是「登录」这个动作的副作用，所以不存在可自动化的签到动作，" +
+      "硬要做只能重放网页登录态（那要把账号 Cookie 交出去，平台条款写明会冻结权益）。" +
+      "2026-11-18 起这一行右侧的剩余量直接读官方余额接口（用现成的 API Token），不再靠 250 猜。" +
       "并发按平台动态调整，官方只承诺「保障单并发正常使用」，所以批量要串行、别压并发。" +
       "早期模型会陆续从 API-Inference 下架，模型名要跟着页面核对。"
   },
@@ -285,8 +288,11 @@ export const FREE_MODEL_QUOTAS = [
   {
     key: "workersai-llama",
     provider: "workersai",
-    model: "@cf/meta/llama-3.1-8b-instruct-fp8",
-    display: "Workers AI Llama-3.1-8B",
+    model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    // 换过模型名：2026-11-18 起打 -fast 变体。两个名字同属这一个通道、同一个共享池，
+    // 用 model_prefix 认领历史行，费率按 rate_variants 逐行取（见 rateFor）。
+    model_prefix: "@cf/meta/llama-3.1-8b-instruct-fp8",
+    display: "Workers AI Llama-3.1-8B-fast",
     channel: "助理网关",
     archive: true,
     quota_kind: "neurons",
@@ -296,14 +302,20 @@ export const FREE_MODEL_QUOTAS = [
     tpm: null,
     reset: "utc",
     shared_group: "workersai",
-    rates: { input: 13778, output: 26128 },
+    rates: { input: 4119, output: 34868 },
+    rate_variants: {
+      "@cf/meta/llama-3.1-8b-instruct-fp8-fast": { input: 4119, output: 34868 },
+      "@cf/meta/llama-3.1-8b-instruct-fp8": { input: 13778, output: 26128 }
+    },
     roles: ["archive_extract", "archive_classify", "title", "json"],
     quality: { general: 3, code: 3, json: 5, archive: 4, archive_extract: 5, archive_classify: 5, archive_summary: 3, archive_qa: 2, classify: 4 },
     latency_ms: 1500,
     source_url: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
-    verified_at: "2026-11-10",
+    verified_at: "2026-11-18",
     confidence: "official",
-    note: "共享 10,000 neurons/天；实测 1.3–2.0 秒，JSON 最干净，适合高频抽取/分类。"
+    note: "共享 10,000 neurons/天；实测 1.3–2.0 秒，JSON 最干净，适合高频抽取/分类。" +
+      "2026-11-18 换 -fast 变体：输入 4,119（原 13,778）、输出 34,868（原 26,128）neurons/1M，" +
+      "按我们的批量 token 结构（输出只占输入约 7%）每次省约 58%，同样额度能多跑约 2.4 倍。"
   }
 ];
 
@@ -359,6 +371,14 @@ export function resetText(quota) {
 }
 
 function matchRows(quota, rows) {
+  // 同一通道换过模型名（如 Workers AI 从 -fp8 换到 -fp8-fast）：历史行仍属同一个共享池，
+  // 不能因为改名就让"今日已用"归零。按 model_prefix 一次认领新旧两种名字，
+  // 费率另按 rate_variants 逐行取（见 rateFor）——注意必须先于 exact 判断，
+  // 否则只要新名字有行，老名字的历史就会被漏掉。
+  if (quota.model_prefix) {
+    const pref = rows.filter((r) => r.provider === quota.provider && String(r.model || "").startsWith(quota.model_prefix));
+    if (pref.length) return pref;
+  }
   const exact = rows.filter((r) => r.provider === quota.provider && r.model === quota.model);
   if (exact.length) return exact;
   // 模型 id 可能被 Secret 覆盖；Radeon 两家各自只有一个免费模型，按 provider 汇总不会混入付费模型。
@@ -375,28 +395,47 @@ function matchRows(quota, rows) {
 //   · token 有两个来源：供应商回的 usage（token_source='api'）和系统按字符估的（'estimated'）。
 //     估算照旧计入 neurons/points（不然那两个池子永远显示 0），但必须留个计数，
 //     面板要能写出"这个数里含 N 次估算"。
-function sumRows(rows) {
-  let calls = 0, pin = 0, pout = 0, est = 0, failed = 0;
+// 同一通道换过模型名之后，新旧两种模型名各自有费率（Workers AI 的 -fp8 与 -fp8-fast 单价不同），
+// 所以 neuron 用量必须逐行按"这行当时的模型"取费率，不能拿一个聚合后的 token 总数套新费率——
+// 那会把换模型之前的历史用量按新单价重算，数字看着合理、其实是假的。
+function rateFor(quota, model) {
+  const variants = quota.rate_variants || {};
+  const hit = variants[model];
+  if (hit) return hit;
+  const pref = quota.model_prefix && String(model || "").startsWith(quota.model_prefix);
+  if (pref && quota.rates) return quota.rates;   // 前缀命中但没有专属费率的，按当前费率算
+  return quota.rates || { input: 0, output: 0 };
+}
+
+function sumRows(rows, quota) {
+  let calls = 0, pin = 0, pout = 0, est = 0, failed = 0, neurons = 0, points = 0;
+  const q = quota || {};
+  const isNeurons = q.quota_kind === "neurons";
+  const isUsage = q.quota_kind === "usage";
   for (const r of rows) {
     if (r.ok === 0 || r.ok === false) { failed++; continue; }
     calls += 1;
-    pin += Number(r.prompt_tokens) || 0;
-    pout += Number(r.completion_tokens) || 0;
+    const i = Number(r.prompt_tokens) || 0;
+    const o = Number(r.completion_tokens) || 0;
+    pin += i;
+    pout += o;
+    if (isNeurons) {
+      const rt = rateFor(q, r.model);
+      neurons += (i * (rt.input || 0) + o * (rt.output || 0)) / 1e6;
+    }
+    if (isUsage) {
+      const pt = q.points || { input: 0, output: 0 };
+      points += (i * (pt.input || 0) + o * (pt.output || 0)) / 1e6;
+    }
     if (String(r.token_source || "") === "estimated") est += 1;
   }
-  return { calls, pin, pout, est, failed };
+  return { calls, pin, pout, est, failed, neurons: Math.round(neurons), points: Math.round(points * 1000) / 1000 };
 }
 
 function usedValue(quota, sums) {
   if (quota.quota_kind === "calls") return sums.calls;
-  if (quota.quota_kind === "neurons") {
-    const rates = quota.rates || { input: 0, output: 0 };
-    return Math.round((sums.pin * rates.input + sums.pout * rates.output) / 1e6);
-  }
-  if (quota.quota_kind === "usage") {
-    const p = quota.points || { input: 0, output: 0 };
-    return Math.round((sums.pin * p.input + sums.pout * p.output) / 1e6 * 1000) / 1000;
-  }
+  if (quota.quota_kind === "neurons") return sums.neurons;
+  if (quota.quota_kind === "usage") return sums.points;
   return sums.calls;
 }
 
@@ -417,7 +456,12 @@ export function groupQuotaPools(models) {
       display: m.display,
       used: m.used,
       limit: m.limit,
-      remaining: Math.max(0, (Number(m.limit) || 0) - (Number(m.used) || 0)),
+      // 剩余：通道自己给了权威数（OpenRouter 官方用量、魔搭官方魔粒余额）就用它，
+      // 否则才按 limit - used 推算——推算值在"上限本身是估的"池子里会误导。
+      remaining: Number.isFinite(Number(m.remaining))
+        ? Number(m.remaining)
+        : Math.max(0, (Number(m.limit) || 0) - (Number(m.used) || 0)),
+      used_source: m.used_source || "ledger",
       reset: m.reset_text || ""
     });
     map.set(gid, b);
@@ -496,7 +540,7 @@ export function computeQuotaPlan(nowMs, usageRows) {
       const ts = Date.parse(r.ts);
       return !Number.isFinite(ts) || ts >= start;
     });
-    const sums = sumRows(selected);
+    const sums = sumRows(selected, q);
     const used = usedValue(q, sums);
     const out = { used, sums };
     usageCache.set(q.key, out);
@@ -579,10 +623,10 @@ export function computeQuotaPlan(nowMs, usageRows) {
   if (code) recs.push({ task: "代码/测试", model: code.display, reason: "代码题实测正确，适合非档案后台任务" });
   if (json) recs.push({ task: "结构化 JSON", model: json.display, reason: "JSON 输出干净，适合抽取和标签" });
   if (classify) recs.push({ task: "意图分类/查询改写", model: classify.display, reason: "高频小任务，延迟最低" });
-  if (batch) recs.push({ task: "非档案批量改写", model: batch.display, reason: "2000 次/天，先用掉，不要留到重置" });
+  if (batch) recs.push({ task: "非档案批量改写", model: batch.display, reason: "魔粒当天不用就作废，先用掉，不要留到重置" });
 
   const ms = byKey["modelscope-free"];
-  const summary = "档案优先 Workers AI（共享 10k neurons）；通用/代码优先 Radeon Qwen；魔搭 2000 次/天" +
+  const summary = "档案优先 Workers AI（共享 10k neurons）；通用/代码优先 Radeon Qwen；魔搭约 250 魔粒/天（1 魔粒≈1 次）" +
     (ms ? "，今天已用 " + ms.used + " 次" : "") + "。";
 
   return {
@@ -594,7 +638,7 @@ export function computeQuotaPlan(nowMs, usageRows) {
     models,
     recommendations: recs,
     time_slots: [
-      { time: "00:00 北京", action: "魔搭 2000 次刷新：跑非档案批量、结构化抽取" },
+      { time: "每日首次登录后", action: "魔搭发当日魔粒（约 250 次）：跑非档案批量、结构化抽取；当日有效，别留到次日" },
       { time: "08:00 北京", action: "Workers AI 10k neurons 与 OpenRouter 50 次刷新：跑档案抽取/分类，OpenRouter 兜底" },
       { time: "每日午夜（AMD）", action: "AMD 点数刷新：跑档案问答与通用代码；时区以 AMD Usage 页为准" },
       { time: "其余时段", action: "智谱/硅基/腾讯按分钟限流，随时跑小任务；给交互问答留 20–30% 余量" }
@@ -617,5 +661,125 @@ export async function buildFreeQuotaPlan(env, nowMs) {
       rows = (r && r.results) || [];
     } catch { rows = []; }
   }
-  return computeQuotaPlan(now, rows);
+  const plan = computeQuotaPlan(now, rows);
+  // OpenRouter 的"今日已用"改读官方接口（Owner 2026-11-18 决定）：官方按"发出过多少次免费请求"计数，
+  // 而我们台账只记成功的调用——两边口径本来就不同，官方那个才是限流的真实依据。
+  // 读不到（没配 Key / 网络失败 / 字段缺失）就保留台账口径，并把来源如实标出来，绝不假装是官方的。
+  const or = plan.models.find((m) => m.key === "openrouter-free");
+  if (or && env) {
+    try {
+      const live = await fetchOpenRouterDaily(env);
+      if (live) {
+        or.used = live.used;
+        if (Number.isFinite(live.limit) && live.limit > 0) or.limit = live.limit;
+        or.remaining = Math.max(0, (Number(or.limit) || 0) - live.used);
+        or.used_ratio = or.limit ? Math.round(Math.min(2, live.used / or.limit) * 1000) / 1000 : 0;
+        or.state = stateOf({ quota_kind: "calls" }, live.used, or.limit);
+        or.state_text = stateText(or.state);
+        or.used_source = "official";
+        or.used_source_text = "官方 /api/v1/key 实时";
+      } else {
+        or.used_source = "ledger";
+        or.used_source_text = "本地台账（官方接口没读到）";
+      }
+    } catch {
+      or.used_source = "ledger";
+      or.used_source_text = "本地台账（官方接口没读到）";
+    }
+  }
+  // 魔搭：官方 OpenAPI 的魔粒余额端点用的就是这把 API Token，能读到真数就不必按"250/天"猜。
+  // 注意口径：余额是"当前还能兑换多少次"，里面可能含 90 天有效的长期魔粒，
+  // 所以只拿来覆盖「剩余」，「已用」仍按我们的成功台账算——两个数各说各的事，不混。
+  const msq = plan.models.find((m) => m.key === "modelscope-free");
+  if (msq && env) {
+    try {
+      const bal = await fetchMagicubeBalance(env);
+      if (bal !== null) {
+        msq.official_remaining = bal;
+        msq.remaining = bal;
+        msq.used_source = "official_remaining";
+        msq.used_source_text = "剩余读官方魔粒余额，已用按本地台账";
+        msq.state = bal <= 0 ? "exhausted" : (Number(msq.limit) > 0 && bal <= Number(msq.limit) * 0.2 ? "low" : msq.state);
+        msq.state_text = stateText(msq.state);
+      }
+    } catch {}
+  }
+  return plan;
+}
+
+// GET https://modelscope.cn/openapi/v1/magicubes/balance → data.available_balance
+// 官方 OpenAPI 规范（modelscope.cn/.well-known/openapi.json）里 Magicube 下唯一的端点，
+// 鉴权就是 ModelScope API Token。同样缓存 2 分钟，别为了看数字把接口打爆。
+const MS_CACHE_KEY = "dq:ms:balance";
+const MS_CACHE_TTL_S = 120;
+
+async function fetchMagicubeBalance(env) {
+  const key = env && env.MODELSCOPE_API_KEY ? String(env.MODELSCOPE_API_KEY).trim() : "";
+  if (!key) return null;
+  try {
+    if (env.KV) {
+      const hit = await env.KV.get(MS_CACHE_KEY, "json");
+      if (hit && Number.isFinite(Number(hit.available))) return Number(hit.available);
+    }
+  } catch {}
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch("https://modelscope.cn/openapi/v1/magicubes/balance", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+      signal: ctrl.signal
+    });
+    if (!res.ok) return null;
+    const j = await res.json().catch(() => null);
+    const avail = Number(j && j.data && j.data.available_balance);
+    if (!Number.isFinite(avail)) return null;
+    try { if (env.KV) await env.KV.put(MS_CACHE_KEY, JSON.stringify({ available: avail }), { expirationTtl: MS_CACHE_TTL_S }); } catch {}
+    return avail;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// GET /api/v1/key → data.free_model_daily_requests.{used,limit,remaining}
+// 只读一个数字，不写库、不进台账（否则会把"查询额度"本身记成一次调用）。
+//
+// 为什么要 KV 缓存 2 分钟：官方文档把 `GET /api/v1/key` 列在"按 IP 的突发限流"端点里，
+// 而「每日额度」面板是会被反复刷的——不缓存的话，多刷几次面板就会把这把 Key 打到 429，
+// 为了看一个数字把通道打死，得不偿失。缓存过期后下一次读顺带刷新。
+const OR_CACHE_KEY = "dq:or:usage";
+const OR_CACHE_TTL_S = 120;
+
+async function fetchOpenRouterDaily(env) {
+  const key = env && env.OPENROUTER_API_KEY ? String(env.OPENROUTER_API_KEY).trim() : "";
+  if (!key) return null;
+  try {
+    if (env.KV) {
+      const hit = await env.KV.get(OR_CACHE_KEY, "json");
+      if (hit && Number.isFinite(Number(hit.used))) return hit;
+    }
+  } catch {}
+  const base = String(env.OPENROUTER_API_BASE || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(base + "/key", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+      signal: ctrl.signal
+    });
+    if (!res.ok) return null;
+    const j = await res.json().catch(() => null);
+    const f = j && j.data && j.data.free_model_daily_requests;
+    if (!f || !Number.isFinite(Number(f.used))) return null;
+    const out = { used: Number(f.used), limit: Number(f.limit), remaining: Number(f.remaining) };
+    try { if (env.KV) await env.KV.put(OR_CACHE_KEY, JSON.stringify(out), { expirationTtl: OR_CACHE_TTL_S }); } catch {}
+    return out;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

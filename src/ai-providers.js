@@ -187,12 +187,12 @@ export const AI_MODEL_POOL = [
     verified: "2026-11-01"
   },
   {
-    provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8",
-    priority: 32, display: "Llama-3.1-8B (Workers AI)",
+    provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    priority: 32, display: "Llama-3.1-8B-fast (Workers AI)",
     tier: "free", tasks: ["light", "classify"], archiveAllowed: true,
     contextChars: 120000, jsonMode: false,
-    note: "便宜、快；中文与 JSON 稳定性不如上面两个，仅兜底用。",
-    verified: "2026-11-01"
+    note: "便宜、快；中文与 JSON 稳定性不如上面两个，仅兜底用。2026-11-18 换 -fast 变体：输入费率 4,119 vs 13,778 neurons/1M。",
+    verified: "2026-11-18"
   },
   {
     provider: "deepseek", model: "env:AI_MODEL",

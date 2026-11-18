@@ -6404,21 +6404,8 @@ export default {
     }
   },
 
-  // Cron Trigger：认证日志清理（Phase 3 审计 B13）
+  // Cron Trigger：2026-11-18 起只有一个 */10，所有定时任务都在这里按北京时间分派。
   async scheduled(event, env, ctx) {
-    // 21:00（北京）维护：索引健康检查 + 待重建标记；不调模型、不写业务表（约 1–2 行读、1 次 KV 写）
-    if (String(event.cron) === "0 13 * * *") {
-      try {
-        const mm = await env.KV.get("pidx:manifest", "json");
-        if (mm && mm.built_at) {
-          const rr = await env.DB.prepare("SELECT COUNT(*) AS n FROM documents WHERE COALESCE(deleted_at, '') = '' AND updated > ?").bind(String(mm.built_at)).first();
-          const nd = Number((rr && rr.n) || 0);
-          const pr = await deckSearch(env, "母亲 父亲 考公", { topK: 3 });
-          await env.KV.put("maint:last", JSON.stringify({ ts: new Date().toISOString(), new_docs: nd, deck_ok: pr.hits.length > 0, sample: pr.hits.map((h) => h.title) }), { expirationTtl: 1209600 });
-          if (nd > 0) await env.KV.put("pidx:needs_rebuild", "1", { expirationTtl: 604800 });
-        }
-      } catch { /* 维护失败不影响其他 cron */ }
-    }
     // 0018：每一次 cron 触发都留一行心跳，成功失败都写，避免"配置了但没人知道有没有跑"。
     const startedAt = new Date().toISOString();
     const run = {
@@ -6427,40 +6414,8 @@ export default {
       started_at: startedAt, ok: 1, cache_rebuilt: 0, cache_pending: 0,
       inbox_picked: 0, inbox_done: 0, inbox_failed: 0, auth_log_purged: 0, error: null, cursor: null
     };
-    // M5：每周一 08:00（北京）重算九张洞察卡；纯 SQL/正则，不调模型、不花额度。
-    if (String(event.cron) === "0 0 * * 1") {
-      try {
-        const ir = await insightGenerate(env, "all");
-        const n = (ir.generated || []).length;
-        run.cursor = (run.cursor ? run.cursor + "; " : "") + "insights=" + n;
-        console.log("insight_refresh", JSON.stringify({ n }));
-      } catch (e) {
-        run.ok = 0;
-        run.error = (run.error ? run.error + "; " : "") + "insightRefresh:" + String(e).slice(0, 160);
-      }
-    }
-    // 每日 06:00（北京）：把免费额度用在「变准」上——补候选事实、攒小抄、找时间线缺口、追开放回路、写本周回顾、档案摘要。
-    // 放 waitUntil 后台跑，别把这次 cron 的墙上时间撑爆；每个 job 各自落 lifeos_daily_job，自带幂等/每日锁不会重复烧额度。
-    if (String(event.cron) === "0 22 * * *") {
-      // 同一档兼做魔搭魔粒签到（免费版账号最多 5 个 cron，不能再加独立档）：06:00 领当日 200(+50) 可用一整天。
-      // 失败只记日志、不阻断批处理；token 失效(401)/风控(403)要能从日志里看出来。
-      try {
-        ctx.waitUntil(modelscopeCheckin(env, Date.now())
-          .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
-          .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
-      } catch (e) { console.log("modelscope_checkin_err", String(e).slice(0, 200)); }
-      try {
-        ctx.waitUntil(runDailyBatch(env, {
-          jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
-          budget: 60
-        }).then((r) => console.log("daily_batch", JSON.stringify({
-          day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
-        }))).catch((e) => console.log("daily_batch_err", String(e).slice(0, 200))));
-        run.cursor = (run.cursor ? run.cursor + "; " : "") + "daily_batch=queued";
-      } catch (e) {
-        run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "dailyBatch:" + String(e).slice(0, 160);
-      }
-    }
+    // 2026-11-18：原「周一全量洞察刷新」(0 0 * * 1) 已取消——洞察由下面的 */10 批处理每天增量维护。
+    // 每日 06:00 的大预算批处理 + 魔搭签到也合并进 */10（见文末），不再单独占 cron。
     // 知识层：每周最多一条主动洞察 + 领一张上传整理任务（都用规则，不调模型）
     try {
       // 先补传被额度挡在原话缓冲里的话：他说的话永远排在派生工作前面。
@@ -6504,28 +6459,74 @@ export default {
     } catch (e) {
       run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "inboxProcess:" + String(e).slice(0, 160);
     }
-    // 每 10 分钟顺手推一小步「榨额度」增量：在额度到点重置之前把它榨干。
-    // 跑的都是能自我续跑、幂等的 job（insights/proposals/gaps/followups/intent_hardening/proposal_audit
-    // 自带每日进度锁或"已处理"标记、weekly_recap 每周一次、record_extract/doc_digest 靠 extracted 标记与 KV 摘要键去重），绝不重复烧额度。
-    // 2026-11-17：九件事全放进增量里——一次请求的子请求数只够跑两三件，
-    // 06:00 那档被打断后，剩下的靠这些增量在一天内自动补齐，不用等第二天。
+    // 唯一的 cron：每 10 分钟一轮，按北京时间分派所有定时任务（2026-11-18 Owner 拍板）。
+    // 幂等靠各 job 自己的日锁 / ai_marker，外加这里两个 KV 日锁（大预算、索引维护），绝不重复烧额度。
     if (String(event.cron) === "*/10 * * * *") {
-      try {
-        ctx.waitUntil(runDailyBatch(env, {
-          jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
-          budget: 8
-        })
-          .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
-          .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
-        // 北京 22:00–06:00：把当天领的魔搭魔粒花完（余额见底后自动跳过，不烧别的模型）。
-        // 模块内部再判一次窗口与签到状态，这里用小时粗筛，避免白天每 10 分钟白打余额接口。
-        const bjHour = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
-        if (bjHour >= 22 || bjHour < 6) {
+      const bj = new Date(Date.now() + 8 * 3600 * 1000);
+      const bjHour = bj.getUTCHours(), bjMin = bj.getUTCMinutes();
+      const bjDay = bj.toISOString().slice(0, 10);
+
+      // ① 北京 06:00 那一轮：魔搭签到 + 大预算批处理（替代原 0 22 cron）。
+      // 用 KV 日锁确保只跑一次（10 分钟粒度下 06:00 与 06:10 都可能被判成"6 点"，锁住第二次）。
+      let bigRun = false;
+      if (bjHour === 6 && bjMin < 10) {
+        try {
+          const lockKey = "dq:cron:big:" + bjDay;
+          if (env.KV && !(await env.KV.get(lockKey))) {
+            bigRun = true;
+            await env.KV.put(lockKey, "1", { expirationTtl: 60 * 60 * 26 });
+            // 签到：领当日 200(+50)，读账单确认；失败只记日志，不阻断批处理。
+            ctx.waitUntil(modelscopeCheckin(env, Date.now())
+              .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
+              .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
+            ctx.waitUntil(runDailyBatch(env, {
+              jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+              budget: 60
+            }).then((r) => console.log("daily_batch", JSON.stringify({
+              day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
+            }))).catch((e) => console.log("daily_batch_err", String(e).slice(0, 200))));
+            run.cursor = (run.cursor ? run.cursor + "; " : "") + "daily_batch=queued";
+          }
+        } catch (e) { run.ok = 0; run.error = (run.error ? run.error + "; " : "") + "bigRun:" + String(e).slice(0, 160); }
+      }
+      // ② 其余轮：小预算增量（06:00 那轮已经跑了大预算，跳过小预算避免同轮双跑）。
+      if (!bigRun) {
+        try {
+          ctx.waitUntil(runDailyBatch(env, {
+            jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+            budget: 8
+          })
+            .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
+            .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
+        } catch (e) { /* 增量失败下一轮再来 */ }
+      }
+
+      // ③ 北京 21:00 后：索引健康检查（替代原 0 13 cron），每天只做一次。
+      if (bjHour >= 21) {
+        try {
+          const lockKey = "dq:cron:idx:" + bjDay;
+          if (env.KV && !(await env.KV.get(lockKey))) {
+            await env.KV.put(lockKey, "1", { expirationTtl: 60 * 60 * 8 });
+            const mm = await env.KV.get("pidx:manifest", "json");
+            if (mm && mm.built_at) {
+              const rr = await env.DB.prepare("SELECT COUNT(*) AS n FROM documents WHERE COALESCE(deleted_at, '') = '' AND updated > ?").bind(String(mm.built_at)).first();
+              const nd = Number((rr && rr.n) || 0);
+              const pr = await deckSearch(env, "母亲 父亲 考公", { topK: 3 });
+              await env.KV.put("maint:last", JSON.stringify({ ts: new Date().toISOString(), new_docs: nd, deck_ok: pr.hits.length > 0, sample: pr.hits.map((h) => h.title) }), { expirationTtl: 1209600 });
+              if (nd > 0) await env.KV.put("pidx:needs_rebuild", "1", { expirationTtl: 604800 });
+            }
+          }
+        } catch { /* 维护失败不影响其它任务 */ }
+      }
+
+      // ④ 北京 22:00–06:00：把当天领的魔搭魔粒花完（余额见底后自动跳过，不烧别的模型）。
+      if (bjHour >= 22 || bjHour < 6) {
+        try {
           ctx.waitUntil(modelscopeSpend(env, Date.now(), { spendPerRun: 20 })
             .then((r) => { if (r.calls || !r.ok) console.log("modelscope_spend", JSON.stringify({ ok: r.ok, skipped: r.skipped, code: r.code, calls: r.calls, spent: r.spent, bal_before: r.balance_before, bal_after: r.balance_after })); })
             .catch((e) => console.log("modelscope_spend_err", String(e).slice(0, 200))));
-        }
-      } catch (e) { /* 增量失败下一轮再来 */ }
+        } catch (e) { /* 花完失败下一轮再来 */ }
+      }
     }
 
     run.finished_at = new Date().toISOString();

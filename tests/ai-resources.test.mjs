@@ -162,12 +162,20 @@ t("免费额度目录覆盖 12 个模型（含两个本机网关），且每个�
   }
 });
 
-t("魔搭是 2000 次/天、北京时间重置，不是魔粒", () => {
+// 2026-11-18 官网复核改口径：魔搭「API-Inference 使用限制」页（文档数据 2026-11-17）
+// 已经不再写"每日 2000 次"，改为魔粒兑换调用——注册登录 200 魔粒/日 + 绑定阿里云 50 魔粒/日，
+// Qwen/Qwen3.8-Flash-Next 模型页写着「调用消耗 1 魔粒/次」。
+// 这条测试跟着外部事实更新，不是放宽预期：断言反而更细（单位、来源、核实日期都钉住）。
+t("魔搭按魔粒计：约 250 魔粒/日、1 魔粒≈1 次，当日有效", () => {
   const q = FREE_MODEL_QUOTAS.find((x) => x.key === "modelscope-free");
   assert.equal(q.quota_kind, "calls");
-  assert.equal(q.daily_limit, 2000);
-  assert.equal(q.reset, "beijing");
-  assert.match(q.note, /魔粒/);
+  assert.equal(q.daily_limit, 250, "官方日发 200+50 魔粒，本模型 1 魔粒/次");
+  assert.equal(q.daily_unit, "次", "1 魔粒兑 1 次调用：额度池按「次」归类，魔粒口径写在 note 里");
+  assert.equal(q.reset, "rolling24", "当日有效不是整点清零，别写成北京时间 0 点重置");
+  assert.equal(q.verified_at, "2026-11-18");
+  assert.match(q.source_url, /modelscope\.cn\/docs/);
+  assert.match(q.note, /1 魔粒\/次/);
+  assert.match(q.note, /单并发/, "官方只承诺保障单并发，批量必须串行");
 });
 
 t("Workers AI 三个模型共享 10000 neurons，没有单模型日限", () => {
@@ -187,14 +195,15 @@ t("额度刷新按各自时区计算", () => {
   const or = FREE_MODEL_QUOTAS.find((q) => q.key === "openrouter-free");
   assert.equal(new Date(periodStart(now, ms)).toISOString(), "2026-11-09T16:00:00.000Z");
   assert.equal(new Date(periodStart(now, or)).toISOString(), "2026-11-10T00:00:00.000Z");
-  assert.equal(new Date(nextResetAt(now, ms)).toISOString(), "2026-11-10T16:00:00.000Z");
+  // 魔搭的魔粒"当日有效、从发放时刻起 24 小时"，官方没有整点清零口径 → 不给假的清零时间。
+  assert.equal(nextResetAt(now, ms), null);
   assert.equal(new Date(nextResetAt(now, or)).toISOString(), "2026-11-11T00:00:00.000Z");
 });
 
 t("额度计划能识别用尽与低余量，并排除用尽模型", () => {
   const now = Date.parse("2026-11-10T12:00:00Z");
   const rows = [];
-  for (let i = 0; i < 2000; i++) {
+  for (let i = 0; i < 260; i++) {   // 260 次 > 魔搭日发 250 魔粒，足够触发"今日用完"
     rows.push({ provider: "modelscope", model: "Qwen/Qwen3.8-Flash-Next", ts: new Date(now).toISOString(), prompt_tokens: 10, completion_tokens: 5 });
   }
   for (let i = 0; i < 50; i++) {
@@ -224,7 +233,7 @@ t("Workers AI neurons 按官方费率估算", () => {
   assert.equal(llama.state, "exhausted");
 });
 
-t("额度已用只算成功行：429/timeout 不占「2000 次/天」", () => {
+t("额度已用只算成功行：429/timeout 不占魔搭的魔粒日额", () => {
   const now = Date.parse("2026-11-17T12:00:00Z");
   const rows = [];
   for (let i = 0; i < 100; i++) {

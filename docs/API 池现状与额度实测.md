@@ -15,7 +15,7 @@
 | 千问办公网关 | `qwen_gw` / qwork-auto | 免费 | **日常第二**，批量垫底 | 探针 200 / 3.4s |
 | 智谱 GLM-4-Flash | `zhipu` / glm-4-flash-250414 | 免费 | 日常池 + 小任务链首选（7 天 678 成 674） | 探针 200 / 0.5s |
 | 硅基流动 Qwen3-8B | `siliconflow` / Qwen/Qwen3-8B | 免费 | 日常池 | 探针 200 / 4.3s |
-| 魔搭 Qwen3.8-Flash-Next | `modelscope` / Qwen/Qwen3.8-Flash-Next | 免费 | **批量第二**（2000 次/天） | 探针 200 / 3.5s；真实调用慢（24–27s/次）但全成功 |
+| 魔搭 Qwen3.8-Flash-Next | `modelscope` / Qwen/Qwen3.8-Flash-Next | 免费 | **批量第二**（约 250 魔粒/天，1 魔粒≈1 次，见第五节） | 探针 200 / 3.5s；真实调用慢（24–27s/次）但全成功 |
 | OpenRouter 免费路由 | `openrouter` / openrouter/free | 免费 | 日常兜底 | 探针 200 / 0.7s |
 | 腾讯 MiMo v2.6 Flash | `tencent` / mimo-v2.6-flash | 免费 | 日常池尾（带长上下文 15s 就放弃） | 探针 200 / 2.1s |
 | AMD Radeon DeepSeek-V4-Flash | `radeon` / DeepSeek-V4-Flash | 免费 | 档案问答兜底（批量第 7 位） | 探针 200 / 6.0s |
@@ -85,7 +85,7 @@
 | doc_chunks FTS5 分段索引 | 2026-11-06 | 写爆 D1 日额度（4 万段），且逐行 DELETE 缩不了库 | 已 DROP（回收 207 MB）；替代品=KV 精确倒排索引 |
 | 向量语义检索 | 2026-11-05 评估 | 4 万段 × 两万次嵌入，成本远超免费额度 | 放弃；全文索引 R@3 已 100% |
 | R2 存储 / Queues / Durable Objects | 一直未开 | 没有对应场景；流式明确不引入 DO | 配置里无绑定 |
-| 魔粒当调用额度 | 2026-11-10 纠正 | 魔粒是算力点数不是调用次数，误报"50 魔粒将尽" | 额度页改按 2000 次/天口径 |
+| 魔粒当调用额度 | 2026-11-10 那次"纠正"本身是错的 | 11-10 以为魔粒只是算力点数，把额度页改成"2000 次/天" | 2026-11-18 官网复核：官方已改成**魔粒兑换调用**（本模型 1 魔粒/次，日发 200+50），目录与探针文案回到魔粒口径 |
 | 本地 PP-OCR 换代（v3→v6） | 2026-11-05 实测 | 总产出几乎不涨（约 +0.2%），碎渣依旧 | 转百度在线高精度；本地结果降为对照附录 |
 | NVIDIA NIM / MiniMax 官方 | 未作废，但一直没配上 | Secret 从未写入；且 11-17 之前代码里还有嵌套错位让它们读不到 | 代码已修通，等 Key |
 
@@ -103,9 +103,49 @@
 
 ## 五、官网最新额度核实
 
-（核对时间与逐家来源见下；置信标注：官方明确 / 官方含糊 / 查不到。）
+核对时间：**2026-11-18 北京 10:40–10:55**，逐家打开官方页面（Cloudflare Docs / 魔搭文档站 / OpenRouter Docs /
+智谱文档 / 腾讯云文档 / NVIDIA 开发者论坛 / MiniMax 平台文档）。置信标注只有三种：
+**官方明确**（页面直接写了数字）、**官方含糊**（官方承认有限制但不给公开数字，或要登录才看得到）、
+**查不到**（官方页动态渲染或压根没有这一页）。付费的 DeepSeek 按准则不探测、不计额度。
 
-<!-- QUOTA_SECTION -->
+| 厂商 | 官网最新口径（原话摘数字） | 置信 | 与我们 2026-11 记录的差异 |
+|---|---|---|---|
+| Cloudflare Workers AI | 免费额度 **10,000 neurons/天**（Free 与 Paid 都是这 10k，超出 $0.011/1,000 neurons，Free 不能超）；**所有上限每日 00:00 UTC 全部重置**。我们三条通道的费率（neurons / 1M tokens）：`llama-3.1-8b-instruct-fp8` 入 13,778 / 出 26,128；`glm-4.7-flash` 入 5,500 / 出 36,400；`qwen3-30b-a3b-fp8` 入 4,625 / 出 30,475 | 官方明确（文档页"Last updated Nov 12, 2026"） | 数字没变。但新增两条要紧的：**① 目录里 9 个模型标注"requires a paid billing method"**（含 `@cf/zai-org/glm-5.3-flash`、`glm-5.2/5.3`、`deepseek-v4-*`、`kimi-k2.6/k2.7-code`、`inkling-2-small`）——免费账户不能路由到它们，别看着"更新更强"就加进来；**② `@cf/meta/llama-3.1-8b-instruct-fp8-fast` 变体输入费率只要 4,119（便宜 3.3 倍）**，我们批量输出很短，换过去能多榨约 3 倍次数——**要你点头才换** |
+| 魔搭 ModelScope API-Inference | 官方"使用限制"页已**不再出现"每日 2000 次"**，改为**魔粒兑换调用**：轻量模型 0.5 魔粒/次、主流 1 魔粒/次、旗舰 2 魔粒/次；魔粒体系页：注册登录 **200 魔粒/日** + 绑定阿里云 **50 魔粒/日**（均为当日有效的短期魔粒），社区行为另发 90 天长期魔粒；`Qwen/Qwen3.8-Flash-Next` 模型页直写「调用消耗 **1 魔粒/次**」；并发"根据平台压力动态调整，原则上以保障开发者**单并发**正常使用为目标"；失败任务全额返还魔粒 | 官方明确（文档数据 2026-11-17），但**日额度只能折算** | **重大差异：日额度 2000 次 → 约 250 次（-87.5%）**。已改：额度目录 `daily_limit` 250、`reset` 改「当日有效（发放起 24 小时）」、`/api/quota` 的魔搭详情文案、批量顺序注释，并把钉住旧口径的那条测试按官方来源重写。**批量顺序不动**（魔搭仍第二），但天花板低了，主力是 Workers AI |
+| OpenRouter | `:free` 变体：**20 次/分钟**；**每日 50 次**（历史累计购币 < $10）；购满 $10 → 每日 1,000 次。实时计数可读 `GET /api/v1/key` → `free_model_daily_requests.{used,limit,remaining}` | 官方明确 | 与我们面板的 50 次/天一致。可改进：面板现在用自己的台账成功行数当 `used`，官方那个 `free_model_daily_requests.used` 更权威，下一步可以直接读 |
+| 智谱 BigModel | 官方"速率限制"页**只讲并发不讲 RPM**：并发数按"用户权益等级 × 模型"划分，具体值要登录看控制台「速率限制」页；错误码 1302=触发账户速率限制、1305=平台过载。免费模型 `glm-4.7-flash`：完全免费、上下文 **200K**、最大输出 **128K**；2026-01-19 官方公告 GLM-4.7-Flash 取代 GLM-4.5-Flash | 官方含糊（并发数字不给公开值） | 我们面板把智谱写成"**按分钟限流**"是**不准确的**——它是按并发限流。已把目录文案改成"按并发限流，上限看账户速率限制页" |
+| 腾讯云 TokenHub | 官方"新人免费体验包"（最近更新时间 2026-11-16 19:32）：**所有语言模型各 100 万 Tokens 免费体验额度，有效期 1 年**；多模态理解模型同样 100 万 tokens / 1 年；**免费额度在主账号维度生效、同账号下所有模型共享**；每账号每模型仅可领一次；优先扣免费额度，未开后付费则用完自动停服；本期活动截至 **2026-12-31** | 官方明确 | 与我们记的"新人 100 万 tokens"方向一致，但目录里漏了三个限定：**按模型各 100 万、有效期 1 年、活动 12-31 截止**。已补进 note；这也意味着 MiniMax-M3.1-Flash @ TokenHub 是"一次性额度"而不是"每天会刷新"，榨干它没有日复用的价值 |
+| NVIDIA NIM / build.nvidia.com | 官方**没有公开的统一限流页**；开发者论坛里官方回复一致口径：免费层 **1,000 credits + 40 RPM**，且"free tier 不支持申请提升"，要更高只能付费部署 | 官方含糊（数字只散落在论坛答复） | 与 2026-11 记的"40 RPM"一致。**但 `NVIDIA_API_KEY` 从未配置**，这条现在是"代码就绪、跑不通" |
+| 硅基流动 SiliconFlow | 官方 pricing 页动态渲染，未登录读不到赠额数字；第三方实测（2026-08-09）称 L0 免费档约 16 个模型可白嫖 | 查不到 | 维持"待核实"。当前只放在日常池，不进批量主力，判定不变 |
+| MiniMax 开放平台 | 官方 M-Plan 常见问题：高峰时段**动态限流**，"超出后会限流，通常约 1 分钟恢复"；官方明确建议生产环境用按量付费 | 官方含糊 | `MINIMAX_API_KEY` 未配，未接入。要接就得先决定是不是走 M Plan 订阅 |
+| AMD Radeon AI（Token Factory） | 页面是登录后的 SPA，公开页给不出稳定数字；沿用 2026-11-10 实测：公共免费通道约 **10 USD 等值/天**，points 是相对用量不是扣费（DeepSeek-V4-Flash：输入 0.14 / 输出 0.28 pts 每 1M tokens） | 查不到（需登录账户页） | 无变化。今天两条 Radeon 通道 `used=0`——批量顺序排 12/13，还没轮到 |
+| WorkBuddy / 千问办公 本机网关 | 额度由桌面客户端管理，公网侧读不到精确数字 | 官方含糊（非公开平台） | 面板原来写"按分钟限流"是误导，11-17 只改了看板，**设置页这一处 11-18 一并改成"额度由电脑客户端管理"** |
+
+### 面板数字与手算的核对（不放过差异）
+
+面板 `workersai-llama used=562 / 10000 neurons`，而第二节手算"201 次 ≈ 1,189 neurons"。差异已查明，不是漏计：
+面板按 **UTC 自然日**（00:00 UTC = 北京 08:00）统计，昨晚 16:30–24:00 UTC 那部分记在前一个 UTC 日；
+按官方费率（入 13,778 / 出 26,128 neurons 每 1M）复核当前窗口 76,565+5,122 中落在窗口内的部分 ≈ 560 neurons，与面板一致。
+**结论：neurons 台账可信，10k/天的余量还很多（今晚整晚约用 10–15%）。**
+
+### 这轮官网核实带来的三个动作（已做/待你定）
+
+已做：魔搭口径改魔粒制（目录 + `/api/quota` 详情 + 批量顺序注释 + 重写的锁定测试）；
+智谱、腾讯、本机网关的额度文案按官方口径改准；额度目录核实日期统一刷到 2026-11-18。
+
+要你定：① Workers AI 批量主力是否换 `llama-3.1-8b-instruct-fp8-fast`（输入费率便宜 3.3×，
+输出更贵但我们的批量输出很短，净省）；② OpenRouter 的 `used` 是否直接改读官方 `free_model_daily_requests`。
+
+来源（点开可核）：
+[Cloudflare Workers AI 定价](https://developers.cloudflare.com/workers-ai/platform/pricing/)、
+[魔搭 API-Inference 使用限制](https://www.modelscope.cn/docs/model-service/API-Inference/limits)、
+[魔搭魔粒体系说明](https://www.modelscope.cn/docs/magicube/intro)、
+[OpenRouter Limits](https://openrouter.ai/docs/api_reference/limits)、
+[智谱速率限制](https://docs.bigmodel.cn/cn/api/rate-limit)、
+[智谱 GLM-4.7-Flash](https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash)、
+[腾讯云 TokenHub 新人免费体验包](https://cloud.tencent.com/document/product/1823/130053)、
+[NVIDIA 论坛限流答复](https://forums.developer.nvidia.com/t/request-to-increase-nvidia-nim-api-rate-limit-40-200-rpm/379653)、
+[MiniMax M-Plan 常见问题](https://platform.minimax.cn/docs/m-plan/faq)。
 
 ---
 

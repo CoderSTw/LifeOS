@@ -467,13 +467,13 @@ export function buildChain(env, opts) {
 // Owner 准则（2026-11-17）：WorkBuddy hy4flash 与千问办公 qwork-auto
 //   · 日常使用 → 排最前（他打字问的那一句优先用会员/本机免费额度，响应最快）；
 //   · 榨干额度 → 排最后（后台批量不许把本机网关的额度吃空，导致他白天问话没得用）。
-// 批量优先吃"有日额度、不用就作废"的池子：魔搭 2000 次/天、Workers AI 10k neurons/天、
+// 批量优先吃"有日额度、不用就作废"的池子：Workers AI 10k neurons/天、魔搭约 250 魔粒/天（1 魔粒≈1 次）、
 // OpenRouter 50 次/天；再是不设日额度的智谱/硅基/腾讯/Radeon。
 // 设置面板 ↑↓ 改的是日常顺序，不影响这份批量顺序——两条链各自的口径，面板上会写明。
 // ============================================================
 export const DRAIN_ORDER = [
   "workersai-llama",        // 10k neurons/天，不用就过期；实测 1.3–2.0s，JSON 最干净
-  "modelscope-free",        // 2000 次/天（北京 0 点重置），7 天实测只用了 3 次
+  "modelscope-free",        // 约 250 魔粒/天（1 魔粒≈1 次，2026-11-18 官网复核），7 天实测只用了 3 次
   "zhipu-small",            // 7 天 678 次里 674 次成功——批量链的"保底成功"位必须在这
   "zhipu-free",
   "openrouter-free",        // 50 次/天，但会排队、20 RPM，放在保底位之后而不是之前
@@ -1199,18 +1199,22 @@ async function quotaModelScope(env) {
   const cfg = providerConfig(env, "modelscope");
   if (!cfg) return { provider: "魔搭 ModelScope", status: "not_configured", unit: "次/天", available: null };
 
-  // 2026-11-10 修正：API-Inference 的免费额度是“每日 2000 次（所有模型合计）”，
-  // 不是魔粒余额。旧实现查 magicubes/balance，把算力余额当成调用额度，页面会误报“50 魔粒、将尽”。
+  // 2026-11-18 官网复核：「API-Inference 使用限制」页已不再写"每日 2000 次"，
+  // 改为用魔粒兑换调用（注册登录 200 魔粒/日 + 绑定阿里云 50 魔粒/日，当日有效），
+  // Qwen/Qwen3.8-Flash-Next 模型页写着「调用消耗 1 魔粒/次」。
+  // 旧实现查 magicubes/balance 把魔粒当纯算力余额、也不给折算，同样是半个口径：
+  // 现在按"魔粒=调用次数额度"报，并注明是折算值、读不到实时余额。
   const reachable = await probeReachable(env, "modelscope");
   return {
     provider: "魔搭 ModelScope",
     available: null,
-    unit: "次/天",
+    unit: "魔粒/日（≈次/日）",
     status: reachable ? "ok" : "unavailable",
     reachable,
-    url: "https://modelscope.cn/docs/model-service/API-Inference/intro",
+    url: "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
     detail: reachable
-      ? "API-Inference 每日 2000 次（所有模型合计），北京时间 0 点重置；单模型另有日限。魔粒是算力额度，不是调用额度。"
+      ? "官方已改魔粒制：每日登录发 200 魔粒、绑定阿里云再 +50（当日有效）；Qwen3.8-Flash-Next 1 魔粒/次，约等于 250 次/天。" +
+        "并发按平台压力动态调整，官方只承诺保障单并发——批量要串行。魔粒实时余额接口读不到，看账户「魔粒值」页。"
       : "无法连接（Key 失效或端点不可达）"
   };
 }

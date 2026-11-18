@@ -63,14 +63,16 @@ export const FREE_MODEL_QUOTAS = [
     daily_unit: "次",
     rpm: null,
     tpm: null,
-    reset: "rate_only",
+    reset: "concurrency",
     roles: ["classify", "rewrite", "extract_short", "title"],
     quality: { general: 3, code: 3, json: 4, archive: 2, classify: 5 },
     latency_ms: 2000,
-    source_url: "https://docs.bigmodel.cn/cn/guide/models/free/glm-4-flash-250414",
-    verified_at: "2026-11-10",
+    source_url: "https://docs.bigmodel.cn/cn/api/rate-limit",
+    verified_at: "2026-11-18",
     confidence: "official",
-    note: "免费，128K 上下文；官方未公开固定日额度，速率限制以账户速率页为准。"
+    note: "免费模型；官方速率限制页只讲并发（按用户权益等级 × 模型），不给公开的固定数值，" +
+      "本账户实际并发要看控制台「速率限制」页。触发时报错误码 1302（账户限速）/1305（平台过载）。" +
+      "本条用的是 glm-4-flash-250414；官方 2026-01-19 起用 GLM-4.7-Flash 接替 GLM-4.5-Flash，要升级得先探针验一次。"
   },
   {
     key: "siliconflow-free",
@@ -101,18 +103,26 @@ export const FREE_MODEL_QUOTAS = [
     channel: "手机免费链",
     archive: true,
     quota_kind: "calls",
-    daily_limit: 2000,
+    // 2026-11-18 官网复核：官方"使用限制"页已不再写「每日 2000 次」。
+    // 现行口径是魔粒兑换：注册并登录 200 魔粒/日 + 绑定阿里云 50 魔粒/日（均为当日有效的短期魔粒），
+    // Qwen/Qwen3.8-Flash-Next 模型页标注「调用消耗 1 魔粒/次」→ 折算约 250 次/天。
+    // 余额若因社区任务攒下长期魔粒（90 天）可以更多，所以下限按 250 计是保守值。
+    daily_limit: 250,
+    // 单位仍写"次"：额度池分组按单位归类（次 / neurons / USD 等值），魔粒是 1:1 兑换调用次数的，
+    // 折算口径放在 note 里说清，不去动分组。
     daily_unit: "次",
     rpm: null,
     tpm: null,
-    reset: "beijing",
+    reset: "rolling24",
     roles: ["general", "extract", "batch_rewrite"],
     quality: { general: 4, code: 4, json: 4, archive: 3, classify: 4 },
     latency_ms: 3000,
-    source_url: "https://www.modelscope.cn/docs/model-service/API-Inference/intro",
-    verified_at: "2026-11-10",
+    source_url: "https://www.modelscope.cn/docs/model-service/API-Inference/limits",
+    verified_at: "2026-11-18",
     confidence: "official",
-    note: "API-Inference 每日 2000 次（所有模型合计），北京时间 0 点重置；单模型另有日限。魔粒是算力额度，不是调用额度。"
+    note: "官方已改为魔粒制：每日登录发 200 魔粒，绑定阿里云再 +50，当日有效；本模型 1 魔粒/次。" +
+      "并发按平台动态调整，官方只承诺「保障单并发正常使用」，所以批量要串行、别压并发。" +
+      "早期模型会陆续从 API-Inference 下架，模型名要跟着页面核对。"
   },
   {
     key: "openrouter-free",
@@ -151,10 +161,13 @@ export const FREE_MODEL_QUOTAS = [
     roles: ["code", "json_short"],
     quality: { general: 2, code: 4, json: 4, archive: 2, classify: 3 },
     latency_ms: 6000,
-    source_url: "https://mimo.mi.com/docs/zh-CN/api/guidance/rate-limit",
-    verified_at: "2026-11-10",
+    source_url: "https://cloud.tencent.com/document/product/1823/130053",
+    verified_at: "2026-11-18",
     confidence: "partial",
-    note: "MiMo 官方 100 RPM / 10M TPM；TokenHub 实际限流以 429 为准，未写明日额度。闲聊会加戏，代码/JSON 还可以。"
+    note: "走腾讯 TokenHub：官方「新人免费体验包」（更新于 2026-11-16）写所有语言模型各 100 万 Tokens、" +
+      "有效期 1 年、主账号维度且同账号所有模型共享、每账号每模型只领一次，本期活动截至 2026-12-31。" +
+      "所以这是一次性额度，不是每天刷新——榨完就没了。MiMo 官方页另写 100 RPM / 10M TPM，" +
+      "TokenHub 实际以 429 为准。闲聊会加戏，代码/JSON 还可以。"
   },
   {
     key: "radeon-deepseek",
@@ -318,6 +331,9 @@ export function resetText(quota) {
   if (quota.reset === "beijing") return "每日 00:00 北京";
   if (quota.reset === "utc") return "每日 00:00 UTC（北京 08:00）";
   if (quota.reset === "unknown") return "每日午夜（时区以 AMD 账户为准）";
+  if (quota.reset === "concurrency") return "无日额度，上限看账户「速率限制」页";
+  if (quota.reset === "rolling24") return "每日登录发放，当日有效（发放起 24 小时）";
+  if (isLocalGateway(quota)) return "不按天计，额度看客户端";
   return "无日额度，按分钟限流";
 }
 
@@ -398,7 +414,16 @@ export function groupQuotaPools(models) {
   return out;
 }
 
+// 本机网关（WorkBuddy / 千问办公）的额度在桌面客户端里，网关读不到精确数字，
+// 也不按分钟限流。这两个通道在设置页与看板共用同一句口径，别再写成"按分钟限流"。
+function isLocalGateway(quota) {
+  return quota && (quota.provider === "workbuddy" || quota.provider === "qwen_gw");
+}
+
 function stateOf(quota, used, limit) {
+  if (isLocalGateway(quota)) return "client_managed";
+  // 智谱这类不给 RPM、只给并发的：写"按分钟限流"就是不诚实。
+  if (quota.reset === "concurrency") return "concurrency";
   if (quota.quota_kind === "rate_only") return "rate_ok";
   if (quota.quota_kind === "usage") return "unknown";
   if (!limit) return "unknown";
@@ -409,7 +434,7 @@ function stateOf(quota, used, limit) {
 }
 
 function stateText(state) {
-  return ({ ok: "可用", low: "余量低", exhausted: "今日用完", rate_ok: "按分钟限流", unknown: "以账户页为准" })[state] || "未知";
+  return ({ ok: "可用", low: "余量低", exhausted: "今日用完", rate_ok: "按分钟限流", concurrency: "按并发限流", client_managed: "额度由电脑客户端管理", unknown: "以账户页为准" })[state] || "未知";
 }
 
 function roleLabel(r) { return ROLE_LABELS[r] || r; }

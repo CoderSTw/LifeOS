@@ -21,6 +21,8 @@ import {
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
 import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
+// 魔搭魔粒每日自动化：北京 09:00 签到领 200(+50)，北京 22:00 后花完（Owner 2026-11-18 批准）
+import { checkin as modelscopeCheckin, spendRemainder as modelscopeSpend } from "./modelscope-daily.js";
 // AI 详答模式的联网检索：查外部世界，与档案检索（retrieveForChat）证据等级不同，
 // 结果必须带 URL 回查，且不进小抄/事实账本。
 import { webSearch, searchContext, webCites, searchProbe } from "./web-search.js";
@@ -6404,6 +6406,15 @@ export default {
 
   // Cron Trigger：认证日志清理（Phase 3 审计 B13）
   async scheduled(event, env, ctx) {
+    // 北京 09:00（UTC 01:00）魔搭魔粒签到：领当日 200(+50)，读账单确认，写 KV + 台账。
+    // 失败只记日志不阻断其它 cron；token 失效(401)要能从这个日志里看出来。
+    if (String(event.cron) === "0 1 * * *") {
+      try {
+        ctx.waitUntil(modelscopeCheckin(env, Date.now())
+          .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
+          .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
+      } catch (e) { console.log("modelscope_checkin_err", String(e).slice(0, 200)); }
+    }
     // 21:00（北京）维护：索引健康检查 + 待重建标记；不调模型、不写业务表（约 1–2 行读、1 次 KV 写）
     if (String(event.cron) === "0 13 * * *") {
       try {
@@ -6508,6 +6519,14 @@ export default {
         })
           .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
           .catch((e) => console.log("daily_slice_err", String(e).slice(0, 160))));
+        // 北京 22:00–06:00：把当天领的魔搭魔粒花完（余额见底后自动跳过，不烧别的模型）。
+        // 模块内部再判一次窗口与签到状态，这里用小时粗筛，避免白天每 10 分钟白打余额接口。
+        const bjHour = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
+        if (bjHour >= 22 || bjHour < 6) {
+          ctx.waitUntil(modelscopeSpend(env, Date.now(), { spendPerRun: 20 })
+            .then((r) => { if (r.calls || !r.ok) console.log("modelscope_spend", JSON.stringify({ ok: r.ok, skipped: r.skipped, code: r.code, calls: r.calls, spent: r.spent, bal_before: r.balance_before, bal_after: r.balance_after })); })
+            .catch((e) => console.log("modelscope_spend_err", String(e).slice(0, 200))));
+        }
       } catch (e) { /* 增量失败下一轮再来 */ }
     }
 

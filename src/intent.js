@@ -111,6 +111,32 @@ const POSSESSIVE_RE = /(我|俺|咱)(的|老婆|媳妇|妻子|爸|妈|父亲|母
 // 带“我”的个人指向：用于把普通知识问题留在聊天，不误判成查档案。
 const PERSONAL_REF = /(我的|我今年|我去|我过去|我曾经|我这|我这段|我家|我在|我那次|我和|我跟|我同|我妈|我爸|我老婆|我媳妇|我母亲|我父亲|我姐|我妹|我哥|我弟|我儿子|我女儿)/;
 
+// 档案指向信号：这句话是要「把他档案里已有的事实翻出来」，而不是「给我一段回答」。
+// 只给门禁用（见 classifyIntent 的 ask_gate），不参与规则分类本身，避免动到既有判据顺序。
+export function archivePointerSignal(text) {
+  const s = String(text == null ? "" : text);
+  return /(我想知道|想了解|帮我看看|帮我查|查查我的|看一下我的|看看我的)/.test(s)
+    || PERSONAL_REF.test(s)
+    || POSSESSIVE_RE.test(s)
+    || /(档案|小抄|记录|流水|账单|便签|足迹)(里|中|上)/.test(s)
+    || /(查(一下|查)?|找(一下|找)?|翻一下|搜一下|检索|回忆一下|想起来|记不记得)/.test(s);
+}
+
+// 「答案不可能存在于他自己档案里」的那类句子，分两种：
+//   ① 日历/时间本身（今天是几号、现在几点）——答案是此刻的时间，不是他记过的事；
+//   ② 要现写一段内容或问通用做法（写个方案/翻译这段/怎么做表格）——答案是产出，不是检索。
+// 只给 query 门禁用。刻意不写成"凡规则判 ask 就挡"：
+// 「我记得我考公考过几次来着」规则也判 ask（没有"我的"这种字面指向），
+// 但那确实是查档案，模型的 query 结论必须保留。
+const TIME_ASK_RE = /(今天|明天|后天|昨天|这周|这个月)(是|几|多少)|现在几点|星期几|第几周|今年是哪年/;
+export function selfContainedAsk(text) {
+  const s = String(text == null ? "" : text);
+  return TIME_ASK_RE.test(s)
+    || SOFT_WRITE_RE.test(s)
+    || WRITE_RE.test(s)
+    || (/(怎么做|如何做|怎么才能|怎样才|怎么弄)/.test(s) && !PERSONAL_REF.test(s));
+}
+
 // 陈述句里的事件标记（记一笔的强信号）
 const RECORD_MARK_RE = [
   /^(今天|昨天|前天|刚才|刚刚|上周|这周|本周|上个月|最近|今晚|早上|中午|下午|晚上|周末)/,
@@ -206,6 +232,7 @@ const CLASSIFY_SYSTEM = [
   "record / ask 时 keywords 给 1~3 个主题词即可。",
   "拿不准 query 还是 record 时选 record（多存一条无损，误判成查询会白跑检索）。",
   "普通知识/通用问题（什么是…、为什么…、怎么理解…）且没有“我的/我今年/我的档案”等个人指向时选 ask，不要选 query。",
+  "「帮我写个方案/计划/总结/发言稿」要的是我现写一段内容，不是从他档案里翻既有事实 → ask；只有答案本来就存在于他的记录里才是 query。",
   "拿不准 ask 还是 task 时：这句话要的是「一段回答」还是「一个文件/表格/成型的产出」？后者才是 task。"
 ].join("\n");
 
@@ -279,7 +306,12 @@ export async function classifyIntent(env, text, opts = {}) {
   // 使 cacheKey 退化成常量，一小时内全站共用第一次的理解结果（问 2023 年经历却答「团团是谁」）。
   // 回归测试：tests/v3-pipeline.test.mjs「不同提问必须落在不同 KV 键」。
   // v7：task 改成必须过硬信号门禁；旧缓存里被判成 task 的句子必须作废，否则会继续误建任务。
-  const cacheKey = "intent:v7:" + simpleHash(normalized);
+  // v8：加了 query 门禁（无档案指向的写作/时间类问句不许被升级成查档案）。
+  // v9：门禁条件改成"档案指向 + 自足问句"双判据（不再要求规则置信 ≥0.8），
+  //     并加了反方向门禁（规则笃定是查档案时，模型不许降回 ask）。
+  //     口径每变一次键就必须换一次版本——实测「今天是几号」就是被 v8 缓存里的旧 query 结论供着，
+  //     门禁当场形同虚设（缓存 TTL 1 小时，期间每次问都白跑检索）。
+  const cacheKey = "intent:v9:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -333,6 +365,25 @@ export async function classifyIntent(env, text, opts = {}) {
   if (finalIntent === "task" && !taskHardSignal(normalized)) {
     finalIntent = "ask";
     source = "task_gate";
+  }
+  // query 门禁（2026-11-18 线上复核抓到两例）：「帮我写个方案」「今天是几号」被模型升级成 query，
+  // 于是一句"给我一份方案"/"报个日期"白跑一趟档案检索，答案还变成"没查到"。
+  // 收手条件三个同时成立：规则判的是聊天（ask）、整句没有任何档案指向、
+  // 且这属于"答案不可能在他档案里"的那类句子（时间本身 / 要现写内容 / 通用做法）。
+  // 刻意不写成"凡规则判 ask 就挡"——「我记得我考公考过几次来着」规则也判 ask（没有"我的"这种字面指向），
+  // 但那确实是查档案，模型的 query 结论必须保留，否则检索就被挡死了。
+  if (finalIntent === "query" && rule.intent === "ask"
+      && !archivePointerSignal(normalized) && selfContainedAsk(normalized)) {
+    finalIntent = "ask";
+    source = "ask_gate";
+  }
+  // 反方向同一类病（2026-11-18 复核抓到「我今年运势怎么样」）：规则已笃定这是查档案
+  // （带"我今年/我的/我妈"这类个人指向，置信 ≥0.8），模型却说 ask——
+  // 于是根本不跑检索，答案变成"我不知道/没记录"，而这句的答案确实在他自己档案里。
+  // 只在规则高置信 + 确有档案指向时收手，低置信的模糊句仍听模型的。
+  if (finalIntent === "ask" && rule.intent === "query" && rule.confidence >= 0.8 && archivePointerSignal(normalized)) {
+    finalIntent = "query";
+    source = "query_kept";
   }
   const out = {
     intent: finalIntent,

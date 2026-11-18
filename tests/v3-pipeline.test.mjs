@@ -3,7 +3,8 @@
 // 夹具全部是合成句子，不含任何真实档案内容。
 import assert from "node:assert/strict";
 import {
-  normalizeUtterance, ruleClassify, fallbackKeywords, understandingLine, classifyIntent
+  normalizeUtterance, ruleClassify, fallbackKeywords, understandingLine, classifyIntent,
+  archivePointerSignal, selfContainedAsk
 } from "../src/intent.js";
 import { indexBuildStep, indexStatusCached, chunkSearch, locateHit, purgeChunks } from "../src/chunk-index.js";
 import { quotaState, takeBulkWriteBudget } from "../src/quota.js";
@@ -121,6 +122,66 @@ t("模型判成 task 但没有交付物硬信号，必须降级为 ask（#14/#15
   });
   assert.equal(good.intent, "task", "有硬信号的 task 必须保留");
   assert.equal(good.source, "model");
+});
+
+// 2026-11-18 线上意图复核抓到两例：「帮我写个方案」「今天是几号」被模型升级成 query，
+// 白跑一趟档案检索，答案还变成"没查到"。门禁条件：规则判聊天 + 整句无档案指向
+// + 属于"答案不可能在他档案里"的句子（时间本身 / 要现写内容 / 通用做法）。
+t("模型把写作类与时间类问句升级成 query，必须降回 ask（不得白跑检索）", async () => {
+  for (const text of ["帮我写个方案", "今天是几号", "现在几点了", "翻译这段话", "怎么做表格"]) {
+    const r = await classifyIntent({ KV: null }, text, {
+      force: true,
+      callModel: async () => ({ ok: true, text: '{"intent":"query","keywords":["方案"]}', model: "glm", provider: "zhipu" })
+    });
+    assert.equal(r.intent, "ask", "「" + text + "」要的是内容或时间，不是档案里的既有事实");
+    assert.equal(r.source, "ask_gate", "「" + text + "」必须由门禁收手，不能顺着模型去跑检索");
+  }
+  assert.equal(archivePointerSignal("帮我写个方案"), false);
+  assert.equal(selfContainedAsk("帮我写个方案"), true);
+  assert.equal(selfContainedAsk("今天是几号"), true);
+});
+
+t("query 门禁不许把真正的查档案问句挡在检索外面", async () => {
+  const cases = [
+    "我母亲哪年退的休",
+    "查一下团团的工作单位",
+    "档案里怎么写我家房子的",
+    // 规则层判 ask（句中没有"我的"这类字面指向），但确实是查他档案的经历
+    "我记得我考公考过几次来着"
+  ];
+  for (const text of cases) {
+    const r = await classifyIntent({ KV: null }, text, {
+      force: true,
+      callModel: async () => ({ ok: true, text: '{"intent":"query","keywords":["x"]}', model: "glm", provider: "zhipu" })
+    });
+    assert.equal(r.intent, "query", text + " 模型判 query 必须保留，不能降回 ask");
+    assert.equal(r.source, "model");
+  }
+  assert.equal(selfContainedAsk("我记得我考公考过几次来着"), false, "这不是时间/写作类问句，门禁不该碰");
+  // 规则本身就判 query 的句子（没有"我的"但确实是查档案）也不受门禁影响
+  assert.equal(ruleClassify("团团是谁").intent, "query", "「团团是谁」规则就该判查档案，门禁不参与");
+});
+
+// 同一类病的反方向（2026-11-18 复核抓到）：规则笃定是查档案，模型却降成 ask，
+// 于是根本不跑检索，答案变成"没记录"——而这句的答案确实在他自己档案里。
+t("规则高置信的查档案问句，模型降成 ask 也必须保住 query", async () => {
+  for (const text of ["我今年运势怎么样", "我老婆在哪个学校教的书", "我妈哪年做的手术"]) {
+    const rule = ruleClassify(text);
+    assert.equal(rule.intent, "query", "「" + text + "」规则层就该判查档案");
+    assert.ok(rule.confidence >= 0.8, "「" + text + "」规则置信要够高，门禁才有依据");
+    const r = await classifyIntent({ KV: null }, text, {
+      force: true,
+      callModel: async () => ({ ok: true, text: '{"intent":"ask","keywords":["x"]}', model: "glm", provider: "zhipu" })
+    });
+    assert.equal(r.intent, "query", "「" + text + "」不许被模型降回不检索的 ask");
+    assert.equal(r.source, "query_kept");
+  }
+  // 反过来：规则低置信的模糊句仍然听模型的，不硬拦
+  const loose = await classifyIntent({ KV: null }, "运势这东西怎么看", {
+    force: true,
+    callModel: async () => ({ ok: true, text: '{"intent":"ask","keywords":["运势"]}', model: "glm", provider: "zhipu" })
+  });
+  assert.equal(loose.intent, "ask", "没有个人指向的泛问句，模型说 ask 就听模型的");
 });
 
 // 2026-11-06 事故回归：cacheKey 一度是常量 "intent:v5:"（`+ simpleHash(normalized)`

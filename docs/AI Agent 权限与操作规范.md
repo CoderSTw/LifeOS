@@ -163,7 +163,7 @@ LifeOS 云端目前有一个常驻 Agent：
 **Owner 明确接受的灰区操作**：魔搭条款禁"第三方工具刷分/未经许可的插件干扰服务"，可冻结权益。本模块每天**只重放一次网页登录态**（`GET /api/v1/users/login/info`，当日首次调用触发 200 魔粒发放、重复幂等），不并发、不刷量，把风险压到最低。这是针对本账号本服务的**一次性豁免**，不等于以后任何平台都能自动签到。
 
 1. **为什么做**：魔搭现行魔粒制——每日登录 200 + 绑阿里云 50，**短期魔粒 24h 过期不结转**。2026-11-18 实测账单：连续多天各发放 200 魔粒、未用完被全额 EXPIRE 回收。不用就作废，所以值得自动化。
-2. **签到（北京 09:00，cron `0 1 * * *`）**：`src/modelscope-daily.js` 的 `checkin()`。先读当天账单，已领就跳过登录动作、只读账记账；未领才调 `login/info`。到账以账单为准（`type=EARN` 且 `rule_key=daily_active`/`aliyun_bindlogin`，只认北京当天），不靠"调用成功"假装领到。401=token 失效、403=风控，如实报错。结果写 KV `dq:ms:checkin:<北京日>`（幂等锁）+ `lifeos_daily_job` 一行 `modelscope_checkin`。
+2. **签到（北京 06:00，复用 cron `0 22 * * *` 全量批处理档）**：`src/modelscope-daily.js` 的 `checkin()`。免费版 Cloudflare 账号最多 5 个 cron，已满，故不新增独立档；06:00 领当日魔粒可用一整天。先读当天账单，已领就跳过登录动作、只读账记账；未领才调 `login/info`。到账以账单为准（`type=EARN` 且 `rule_key=daily_active`/`aliyun_bindlogin`，只认北京当天），不靠"调用成功"假装领到。401=token 失效、403=风控，如实报错。结果写 KV `dq:ms:checkin:<北京日>`（幂等锁）+ `lifeos_daily_job` 一行 `modelscope_checkin`。
 3. **花完（北京 22:00–06:00，挂 `*/10` cron）**：`spendRemainder()`。仅当**当天签到成功且官方余额 > 0** 才跑；**强制 `prefer=modelscope-free`、非魔搭结果立刻停**，绝不拿别的模型凑数、绝不碰付费。每次最多 20 次（1 魔粒/次），靠 10 分钟增量反复跑到余额见底，自动停。花额度换的是档案短摘要（复用 jobDocDigest 的 `ai_marker` 去重语义），不是空转。
 4. **token**：用 `MODELSCOPE_SESSION_COOKIE`（`ms-` 网页登录态）走 Cookie，存生产 Secret，不落库、不进日志、不进代码。两个候选 token（default / lifeos-v2）指向同一账号、均可用，选 default 那把；另一把留作失效后备。失效表现 401，换新即可。
 5. **魔搭模型位置不变**：2026-11-18 Owner 定"先作为普通模型用"，即不提前到智谱前，维持 `FREE_CHAIN` 现有位置；日常第一仍是智谱。本模块与模型排序解耦。

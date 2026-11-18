@@ -6406,15 +6406,6 @@ export default {
 
   // Cron Trigger：认证日志清理（Phase 3 审计 B13）
   async scheduled(event, env, ctx) {
-    // 北京 09:00（UTC 01:00）魔搭魔粒签到：领当日 200(+50)，读账单确认，写 KV + 台账。
-    // 失败只记日志不阻断其它 cron；token 失效(401)要能从这个日志里看出来。
-    if (String(event.cron) === "0 1 * * *") {
-      try {
-        ctx.waitUntil(modelscopeCheckin(env, Date.now())
-          .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
-          .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
-      } catch (e) { console.log("modelscope_checkin_err", String(e).slice(0, 200)); }
-    }
     // 21:00（北京）维护：索引健康检查 + 待重建标记；不调模型、不写业务表（约 1–2 行读、1 次 KV 写）
     if (String(event.cron) === "0 13 * * *") {
       try {
@@ -6451,6 +6442,13 @@ export default {
     // 每日 06:00（北京）：把免费额度用在「变准」上——补候选事实、攒小抄、找时间线缺口、追开放回路、写本周回顾、档案摘要。
     // 放 waitUntil 后台跑，别把这次 cron 的墙上时间撑爆；每个 job 各自落 lifeos_daily_job，自带幂等/每日锁不会重复烧额度。
     if (String(event.cron) === "0 22 * * *") {
+      // 同一档兼做魔搭魔粒签到（免费版账号最多 5 个 cron，不能再加独立档）：06:00 领当日 200(+50) 可用一整天。
+      // 失败只记日志、不阻断批处理；token 失效(401)/风控(403)要能从日志里看出来。
+      try {
+        ctx.waitUntil(modelscopeCheckin(env, Date.now())
+          .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
+          .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
+      } catch (e) { console.log("modelscope_checkin_err", String(e).slice(0, 200)); }
       try {
         ctx.waitUntil(runDailyBatch(env, {
           jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],

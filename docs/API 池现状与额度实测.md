@@ -18,11 +18,11 @@
 | 硅基流动 Qwen3-8B | `siliconflow` / Qwen/Qwen3-8B | 免费 | 日常池 | 探针 200 / 4.3s |
 | 魔搭 Qwen3.8-Flash-Next | `modelscope` / Qwen/Qwen3.8-Flash-Next | 免费 | **批量第二**（约 250 魔粒/天，1 魔粒≈1 次，见第五节） | 探针 200 / 3.5s；真实调用慢（24–27s/次）但全成功 |
 | OpenRouter 免费路由 | `openrouter` / openrouter/free | 免费 | 日常兜底 | 探针 200 / 0.7s |
-| 腾讯 MiMo v2.6 Flash | `tencent` / mimo-v2.6-flash | 免费 | 日常池尾（带长上下文 15s 就放弃） | 探针 200 / 2.1s |
+| 腾讯混元 hy4-flash | `tencent` / hy4-flash（modelPin） | 免费额度（账号级 100 万 token） | 日常池尾 + 小任务次选 | 新 key 2026-11-18 实测命中 / 28.9s（思考型，慢） |
 | AMD Radeon DeepSeek-V4-Flash | `radeon` / DeepSeek-V4-Flash | 免费 | 档案问答兜底（批量第 7 位） | 探针 200 / 6.0s |
 | **Workers AI（绑定）** | `workersai` / @cf/meta/llama-3.1-8b-instruct-fp8-fast（2026-11-18 换） | 免费 | **批量第一**（10k neurons/天共享） | 绑定探针 ok / 1.0s；当晚 201 次全成功 |
 | Radeon Qwen3.8-27B | `radeon_qwen` / Qwen3.8-27B | 免费·手动 | 通用/代码手动选 | 探针 200 / 1.2s |
-| 腾讯 TokenHub MiniMax | `tencent_mm` / minimax-m3.1-flash | 免费·小任务链 | 意图分类第二 | 探针 200 / 2.8s（**11-18 才恢复**，见第四节） |
+| 腾讯混元 hy4-flash（小任务） | `tencent` / hy4-flash（modelPin） | 免费 | 意图分类次选 | 同上新 key；旧的 minimax 两条 25/34 次全降级已删 |
 
 **已删（2026-11-18 Owner 拍板"不要了"）**：下面这两条当年是"代码就绪、只差 Key"，但 Key 一直没配，
 生产密钥列表里也只有腾讯那把 `TENCENT_MINIMAX_API_KEY`。留着只会让面板多两行永远跑不通的"跑不通"，已从代码里整体删除

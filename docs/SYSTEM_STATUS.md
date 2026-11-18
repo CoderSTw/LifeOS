@@ -68,7 +68,7 @@
 | 2 | 硅基流动 | `Qwen/Qwen3-8B` | 免费 | ✅ 200 / 5.5s（长上下文慢，约 10s） |
 | 3 | 魔搭 ModelScope | `Qwen/Qwen3.8-Flash-Next` | 免费 | ✅ 200 / 1.9s |
 | 4 | OpenRouter | `openrouter/free` | 免费 | ✅ 200 / 0.9s |
-| 5 | 腾讯 MiMo | `mimo-v2.6-flash` | 免费额度 | ⚠️ 短 prompt 通，长上下文 15s 超时 |
+| 5 | 腾讯混元（TokenHub） | `hy4-flash` | 免费额度（账号级 100 万 token） | ✅ 200 / 28.9s（思考型，慢；2026-11-18 新 key 实测通） |
 | 6 | 智谱 | `glm-5.3-flash` | 付费（资源包） | ✅ 200 / 1.4s |
 | 7 | 智谱 | `glm-5.3-flashx` | 付费 | ✅ 200 / 2.1s |
 | 8 | DeepSeek | `deepseek-chat` | 付费（闲时） | ✅ 200 / 1.0s |
@@ -82,7 +82,7 @@
 | 硅基流动 | `SILICONFLOW_MODEL` | `Qwen/Qwen3-8B` |
 | 魔搭 | `MODELSCOPE_MODEL` | `Qwen/Qwen3.8-Flash-Next` |
 | OpenRouter | `OPENROUTER_MODEL` | `openrouter/free` |
-| 腾讯 MiMo | `TENCENT_MIMO_MODEL` | `mimo-v2.6-flash` |
+| 腾讯混元 | `TENCENT_MIMO_MODEL` | `hy4-flash`（modelPin 钉住，2026-11-18 起腾讯线只接这一款） |
 | DeepSeek | `AI_MODEL` | `deepseek-flash` |
 
 （智谱刻意不接 `ZHIPU_MODEL`——那是 `ai-gateway` 给 AI 助理用的槽位，共用会互相牵连。）
@@ -1040,7 +1040,7 @@ GET /api/ai/probe      # 逐通道发最小请求，返回真实状态码与响�
 **两个必须知道的风险：**
 
 1. `openrouter/auto` 在 OpenRouter 官方模型表里的 pricing 是 `-1 / -1`，意思是**按实际路由到的模型计费，不是免费**。当前 `OPENROUTER_MODEL` Secret 指向 `openrouter/free`（真免费），所以暂时没问题；但如果有人把它改回 `openrouter/auto`，这条通道会绕过每日 1 元护栏产生真实费用。
-2. 腾讯 MiMo 的 `mimo-v2.6-flash` 这个模型名是照需求写的，**没有官方来源核实过**。401 只能证明 URL 通，不能证明模型存在——配好 Key 后如果报模型不存在，先查控制台的真实模型 id。
+2. 腾讯线（2026-11-18 更新）：旧 key 配 `mimo-v2.6-flash` / `minimax-m3.1-flash` 历史 25/34 次全降级，根因是旧 key 失效。新 key 已写入 `TENCENT_MIMO_API_KEY` 与 `TENCENT_MINIMAX_API_KEY`，模型统一改为 `hy4-flash`（modelPin 钉住），线上实测命中 `tencent/hy4-flash`、免费 0 元。若将来再失效，先查 TokenHub 控制台的真实模型 id，别照旧名字猜。
 
 ### 6.3 前端指定模型
 

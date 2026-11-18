@@ -293,12 +293,14 @@ export const FREE_CHAIN = [
   {
     key: "tencent-mimo-free",
     provider: "tencent",
-    model: "mimo-v2.6-flash",
-    label: "腾讯 MiMo v2.6 Flash（免费额度）",
+    model: "hy4-flash",
+    modelPin: true,                       // 钉住 hy4-flash，不被 TENCENT_MIMO_MODEL 覆盖（2026-11-18 新 key 只接这一款）
+    label: "腾讯混元 hy4-flash（TokenHub 免费额度）",
     tier: "free",
-    // 实测：短 prompt 4.8s 能通，但带 1 万字档案上下文时 30s 仍未返回。
-    // 它在链尾，与其让用户干等 30 秒，不如 15 秒就放弃、交给下一个。
-    timeoutMs: 15000
+    // 2026-11-18 实测：新 key 下 hy4-flash 是思考型（返回 reasoning_content，30 token 思考），
+    // 必须按 reasoning 给足 token，否则正文会被思考吃空。带长上下文时先给 20s，超时交给下一个。
+    reasoning: true,
+    timeoutMs: 20000
   },
   {
     key: "radeon-deepseek",
@@ -346,12 +348,16 @@ export const GENERAL_CHAIN = [
 // 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
 // 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
 export const SMALL_CHAIN = [
-  // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；MiniMax 留作次选
+  // 实测（2026-11-06）：MiniMax 平均 2,904ms、GLM 1,725ms —— 路由要的是快，GLM 放回第一位；腾讯留作次选
   { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 },
-  { key: "tencent-mm-flash", provider: "tencent_mm", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ TokenHub（专用 key）", tier: "free", small: true, timeoutMs: 8000 },
-  { key: "tencent-tokenhub-minimax", provider: "tencent", model: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash @ 腾讯 TokenHub（新人 100 万 tokens）", tier: "free", small: true, thinkPad: true, timeoutMs: 12000 }
-  // NVIDIA NIM、MiniMax 官方两档已删（2026-11-18 Owner 拍板）：前者 Secret 从没配过，
-  // 后者是付费档且同样没配 Key。要再加 MiniMax 系通道，先看这两条的理由还在不在。
+  {
+    key: "tencent-hy4-flash-small", provider: "tencent", model: "hy4-flash",
+    modelPin: true, label: "腾讯混元 hy4-flash（TokenHub·小任务次选）",
+    tier: "free", small: true, reasoning: true, timeoutMs: 15000
+  }
+  // 旧的两条 minimax-m3.1-flash 通道（tencent_mm 专用 key / tencent 新人 key）于 2026-11-18 删除：
+  // 历史 25/34 次调用全部降级，新 key 实测证明是旧 key 失效；Owner 决定腾讯线只保留 hy4-flash。
+  // NVIDIA NIM、MiniMax 官方两档更早前已删（Secret 从没配过）。
 ];
 
 // 付费链：仅在免费池全挂、或用户显式指定时才会走到

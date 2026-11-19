@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T05:00Z";
+export const MOBILE_BUILD = "2026-11-19T05:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1863,6 +1863,9 @@ dialog.ev-dialog::backdrop{
     function paint(prog) {
       // 主页随手指缩小 + 逐渐模糊（景深）；当前抽屉滑入；不刷遮罩、不加投影
       var s = signFor(active), base = s === -1 ? 102 : -102;
+      // 缩放原点必须和松手后 class 态一致，否则原点会瞬间跳变、主页"弹一下"：
+      // 对话记录左入(s=+1) → 原点贴左 0%；设置右入(s=-1) → 原点贴右 100%。
+      app.style.transformOrigin = (s === 1 ? '0% 50%' : '100% 50%');
       app.style.transform = 'scale(' + (1 - 0.06 * prog).toFixed(4) + ')';
       var bl = (5 * prog).toFixed(2) + 'px';
       app.style.filter = 'blur(' + bl + ')'; app.style.webkitFilter = 'blur(' + bl + ')';

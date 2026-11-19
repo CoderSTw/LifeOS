@@ -419,6 +419,8 @@ try {
     assert.ok(/canonical=1/.test(nq.sql) && /quality_state/.test(nq.sql), "只读 canonical 提纯层");
     assert.ok(/微信/.test(nq.sql) && /账单/.test(nq.sql), "微信/账单原文绝不发给魔搭");
     assert.ok(/substr\(content, max\(instr\(content/.test(nq.sql), "只取关键词附近窗口，不发整篇");
+    assert.ok(/ORDER BY CASE WHEN category IN \('回忆录'/.test(nq.sql),
+      "取文必须优先他自己写的层——实测按 updated 排会让「竹笛」全捞成 Google 分析里的偶然提及");
     const pIns = writes.find((w) => /INSERT INTO lifeos_person/.test(w.sql));
     const eIns = writes.find((w) => /INSERT INTO lifeos_event/.test(w.sql));
     assert.ok(pIns && eIns, "人物与事件各插一条候选");

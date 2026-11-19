@@ -21,7 +21,7 @@
 // 全部用内存 fetch 桩可单测；不发真实请求的生产路径由 cron 调用。
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
-import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, verifyNarrativeItems } from "./daily-batch.js";
+import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
 import { classifyIntent } from "./intent.js";
 
 const MS_BASE = "https://www.modelscope.cn";
@@ -580,7 +580,7 @@ async function drainDerived(env, now, day, ctx) {
         const r = await env.DB.prepare(
           "SELECT doc_id, title, category, substr(content, max(instr(content, ?1) - 400, 1), 1400) body FROM documents " +
           "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
-          "AND content LIKE ?1 ORDER BY updated DESC LIMIT 4"
+          "AND content LIKE ?1 ORDER BY " + NARRATIVE_SOURCE_PRIORITY_SQL + ", updated DESC LIMIT 4"
         ).bind("%" + topic + "%").all();
         docs = (r && r.results) || [];
       } catch {}

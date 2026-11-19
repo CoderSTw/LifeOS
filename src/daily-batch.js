@@ -553,6 +553,14 @@ export function junkVerdict(value) {
 // 主题表只留一份：夜间榨干与手机端说明都读这里。
 export const NARRATIVE_TOPICS = ["竹笛", "赵鑫", "金色港湾", "大二", "买房", "王齐铭"];
 
+// 叙事段的取文优先级。2026-11-19 在生产只读验出来的：原先按 updated DESC 取 4 篇，
+// 「竹笛」捞到的全是 Google分析/YOUTUBE_ANALYSIS 这类偶然提及，
+// 而真正写他学笛的回忆录/时间线/画像被"最近更新"挤了出去——白烧魔粒还抽不出东西。
+// 越靠近他自己写的东西优先级越高，外部生成的分析报告垫底。
+export const NARRATIVE_SOURCE_PRIORITY_SQL =
+  "CASE WHEN category IN ('回忆录','时间线','画像','人物画像','自我认识') THEN 0 " +
+  "WHEN category IN ('Google分析','Google过目','照片深度','system_status','manual') THEN 2 ELSE 1 END";
+
 export const NARRATIVE_SYSTEM = [
   "你在从一个人的中文档案片段里，抽「关于他自己的事」，用来补人物表和时间线。",
   "只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",

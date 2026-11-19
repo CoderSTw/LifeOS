@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T04:30Z";
+export const MOBILE_BUILD = "2026-11-19T05:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -311,7 +311,9 @@ body.dragging #app,body.dragging .drawer.left,body.dragging .drawer.sess,body.dr
 }
 .drawer.sess:not(.on){box-shadow:none}
 .drawer.sess.on{transform:translateX(0)}
-body.sess-open .scrim,body.set-open .scrim{background:transparent}
+/* 设置/对话：scrim 只作为「点外部关闭」的命中层，视觉上近乎不可见。
+   iOS Safari 对完全 transparent 的元素偶尔不做命中测试，故用 alpha 极低的实色（肉眼不可见但稳定可点）。 */
+body.sess-open .scrim,body.set-open .scrim{background:rgba(20,22,28,0.008)}
 /* ---- 外屏（折叠态）：左 16:9 内容列 + 右侧操作轨；抽屉镜像为右入、主内容左推 ---- */
 body.posture-cover #app{transform-origin:100% 50%}
 /* 外屏：内容列铺满整宽（不再给右轨让竖列），输入框可横向拉满 */
@@ -1713,8 +1715,10 @@ dialog.ev-dialog::backdrop{
     sessDrawer.style.transform = ''; sessDrawer.style.transition = '';
     scrim.style.opacity = ''; scrim.style.pointerEvents = '';
   }
+  var drawerOpenedAt = 0;
   function openDrawer(d) {
     clearDragStyles();
+    drawerOpenedAt = Date.now();
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
     // 设置/对话记录：激活 scrim 作为「点外部关闭」的点击层，但用 CSS 让它透明（保留景深、不加深色遮罩）。
@@ -1739,6 +1743,17 @@ dialog.ev-dialog::backdrop{
   $('sessClose').addEventListener('click', closeDrawers);
   $('wideSet').addEventListener('click', function () { openDrawer(setDrawer); });
   $('setClose').addEventListener('click', closeDrawers);
+  // 兜底：iOS 对透明 scrim 的命中偶发失灵，点在任何「已打开的抽屉」之外就关闭。
+  // 用 click 的坐标判定，不依赖 scrim 是否被命中；点抽屉内部（含列表项/按钮）不受影响。
+  document.addEventListener('click', function (e) {
+    if (!document.body.classList.contains('set-open') &&
+        !document.body.classList.contains('sess-open')) return;
+    // 刚打开的那一下 click 会冒泡到 document，别把刚开的抽屉又关了。
+    if (Date.now() - drawerOpenedAt < 350) return;
+    var t = e.target;
+    if (t && t.closest && t.closest('.drawer.on')) return;  // 点在抽屉里，不关
+    closeDrawers();
+  });
 
   // ---------- 姿态：narrow 窄屏 / cover 外屏 / wide 内屏横屏 ----------
   // Apple HIG（iPhone Duo）：折叠态工具栏置侧边、内容保 16:9；展开横屏用常驻侧栏。
@@ -1867,17 +1882,26 @@ dialog.ev-dialog::backdrop{
           if (Math.abs(dy) > 14) mode = 'no';   // 先竖滑 = 滚动，不接管
           return;
         }
-        // 靠哪条边起手，就操作哪一侧的抽屉：右缘=设置（右侧右入），左缘=对话记录（左侧左入）。
-        // posture() 只有 cover/wide 两态，wide 已被 blocked 挡掉，这里恒为竖屏 cover。
-        var vw = window.innerWidth;
-        var edgeRight = sx > vw - EDGE, edgeLeft = sx < EDGE;
-        if (edgeRight) active = setDrawer;        // 右缘 → 设置
-        else if (edgeLeft) active = sessDrawer;   // 左缘 → 对话记录
-        else { mode = 'no'; return; }
+        // 优先级：若已有抽屉打开，所有水平滑动都只操作那个开着的抽屉（把开关收进同一个抽屉），
+        // 绝不因为起点落在另一侧边缘就弹出另一个抽屉（设置开着时右滑弹出对话记录就是这么来的）。
+        var setOpen = document.body.classList.contains('set-open');
+        var sessOpen = document.body.classList.contains('sess-open');
+        if (setOpen || sessOpen) {
+          active = setOpen ? setDrawer : sessDrawer;   // 同时开时以设置为准（正常只会开一个）
+        } else {
+          // 都关着：按起点边缘决定开哪个。右缘=设置（右侧右入），左缘=对话记录（左侧左入）。
+          var vw = window.innerWidth;
+          if (sx > vw - EDGE) active = setDrawer;
+          else if (sx < EDGE) active = sessDrawer;
+          else { mode = 'no'; return; }
+        }
         var open = isOpen(active), s = signFor(active);
-        if (!open && dx * s > 0 && !interactive(e.target)) mode = 'open';
-        else if (open && dx * s < 0) mode = 'close';
-        else mode = 'no';
+        if (open) {
+          // 已打开：任意方向的水平滑动都算"关闭"意图，跟手把当前抽屉推出去。
+          mode = 'close';
+        } else if (dx * s > 0 && !interactive(e.target)) {
+          mode = 'open';
+        } else { mode = 'no'; }
         if (mode === 'no') { active = null; return; }
         document.body.classList.add('dragging');
       }
@@ -1899,6 +1923,7 @@ dialog.ev-dialog::backdrop{
       // 先把目标交给类（不跳帧），下一帧再清内联：抽屉从当前手指位置平滑过渡到目标
       active.style.transition = '';
       if (goOpen) {
+        drawerOpenedAt = Date.now();
         document.body.classList.add(cls);
         active.classList.add('on');
         active.setAttribute('aria-hidden', 'false');

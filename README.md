@@ -1,5 +1,8 @@
 # LifeOS Cloud · 工程首页
 
+> **新会话 / 接手请先读 [`HANDOFF.md`](HANDOFF.md)**：5 分钟讲清项目现状、代码地图、用户规矩、已知坑与验收清单。
+> 若从仓库外启动会话，直接读绝对路径 `C:\Users\13071\Documents\LifeOS-Cloud\HANDOFF.md`。
+
 > 工程位置：`C:\Users\13071\Documents\LifeOS-Cloud`
 > 生产地址：`https://lifeos-mvp.wanglei-lifeos.workers.dev`
 > 最后更新：2026-10-31

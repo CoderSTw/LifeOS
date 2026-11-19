@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T06:00Z";
+export const MOBILE_BUILD = "2026-11-19T06:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -524,9 +524,9 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 }
 .task .del:active{background:var(--soft)}
 /* ---- 对话记录抽屉：DeepSeek 风格（搜索 + 日期分组 + 单条删除） ---- */
-.sess-tools{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+.sess-tools{display:flex;align-items:center;gap:8px;padding:12px 14px 10px}
 .sess-search{
-  flex:1;display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;
+  flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:38px;padding:0 11px;
   background:var(--field-face);border-radius:19px;color:var(--ink3);
 }
 .sess-search svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
@@ -549,16 +549,13 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .sess-item .body{flex:1;min-width:0}
 .sess-item.cur{background:rgba(77,107,254,.08)}
 .sess-item.cur .sess-title{color:var(--blue);font-weight:var(--fw-strong)}
-.sess-more{
-  flex:0 0 auto;border:0;background:none;color:var(--ink3);font-size:18px;line-height:1;
-  padding:4px 8px;border-radius:8px;cursor:pointer;letter-spacing:1px;
+/* 行尾删除按钮：浅红、常驻、不展开菜单。flex 固定宽度，绝不挤压标题。 */
+.sess-del-btn{
+  flex:0 0 30px;width:30px;height:30px;display:flex;align-items:center;justify-content:center;
+  border:0;border-radius:50%;background:none;color:var(--red);opacity:.55;
+  font-size:13px;line-height:1;cursor:pointer;
 }
-.sess-more:active{background:var(--soft)}
-.sess-del{
-  border:0;background:none;color:var(--red);font-family:inherit;font-size:13px;
-  padding:10px 14px;width:100%;text-align:left;cursor:pointer;border-radius:8px;opacity:.85;
-}
-.sess-del:active{background:var(--soft)}
+.sess-del-btn:active{background:var(--soft);opacity:1}
 .sess-empty{padding:18px 2px;color:var(--ink3);font-size:13px;text-align:center}
 /* 设置 */
 .lbl{display:block;font-size:12.5px;color:var(--ink2);margin:6px 0}
@@ -4754,23 +4751,15 @@ dialog.ev-dialog::backdrop{
       body.appendChild(el('div', 'tt sess-title', sessTitle(s.preview)));
       body.appendChild(el('div', 'tm', (s.n || 0) + ' 条 · ' + bjText(s.last)));
       row.appendChild(body);
-      var more = el('button', 'sess-more', '···');
-      more.type = 'button';
-      more.setAttribute('aria-label', '更多操作');
-      var menu = null;
-      more.addEventListener('click', function (ev) {
+      var del = el('button', 'sess-del-btn', '✕');
+      del.type = 'button';
+      del.setAttribute('aria-label', '删除这条对话');
+      del.title = '删除这条对话';
+      del.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        if (menu) { if (menu.parentNode) menu.parentNode.removeChild(menu); menu = null; return; }
-        menu = el('div', 'sess-del');
-        menu.textContent = '删除这条对话';
-        menu.addEventListener('click', function (e2) {
-          e2.stopPropagation();
-          menu.parentNode.removeChild(menu); menu = null;
-          deleteSession(id);
-        });
-        row.appendChild(menu);
+        deleteSession(id);
       });
-      row.appendChild(more);
+      row.appendChild(del);
       row.addEventListener('click', function () { switchSession(id); });
       sessList.appendChild(row);
     });

@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T02:40Z";
+export const MOBILE_BUILD = "2026-11-19T03:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -296,15 +296,15 @@ body:not(.posture-cover):not(.posture-wide) .rail{
 .rail-brand{display:none}
 body:not(.posture-cover) #btnRefresh{display:none}
 body{transition:background .42s var(--spring-sheet)}
-body.set-open{background:var(--bg)}
-/* 设置打开：主页轻微缩小 + 高斯模糊（景深），贴抽屉侧的边不动，状态栏侧不露灰 */
-body.set-open #app{transform:scale(.94);filter:blur(5px);-webkit-filter:blur(5px)}
+body.set-open,body.sess-open{background:var(--bg)}
+/* 设置 / 对话记录打开：主页轻微缩小 + 高斯模糊（景深），贴抽屉侧的边不动，状态栏侧不露灰 */
+body.set-open #app,body.sess-open #app{transform:scale(.94);filter:blur(5px);-webkit-filter:blur(5px)}
 body.dragging #app,body.dragging .drawer.left,body.dragging .scrim{transition:none}
 .drawer.left{
   right:auto;left:0;width:var(--set-w);max-width:340px;transform:translateX(-102%);
   transition:transform .42s var(--spring-sheet);
 }
-body.set-open .scrim{background:transparent}
+body.set-open .scrim,body.sess-open .scrim{background:transparent}
 /* ---- 外屏（折叠态）：左 16:9 内容列 + 右侧操作轨；抽屉镜像为右入、主内容左推 ---- */
 body.posture-cover #app{transform-origin:100% 50%}
 /* 外屏：内容列铺满整宽（不再给右轨让竖列），输入框可横向拉满 */
@@ -370,7 +370,7 @@ body.posture-cover .drawer.left{
 body.posture-cover .drawer.left:not(.on){box-shadow:none}
 body.posture-cover .drawer.left.on{transform:translateX(0)}
 body.posture-cover .drawer-h{flex-direction:row}/* 外屏抽屉标题栏：不倒序——"设置"在左、关闭在右 */
-body.posture-cover.set-open #app{transform:scale(.94)}
+body.posture-cover.set-open #app,body.posture-cover.sess-open #app{transform:scale(.94)}
 /* ---- 内屏横屏 / 大窗：左列＝今天页（常驻），右侧＝对话首页；设置改为浮层抽屉 ---- */
 /* 列宽参照：iPad 分屏侧栏默认 320pt、HIG 侧栏不低于 320pt；实测今天列 300–360px 均无溢出，
    引号 3 行、健康行 2 行。取 39% → 818 宽时 319px（贴住 320pt 惯例），对话列留 499px ≈ 31 个汉字一行；
@@ -395,7 +395,7 @@ body.posture-wide .drawer.left{
 }
 body.posture-wide .drawer.left.on{transform:translateX(0)}
 /* 横屏开设置：右栏不缩放不虚化（scale/blur 是外屏推入专用），否则 fixed 今天列会被祖先 transform 拽偏 */
-body.posture-wide.set-open #app{transform:none!important;filter:none!important}
+body.posture-wide.set-open #app,body.posture-wide.sess-open #app{transform:none!important;filter:none!important}
 body.posture-wide .main-col{max-width:760px;margin:0 auto}
 /* ---- 可读行宽：任何姿态下内容不满铺 ---- */
 #chat{max-width:760px;margin-left:auto;margin-right:auto;width:100%}
@@ -715,7 +715,7 @@ body{background:var(--bg)}
     --btn-face:rgba(255,255,255,0); --btn-rim:rgba(255,255,255,.22); --btn-hi:rgba(255,255,255,.16); --btn-sh:inset 0 -1px 1px rgba(0,0,0,.28); --field-face:#20252F;
   }
   body{font-weight:300}
-  body.set-open{background:#0B0D11}
+  body.set-open,body.sess-open{background:#0B0D11}
   .tcheck{border-color:rgba(255,255,255,.18)}
   .tbadge{background:rgba(255,255,255,.08)}
   .today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16)}
@@ -1370,7 +1370,7 @@ dialog.ev-dialog::backdrop{
   <div id="taskList" class="drawer-body"><p class="quiet">加载中…</p></div>
 </aside>
 
-<aside id="sessDrawer" class="drawer" aria-hidden="true">
+<aside id="sessDrawer" class="drawer left" aria-hidden="true">
   <div class="drawer-h"><span>对话记录</span><button id="sessClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div style="padding:12px 16px 0"><button id="sessNew" class="sess-new" type="button">＋ 新建对话</button></div>
   <div id="sessList" class="drawer-body"><p class="quiet">加载中…</p></div>
@@ -1705,9 +1705,11 @@ dialog.ev-dialog::backdrop{
     clearDragStyles();
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
-    // 设置抽屉不用遮罩：不加深色层，关闭时就不会"遮罩翻深"闪一下；点外部关闭由按钮/手势承担
-    if (d === setDrawer) { document.body.classList.add('set-open'); return; }
-    scrim.classList.add('on');
+    // 设置/对话记录抽屉不用遮罩：不加深色层，关闭时就不会"遮罩翻深"闪一下；点外部关闭由按钮/手势承担
+    // 两者各自用独立 body class 触发同一套「缩小+模糊」景深；不要互相污染手势状态。
+    if (d === setDrawer) document.body.classList.add('set-open');
+    else if (d === sessDrawer) document.body.classList.add('sess-open');
+    else scrim.classList.add('on');
   }
   function closeDrawers() {
     clearDragStyles();
@@ -1717,6 +1719,7 @@ dialog.ev-dialog::backdrop{
     });
     scrim.classList.remove('on');
     document.body.classList.remove('set-open');
+    document.body.classList.remove('sess-open');
     closeSheets();
   }
   scrim.addEventListener('click', closeDrawers);
@@ -1816,7 +1819,7 @@ dialog.ev-dialog::backdrop{
     function width() { return Math.min(window.innerWidth * 0.78, 300); }
     function sign() { return posture() === 'cover' ? -1 : 1; }
     function blocked() {
-      return busy || posture() === 'wide' ||
+      return busy || posture() === 'wide' || document.body.classList.contains('sess-open') ||
         document.querySelector('.modal.on') || document.querySelector('.sheet.on');
     }
     function interactive(t) {

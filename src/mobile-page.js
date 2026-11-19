@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T07:00Z";
+export const MOBILE_BUILD = "2026-11-19T07:20Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1058,6 +1058,13 @@ html{interpolate-size:allow-keywords}
 }
 .ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
 .ai-toggle:active{opacity:.75}
+/* AI 详答态：输入条左侧一行小字 + 发送键一圈主色光晕，模式一眼可辨，不动整页主题 */
+.ai-hint{
+  display:none;flex:0 0 auto;align-self:center;white-space:nowrap;
+  font-size:11.5px;color:var(--blue);font-weight:var(--fw-strong);letter-spacing:.02em;
+}
+.composer.ai-on .ai-hint{display:inline}
+.composer.ai-on .send{box-shadow:0 0 0 3px rgba(77,107,254,.16)}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
@@ -1121,8 +1128,9 @@ dialog.ev-dialog::backdrop{
     <button id="btnPlus" class="plus-chip" type="button" aria-label="更多操作" aria-haspopup="dialog">＋</button>
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
-  <div class="composer">
+  <div class="composer" id="composer">
     <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
+    <span id="aiHint" class="ai-hint" aria-hidden="true">联网长答</span>
     <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
     <button id="send" class="send" type="button" aria-label="发送">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
@@ -2004,6 +2012,8 @@ dialog.ev-dialog::backdrop{
     aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
     aiToggleBtn.textContent = aiMode ? 'AI 详答 · 开' : 'AI 详答';
     input.placeholder = aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…';
+    var composer = $('composer');
+    if (composer) composer.classList.toggle('ai-on', aiMode);
   }
   if (aiToggleBtn) {
     aiToggleBtn.addEventListener('click', function () {

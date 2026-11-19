@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-18T09:10Z";
+export const MOBILE_BUILD = "2026-11-19T02:40Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -500,6 +500,14 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
   color:var(--ink3);padding:2px 4px;border-radius:8px;
 }
 .task .del:active{background:var(--soft)}
+/* 对话记录抽屉：复用 .task 行样式，只加一个「新建」钮和当前会话高亮 */
+.sess-new{
+  flex:0 0 auto;border:1px solid rgba(77,107,254,.28);color:var(--blue);background:rgba(77,107,254,.06);
+  font-family:inherit;font-size:13px;padding:8px 12px;border-radius:10px;cursor:pointer;
+}
+.sess-new:active{background:rgba(77,107,254,.14)}
+.sess-item.cur .sess-title{color:var(--blue);font-weight:var(--fw-strong)}
+.sess-empty{padding:18px 2px;color:var(--ink3);font-size:13px;text-align:center}
 /* 设置 */
 .lbl{display:block;font-size:12.5px;color:var(--ink2);margin:6px 0}
 #key{
@@ -1001,6 +1009,15 @@ html{interpolate-size:allow-keywords}
 }
 .ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
 .ai-toggle:active{opacity:.75}
+/* 对话记录入口：与 AI 详答并排的小图标钮，真机可见可点（不碰右下三键） */
+.sess-chip{
+  flex:0 0 auto;align-self:center;width:32px;height:32px;border:1px solid var(--line);
+  border-radius:50%;background:var(--card);color:var(--ink2);padding:0;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;outline:none;
+  -webkit-tap-highlight-color:transparent;transition:background .18s ease;
+}
+.sess-chip:active{background:var(--soft)}
+.sess-chip svg{width:17px;height:17px;display:block}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
@@ -1065,6 +1082,9 @@ dialog.ev-dialog::backdrop{
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
+    <button id="sessBtn" class="sess-chip" type="button" aria-label="对话记录" title="对话记录">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M4 12h11M4 17.5h7"/></svg>
+    </button>
     <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
     <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
     <button id="send" class="send" type="button" aria-label="发送">
@@ -1350,6 +1370,12 @@ dialog.ev-dialog::backdrop{
   <div id="taskList" class="drawer-body"><p class="quiet">加载中…</p></div>
 </aside>
 
+<aside id="sessDrawer" class="drawer" aria-hidden="true">
+  <div class="drawer-h"><span>对话记录</span><button id="sessClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+  <div style="padding:12px 16px 0"><button id="sessNew" class="sess-new" type="button">＋ 新建对话</button></div>
+  <div id="sessList" class="drawer-body"><p class="quiet">加载中…</p></div>
+</aside>
+
 <aside id="setDrawer" class="drawer left" aria-hidden="true">
   <div class="drawer-h"><span>设置</span><button id="setClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="drawer-body">
@@ -1563,6 +1589,7 @@ dialog.ev-dialog::backdrop{
   var aiToggleBtn = $('aiToggle');
   var taskList = $('taskList'), scrim = $('scrim');
   var taskDrawer = $('taskDrawer'), setDrawer = $('setDrawer');
+  var sessDrawer = $('sessDrawer'), sessList = $('sessList');
   // 底部面板遮罩与当前面板：提前到 DOM 引用区初始化。首屏若直接是内屏宽栏，
   // applyPosture() 会先调 closeDrawers()→closeSheets()，那时 sheetScrim 若尚未赋值
   // 会抛 TypeError 并中断整个主初始化（聊天/运动/面板全失效）。2026-11-12 修复。
@@ -1684,7 +1711,7 @@ dialog.ev-dialog::backdrop{
   }
   function closeDrawers() {
     clearDragStyles();
-    [taskDrawer, setDrawer].forEach(function (d) {
+    [taskDrawer, setDrawer, sessDrawer].forEach(function (d) {
       d.classList.remove('on');
       d.setAttribute('aria-hidden', 'true');
     });
@@ -1694,6 +1721,7 @@ dialog.ev-dialog::backdrop{
   }
   scrim.addEventListener('click', closeDrawers);
   $('taskClose').addEventListener('click', closeDrawers);
+  $('sessClose').addEventListener('click', closeDrawers);
   $('wideSet').addEventListener('click', function () { openDrawer(setDrawer); });
   $('setClose').addEventListener('click', closeDrawers);
 
@@ -4474,6 +4502,114 @@ dialog.ev-dialog::backdrop{
       }).catch(function () {});
     }, 2500);
   }
+  // 立即推送当前会话（切换/新建前调用，不等 2.5 秒防抖，避免丢最后几句）。
+  function pushSessionNow() {
+    if (!activeKey || !chatHistory.length || !sessionId) return Promise.resolve();
+    return api('/m/api/session/save', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId, messages: chatHistory.slice(-40) })
+    }).catch(function () {});
+  }
+
+  // ---------- 对话记录（会话列表）----------
+  // 标题：从该会话最早一条用户消息取前 20 字（后端 sessionList 已带 preview，纯规则、0 token）。
+  function sessTitle(preview) {
+    var s = String(preview || '').replace(/\s+/g, ' ').trim();
+    return s ? (s.slice(0, 20) + (s.length > 20 ? '…' : '')) : '新对话';
+  }
+
+  // 用一批消息重绘当前对话（不写 localStorage 之外，也不改档案层）。
+  function renderConversation(msgs) {
+    chat.textContent = '';
+    chatHistory = [];
+    empty = null;
+    if (!msgs || !msgs.length) {
+      var ep = el('div', 'empty');
+      ep.appendChild(el('p', 't', '这是一段新对话。说一句，或问一句…'));
+      chat.appendChild(ep);
+      return;
+    }
+    msgs.forEach(function (m) {
+      if (m.r === 'u') {
+        var row = el('div', 'msg user');
+        row.appendChild(el('div', 'bubble', m.t));
+        chat.appendChild(row);
+        chatHistory.push({ r: 'u', t: m.t, k: m.k });
+      } else {
+        addAi(m.t, null, m.meta || '', true,
+          { understanding: m.und, question: m.uq, cites: m.cites });
+        chatHistory.push({ r: 'a', t: m.t, meta: m.meta || '', und: m.und || '', uq: m.uq || '', cites: m.cites || [], k: m.k });
+      }
+    });
+    saveChat();
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  // 切换到一个会话：先把当前会话推上云保底 → 写本机 sessionId → 拉回消息重绘。
+  function switchSession(id) {
+    if (!id || id === sessionId) { closeDrawers(); return; }
+    closeDrawers();
+    setConn('切换对话中…');
+    pushSessionNow().then(function () {
+      return api('/m/api/session/load?session_id=' + encodeURIComponent(id) + '&limit=200', { method: 'GET' });
+    }).then(function (d) {
+      sessionId = id;
+      try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
+      var ms = (d && d.messages) || [];
+      renderConversation(ms);
+      var firstU = '';
+      for (var i = 0; i < ms.length; i++) { if (ms[i].r === 'u') { firstU = ms[i].t; break; } }
+      setConn('已切到「' + sessTitle(firstU) + '」');
+    }).catch(function (e) {
+      setConn('切换失败：' + ((e && e.message) || '稍后再试'));
+    });
+  }
+
+  // 新建对话：把当前推上云 → 生成新 sessionId → 清空视图。
+  function newSession() {
+    closeDrawers();
+    pushSessionNow().then(function () {
+      sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
+      renderConversation([]);
+      setConn('新对话已开始');
+      try { input && input.focus(); } catch (e) {}
+    });
+  }
+
+  // 打开会话列表：拉云端列表 + 每条的第一句预览（用 session/load 取首条，量小）。
+  function openSessions() {
+    if (!activeKey) { setConn('请先设置访问密钥'); return; }
+    closeSheets();
+    openDrawer(sessDrawer);
+    sessList.textContent = '';
+    sessList.appendChild(el('p', 'quiet', '加载中…'));
+    api('/m/api/session/list', { method: 'GET' }).then(function (d) {
+      var list = (d && d.sessions) || [];
+      sessList.textContent = '';
+      if (!list.length) {
+        sessList.appendChild(el('div', 'sess-empty', '还没有历史对话，聊几句就有了。'));
+        return;
+      }
+      // sessionList 现在带 preview（该会话最早一条用户消息），直接用它做标题来源。
+      list.forEach(function (s) {
+        var id = String(s.session_id || '');
+        var title = sessTitle(s.preview);
+        var row = el('div', 'task sess-item' + (id === sessionId ? ' cur' : ''));
+        var body = el('div', 'body');
+        body.appendChild(el('div', 'tt sess-title', title));
+        body.appendChild(el('div', 'tm', (s.n || 0) + ' 条 · ' + bjText(s.last)));
+        row.appendChild(body);
+        row.addEventListener('click', function () { switchSession(id); });
+        sessList.appendChild(row);
+      });
+    }).catch(function (e) {
+      sessList.textContent = '';
+      sessList.appendChild(el('div', 'sess-empty', '读取失败：' + ((e && e.message) || '稍后再试')));
+    });
+  }
+  $('sessNew').addEventListener('click', newSession);
+  $('sessBtn').addEventListener('click', openSessions);
 
   // ---------- 诊断浮层（?diag=1 门控；正常访问完全不加载、零副作用）----------
   // 用途：在 iPhone Duo 外屏真机上量真实视口 / safe-area / display-mode / 姿态 / 分段，

@@ -331,9 +331,16 @@ export async function sessionLoad(env, args = {}) {
 }
 
 export async function sessionList(env) {
+  // 首句预览：每个会话取最早一条 user 消息做标题来源（纯 SQL，0 token，不加表）。
+  // 只取 20 个会话、每会话一次相关子查询；chat_logs 有 session_id 索引，量可控。
   const r = await env.DB.prepare(
-    "SELECT session_id, COUNT(*) AS n, MAX(created_at) AS last FROM chat_logs " +
-    "WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id " +
+    "SELECT session_id, COUNT(*) AS n, MAX(created_at) AS last, " +
+    "(SELECT c2.content FROM chat_logs c2 " +
+    " WHERE c2.session_id = c1.session_id AND c2.role = 'user' " +
+    " ORDER BY c2.id ASC LIMIT 1) AS preview " +
+    "FROM chat_logs c1 " +
+    "WHERE c1.session_id IS NOT NULL AND c1.session_id <> '' " +
+    "GROUP BY c1.session_id " +
     "ORDER BY last DESC LIMIT 20"
   ).all();
   return { ok: true, sessions: (r && r.results) || [] };

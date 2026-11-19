@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T04:00Z";
+export const MOBILE_BUILD = "2026-11-19T04:30Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1706,19 +1706,22 @@ dialog.ev-dialog::backdrop{
   function clearDragStyles() {
     var app = $('app');
     app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
-    app.style.filter = ''; app.style.webkitFilter = '';
-    setDrawer.style.transform = '';
+    app.style.filter = ''; app.style.webkitFilter = ''; app.style.transformOrigin = '';
+    // 两个抽屉都要清：手势只拖其中一个，但入口切换时必须保证另一个也不留 inline transform。
+    // 残留的 inline transform 优先级高于 .on/.left/.sess 的 class，会让抽屉卡住、关不掉。
+    setDrawer.style.transform = ''; setDrawer.style.transition = '';
+    sessDrawer.style.transform = ''; sessDrawer.style.transition = '';
     scrim.style.opacity = ''; scrim.style.pointerEvents = '';
   }
   function openDrawer(d) {
     clearDragStyles();
     d.classList.add('on');
     d.setAttribute('aria-hidden', 'false');
-    // 设置/对话记录抽屉不用遮罩：不加深色层，关闭时就不会"遮罩翻深"闪一下；点外部关闭由按钮/手势承担
-    // 两者各自用独立 body class 触发同一套「缩小+模糊」景深；不要互相污染手势状态。
+    // 设置/对话记录：激活 scrim 作为「点外部关闭」的点击层，但用 CSS 让它透明（保留景深、不加深色遮罩）。
+    // 透明遮罩 + 点击层两全：scrim z=30 在抽屉 z=60 之下，点抽屉不会误关。
     if (d === setDrawer) document.body.classList.add('set-open');
     else if (d === sessDrawer) document.body.classList.add('sess-open');
-    else scrim.classList.add('on');
+    scrim.classList.add('on');
   }
   function closeDrawers() {
     clearDragStyles();
@@ -1906,13 +1909,18 @@ dialog.ev-dialog::backdrop{
         active.setAttribute('aria-hidden', 'true');
         document.body.classList.remove(cls);
       }
+      // 手势收尾必须和按钮入口走同一套完整清理：两个抽屉的 inline transform/transition 全清，
+      // 否则残留的内联 transform 会压过 .on class，造成"显示不全 / 关不掉 / 状态不一致"。
+      function resetInline() {
+        setDrawer.style.transform = ''; setDrawer.style.transition = '';
+        sessDrawer.style.transform = ''; sessDrawer.style.transition = '';
+        app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
+        app.style.transformOrigin = '';
+        app.style.filter = ''; app.style.webkitFilter = '';
+        scrim.style.opacity = ''; scrim.style.pointerEvents = '';
+      }
       requestAnimationFrame(function () {
-        requestAnimationFrame(function () {
-          active.style.transform = '';
-          app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
-          app.style.filter = ''; app.style.webkitFilter = '';
-          scrim.style.opacity = ''; scrim.style.pointerEvents = '';
-        });
+        requestAnimationFrame(resetInline);
       });
       mode = null; active = null;
     }

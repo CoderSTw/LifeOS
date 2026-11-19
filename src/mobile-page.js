@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T06:20Z";
+export const MOBILE_BUILD = "2026-11-19T06:40Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -4603,6 +4603,9 @@ dialog.ev-dialog::backdrop{
       })
       .catch(function () {});
   }
+  // 正在删除/已删除的会话 id：pushSession 的任何上传路径都要跳过它们，
+  // 否则删除请求返回前的定时器竞态会把旧消息重新写回云端（删了又出现的根因之一）。
+  var deletedSids = Object.create(null);
   function pushSession() {
     if (!activeKey || !chatHistory.length) return;
     if (pushSession.timer) clearTimeout(pushSession.timer);
@@ -4611,7 +4614,7 @@ dialog.ev-dialog::backdrop{
     var msgsAtPush = chatHistory.slice(-40);
     pushSession.timer = setTimeout(function () {
       pushSession.timer = null;
-      if (!sidAtPush || !msgsAtPush.length) return;
+      if (!sidAtPush || !msgsAtPush.length || deletedSids[sidAtPush]) return;
       api('/m/api/session/save', {
         method: 'POST',
         body: JSON.stringify({ session_id: sidAtPush, messages: msgsAtPush })
@@ -4625,7 +4628,7 @@ dialog.ev-dialog::backdrop{
   // 立即推送指定会话（快照 sid/消息，不受后续 sessionId 变化影响）。
   function pushSessionNow(sid, msgs) {
     var s = sid || sessionId, m = msgs || chatHistory;
-    if (!activeKey || !m.length || !s) return Promise.resolve();
+    if (!activeKey || !m.length || !s || deletedSids[s]) return Promise.resolve();
     return api('/m/api/session/save', {
       method: 'POST',
       body: JSON.stringify({ session_id: s, messages: m.slice(-40) })
@@ -4655,6 +4658,7 @@ dialog.ev-dialog::backdrop{
       var ep = el('div', 'empty');
       ep.appendChild(el('p', 't', '这是一段新对话。说一句，或问一句…'));
       chat.appendChild(ep);
+      saveChat();   // 必须写空盘：否则删除/新建后 localStorage 仍留旧消息，刷新又被读回来
       return;
     }
     msgs.forEach(function (m) {
@@ -4768,19 +4772,27 @@ dialog.ev-dialog::backdrop{
     if (!id || id === 'default') { setConn('这条对话不能删'); return; }
     if (!confirm('删除这条对话？云端记录会一并删除，无法恢复。')) return;
     setConn('删除中…');
+    // 立即封禁该会话的任何上传，并取消未触发的防抖——封住"删了又被写回"的竞态。
+    deletedSids[id] = 1;
+    cancelPushTimer();
     api('/m/api/session/delete', { method: 'POST', body: JSON.stringify({ session_id: id }) })
       .then(function () {
         sessCache = sessCache.filter(function (s) { return String(s.session_id || '') !== id; });
-        renderSessList();
         if (id === sessionId) {
-          cancelPushTimer();
+          // 删的是当前会话：换到全新空会话，并显式清空本地 localStorage 的聊天。
+          // renderConversation([]) 现已写空盘，这里再 saveChat 双保险。
           sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
           try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
           renderConversation([]);
+          saveChat();
         }
+        renderSessList();
         setConn('已删除');
       })
-      .catch(function (e) { setConn('删除失败：' + ((e && e.message) || '稍后再试')); });
+      .catch(function (e) {
+        delete deletedSids[id];   // 删除失败则解封，允许正常上传
+        setConn('删除失败：' + ((e && e.message) || '稍后再试'));
+      });
   }
   // 加载/刷新会话列表（按钮入口与左滑手势共用）。
   function loadSessList() {

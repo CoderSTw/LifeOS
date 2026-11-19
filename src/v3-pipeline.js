@@ -283,6 +283,20 @@ export async function taskIntake(env, args = {}, opts = {}) {
 // ---------------------------------------------------------------- 跨设备会话
 // 手机端把本地聊天推到云端（按 msg_key 幂等，重复上传等于没上传），
 // 电脑端 / 新设备用 sessionLoad 拉回来接着看。
+// 删除墓碑：删除会话时在 KV 留 1 小时标记。任何写入路径（前端迟到上传、另一台设备、
+// 尚未结束的流式回答）在落库前查墓碑，命中就丢弃，杜绝"删了又被写回来"。
+const DELETED_SESSION_PREFIX = "session:deleted:";
+export async function markSessionDeleted(env, sessionId) {
+  const sid = String(sessionId || "").slice(0, 64);
+  if (!sid) return;
+  try { if (env.KV) await env.KV.put(DELETED_SESSION_PREFIX + sid, "1", { expirationTtl: 3600 }); } catch (e) {}
+}
+async function isSessionDeleted(env, sessionId) {
+  const sid = String(sessionId || "").slice(0, 64);
+  if (!sid || !env.KV) return false;
+  try { return !!(await env.KV.get(DELETED_SESSION_PREFIX + sid)); } catch (e) { return false; }
+}
+
 // 统一的会话消息幂等键：会话 + 角色 + 内容哈希。忽略前端传来的 m.k——
 // 因为从云端读回的 msg_key 若再次参与拼接会生成新 key，导致同一条被存两次。
 export async function sessionMsgKey(sessionId, role, content) {
@@ -295,6 +309,7 @@ export async function sessionSave(env, args = {}) {
   const sessionId = String(args.session_id || "default").slice(0, 64);
   const msgs = Array.isArray(args.messages) ? args.messages.slice(-200) : [];
   if (!msgs.length) return { ok: true, saved: 0, skipped: 0 };
+  if (await isSessionDeleted(env, sessionId)) return { ok: true, saved: 0, skipped: msgs.length, deleted: true };
   const statements = [];
   let skipped = 0;
   for (const m of msgs) {
@@ -328,6 +343,7 @@ export async function sessionSaveAnswer(env, sessionId, text) {
   const sid = String(sessionId || "default").slice(0, 64);
   const content = normalizeText(text).slice(0, 8000);
   if (!content || sid === "default") return { ok: true, saved: 0 };
+  if (await isSessionDeleted(env, sid)) return { ok: true, saved: 0, deleted: true };
   const key = await sessionMsgKey(sid, "assistant", content);
   try {
     const rs = await env.DB.prepare(

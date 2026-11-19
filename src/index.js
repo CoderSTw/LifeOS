@@ -63,7 +63,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import {
-  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, sessionLoad, sessionList,
+  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
@@ -4567,6 +4567,8 @@ async function sessionDeleteEndpoint(request, env) {
   if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
   const sid = String(parsed.value.session_id || "").slice(0, 64);
   if (!sid || sid === "default") return err("session_id_invalid", 400);
+  // 先立墓碑（挡住迟到的流式回答/另一台设备的上传），再删库，堵住复活窗口。
+  await markSessionDeleted(env, sid);
   try {
     const r = await env.DB.prepare("DELETE FROM chat_logs WHERE session_id = ?").bind(sid).run();
     const changes = (r.meta && r.meta.changes) || 0;

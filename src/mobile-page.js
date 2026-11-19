@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T05:20Z";
+export const MOBILE_BUILD = "2026-11-19T06:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -221,9 +221,21 @@ body{
 .lg-sub{font-size:11.5px;color:var(--ink3);margin:0 0 6px}
 .lg-note{font-size:12.5px;color:var(--ink2);margin:4px 0 0;line-height:1.7}
 /* 设置分组 */
+/* 顶部账号条：对齐 DeepSeek——头像 + 名字 + 一行状态 */
+.set-account{
+  display:flex;align-items:center;gap:12px;padding:4px 2px 10px;margin-bottom:2px;
+}
+.set-avatar{
+  flex:0 0 44px;width:44px;height:44px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--blue);color:#fff;font-size:19px;font-weight:600;
+}
+.set-who{display:flex;flex-direction:column;gap:2px;min-width:0}
+.set-who b{font-size:15px;color:var(--ink);font-weight:600}
+.set-who small{font-size:11.5px;color:var(--ink3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .set-group{
-  font-size:11.5px;color:var(--ink3);letter-spacing:.06em;
-  padding:18px 0 2px;font-weight:var(--fw-strong);
+  font-size:12px;color:var(--ink3);letter-spacing:.04em;
+  padding:20px 2px 4px;font-weight:var(--fw-strong);
 }
 .set-group:first-child{padding-top:2px}
 .sel-wrap{position:relative;flex:1;min-width:0;display:flex}
@@ -511,13 +523,42 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
   color:var(--ink3);padding:2px 4px;border-radius:8px;
 }
 .task .del:active{background:var(--soft)}
-/* 对话记录抽屉：复用 .task 行样式，只加一个「新建」钮和当前会话高亮 */
+/* ---- 对话记录抽屉：DeepSeek 风格（搜索 + 日期分组 + 单条删除） ---- */
+.sess-tools{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+.sess-search{
+  flex:1;display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;
+  background:var(--field-face);border-radius:19px;color:var(--ink3);
+}
+.sess-search svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.sess-search input{
+  flex:1;min-width:0;border:0;background:none;outline:none;color:var(--ink);
+  font-family:inherit;font-size:14px;
+}
+.sess-search input::placeholder{color:var(--ink3)}
 .sess-new{
-  flex:0 0 auto;border:1px solid rgba(77,107,254,.28);color:var(--blue);background:rgba(77,107,254,.06);
-  font-family:inherit;font-size:13px;padding:8px 12px;border-radius:10px;cursor:pointer;
+  flex:0 0 38px;width:38px;height:38px;border:0;border-radius:50%;
+  color:var(--blue);background:var(--field-face);font-size:22px;line-height:1;cursor:pointer;
 }
 .sess-new:active{background:rgba(77,107,254,.14)}
+/* 日期分组头：DeepSeek 那种灰色小标题 */
+.sess-group{padding:14px 16px 6px;font-size:12px;color:var(--ink3)}
+.sess-item{
+  display:flex;align-items:center;gap:6px;margin:0 8px;padding:10px 10px;border-radius:12px;
+  cursor:pointer;border-bottom:0;
+}
+.sess-item .body{flex:1;min-width:0}
+.sess-item.cur{background:rgba(77,107,254,.08)}
 .sess-item.cur .sess-title{color:var(--blue);font-weight:var(--fw-strong)}
+.sess-more{
+  flex:0 0 auto;border:0;background:none;color:var(--ink3);font-size:18px;line-height:1;
+  padding:4px 8px;border-radius:8px;cursor:pointer;letter-spacing:1px;
+}
+.sess-more:active{background:var(--soft)}
+.sess-del{
+  border:0;background:none;color:var(--red);font-family:inherit;font-size:13px;
+  padding:10px 14px;width:100%;text-align:left;cursor:pointer;border-radius:8px;opacity:.85;
+}
+.sess-del:active{background:var(--soft)}
 .sess-empty{padding:18px 2px;color:var(--ink3);font-size:13px;text-align:center}
 /* 设置 */
 .lbl{display:block;font-size:12.5px;color:var(--ink2);margin:6px 0}
@@ -1383,13 +1424,17 @@ dialog.ev-dialog::backdrop{
 
 <aside id="sessDrawer" class="drawer sess" aria-hidden="true">
   <div class="drawer-h"><span>对话记录</span><button id="sessClose" class="icon" type="button" aria-label="关闭">✕</button></div>
-  <div style="padding:12px 16px 0"><button id="sessNew" class="sess-new" type="button">＋ 新建对话</button></div>
+  <div class="sess-tools">
+    <div class="sess-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="sessQ" type="search" placeholder="搜索对话内容…" autocomplete="off"></div>
+    <button id="sessNew" class="sess-new" type="button" aria-label="新建对话">＋</button>
+  </div>
   <div id="sessList" class="drawer-body"><p class="quiet">加载中…</p></div>
 </aside>
 
 <aside id="setDrawer" class="drawer left" aria-hidden="true">
   <div class="drawer-h"><span>设置</span><button id="setClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="drawer-body">
+    <div class="set-account"><span class="set-avatar">王</span><span class="set-who"><b>王磊</b><small id="setConnInline">个人空间</small></span></div>
     <div class="set-group">常用</div>
     <div class="fold" id="guideFold">
       <button class="fold-h" type="button" aria-expanded="false" aria-haspopup="dialog"><span>使用说明</span><span class="ext" aria-hidden="true">↗</span></button>
@@ -1632,7 +1677,11 @@ dialog.ev-dialog::backdrop{
     return n;
   }
 
-  function setConn(text) { $('conn').textContent = text; }
+  function setConn(text) {
+    $('conn').textContent = text;
+    var inline = $('setConnInline');
+    if (inline) inline.textContent = text;
+  }
 
   // ---------- 时间：库里存 UTC，一律换算成北京时间给他看 ----------
   // 之前直接把 D1 的 datetime('now') 显示出来，那是 UTC，比他当地晚 8 小时：
@@ -4560,19 +4609,29 @@ dialog.ev-dialog::backdrop{
   function pushSession() {
     if (!activeKey || !chatHistory.length) return;
     if (pushSession.timer) clearTimeout(pushSession.timer);
+    // 快照 sessionId 与消息：切换会话后 timer 才触发时，不能把旧会话消息写进新 id。
+    var sidAtPush = sessionId;
+    var msgsAtPush = chatHistory.slice(-40);
     pushSession.timer = setTimeout(function () {
+      pushSession.timer = null;
+      if (!sidAtPush || !msgsAtPush.length) return;
       api('/m/api/session/save', {
         method: 'POST',
-        body: JSON.stringify({ session_id: sessionId, messages: chatHistory.slice(-40) })
+        body: JSON.stringify({ session_id: sidAtPush, messages: msgsAtPush })
       }).catch(function () {});
     }, 2500);
   }
-  // 立即推送当前会话（切换/新建前调用，不等 2.5 秒防抖，避免丢最后几句）。
-  function pushSessionNow() {
-    if (!activeKey || !chatHistory.length || !sessionId) return Promise.resolve();
+  // 取消未触发的防抖上传（切换/删除会话时用，避免旧消息延时写进新会话）。
+  function cancelPushTimer() {
+    if (pushSession.timer) { clearTimeout(pushSession.timer); pushSession.timer = null; }
+  }
+  // 立即推送指定会话（快照 sid/消息，不受后续 sessionId 变化影响）。
+  function pushSessionNow(sid, msgs) {
+    var s = sid || sessionId, m = msgs || chatHistory;
+    if (!activeKey || !m.length || !s) return Promise.resolve();
     return api('/m/api/session/save', {
       method: 'POST',
-      body: JSON.stringify({ session_id: sessionId, messages: chatHistory.slice(-40) })
+      body: JSON.stringify({ session_id: s, messages: m.slice(-40) })
     }).catch(function () {});
   }
 
@@ -4580,7 +4639,14 @@ dialog.ev-dialog::backdrop{
   // 标题：从该会话最早一条用户消息取前 20 字（后端 sessionList 已带 preview，纯规则、0 token）。
   function sessTitle(preview) {
     var s = String(preview || '').replace(/\s+/g, ' ').trim();
-    return s ? (s.slice(0, 20) + (s.length > 20 ? '…' : '')) : '新对话';
+    if (!s) return '新对话';
+    // 旧数据里有 UTF-8 被按 Latin-1 误解码的乱码（iõn? ?µïü? 这类）。
+    // 只修显示、不改云端数据：替换字符/? 与诡异拉丁字母比例过高时给兜底标题。
+    var bad = (s.match(/[\uFFFD?]/g) || []).length + (s.match(/[ÃÂÐÑõïðñü]/g) || []).length;
+    if (bad / s.length > 0.25) return '（无法显示的旧对话）';
+    // 按码点截断，避免 slice 切断 emoji/代理对产生新乱码。
+    var chars = Array.from(s);
+    return chars.length > 20 ? (chars.slice(0, 20).join('') + '…') : s;
   }
 
   // 用一批消息重绘当前对话（不写 localStorage 之外，也不改档案层）。
@@ -4599,11 +4665,11 @@ dialog.ev-dialog::backdrop{
         var row = el('div', 'msg user');
         row.appendChild(el('div', 'bubble', m.t));
         chat.appendChild(row);
-        chatHistory.push({ r: 'u', t: m.t, k: m.k });
+        chatHistory.push({ r: 'u', t: m.t, k: m.k, ts: m.ts });
       } else {
         addAi(m.t, null, m.meta || '', true,
           { understanding: m.und, question: m.uq, cites: m.cites });
-        chatHistory.push({ r: 'a', t: m.t, meta: m.meta || '', und: m.und || '', uq: m.uq || '', cites: m.cites || [], k: m.k });
+        chatHistory.push({ r: 'a', t: m.t, meta: m.meta || '', und: m.und || '', uq: m.uq || '', cites: m.cites || [], k: m.k, ts: m.ts });
       }
     });
     saveChat();
@@ -4613,9 +4679,11 @@ dialog.ev-dialog::backdrop{
   // 切换到一个会话：先把当前会话推上云保底 → 写本机 sessionId → 拉回消息重绘。
   function switchSession(id) {
     if (!id || id === sessionId) { closeDrawers(); return; }
-    closeDrawers();
-    setConn('切换对话中…');
-    pushSessionNow().then(function () {
+    closeDrawers(); setConn('切换对话中…');
+    // 先取消防抖、快照当前会话，避免旧 timer 把旧消息延时写进即将切换到的新会话。
+    cancelPushTimer();
+    var fromSid = sessionId, fromMsgs = chatHistory.slice();
+    pushSessionNow(fromSid, fromMsgs).then(function () {
       return api('/m/api/session/load?session_id=' + encodeURIComponent(id) + '&limit=200', { method: 'GET' });
     }).then(function (d) {
       sessionId = id;
@@ -4625,6 +4693,8 @@ dialog.ev-dialog::backdrop{
       var firstU = '';
       for (var i = 0; i < ms.length; i++) { if (ms[i].r === 'u') { firstU = ms[i].t; break; } }
       setConn('已切到「' + sessTitle(firstU) + '」');
+      // 切换后刷新列表，让蓝色高亮落在当前会话（之前只在打开时拉一次，高亮会错位）。
+      if (sessList.dataset.loaded) loadSessList();
     }).catch(function (e) {
       setConn('切换失败：' + ((e && e.message) || '稍后再试'));
     });
@@ -4633,45 +4703,114 @@ dialog.ev-dialog::backdrop{
   // 新建对话：把当前推上云 → 生成新 sessionId → 清空视图。
   function newSession() {
     closeDrawers();
-    pushSessionNow().then(function () {
+    cancelPushTimer();
+    var fromSid = sessionId, fromMsgs = chatHistory.slice();
+    pushSessionNow(fromSid, fromMsgs).then(function () {
       sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
       renderConversation([]);
       setConn('新对话已开始');
+      if (sessList.dataset.loaded) loadSessList();
       try { input && input.focus(); } catch (e) {}
     });
   }
 
+  // 会话列表缓存，供搜索框本地过滤（不重复打接口）。
+  var sessCache = [];
+  function sessDayLabel(v) {
+    var ms = utcMs(v);
+    if (ms === null) return '更早';
+    var d = new Date(ms + 480 * 60000), now = new Date(Date.now() + 480 * 60000);
+    var day = function (x) { return Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()); };
+    var diff = Math.round((day(now) - day(d)) / 86400000);
+    if (diff <= 0) return '今天';
+    if (diff === 1) return '昨天';
+    if (diff <= 7) return '7 天内';
+    if (diff <= 30) return '30 天内';
+    return d.getUTCFullYear() + ' 年 ' + (d.getUTCMonth() + 1) + ' 月';
+  }
+  function renderSessList() {
+    var q = ($('sessQ') && $('sessQ').value || '').trim().toLowerCase();
+    var list = sessCache.filter(function (s) {
+      if (!q) return true;
+      var title = sessTitle(s.preview);
+      return title.toLowerCase().indexOf(q) >= 0 || String(s.preview || '').toLowerCase().indexOf(q) >= 0;
+    });
+    sessList.textContent = '';
+    if (!list.length) {
+      sessList.appendChild(el('div', 'sess-empty', q ? '没找到匹配的对话。' : '还没有历史对话，聊几句就有了。'));
+      return;
+    }
+    var lastGroup = '';
+    list.forEach(function (s) {
+      var id = String(s.session_id || '');
+      var grp = sessDayLabel(s.last);
+      if (grp !== lastGroup) {
+        sessList.appendChild(el('div', 'sess-group', grp));
+        lastGroup = grp;
+      }
+      var row = el('div', 'sess-item' + (id === sessionId ? ' cur' : ''));
+      var body = el('div', 'body');
+      body.appendChild(el('div', 'tt sess-title', sessTitle(s.preview)));
+      body.appendChild(el('div', 'tm', (s.n || 0) + ' 条 · ' + bjText(s.last)));
+      row.appendChild(body);
+      var more = el('button', 'sess-more', '···');
+      more.type = 'button';
+      more.setAttribute('aria-label', '更多操作');
+      var menu = null;
+      more.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (menu) { if (menu.parentNode) menu.parentNode.removeChild(menu); menu = null; return; }
+        menu = el('div', 'sess-del');
+        menu.textContent = '删除这条对话';
+        menu.addEventListener('click', function (e2) {
+          e2.stopPropagation();
+          menu.parentNode.removeChild(menu); menu = null;
+          deleteSession(id);
+        });
+        row.appendChild(menu);
+      });
+      row.appendChild(more);
+      row.addEventListener('click', function () { switchSession(id); });
+      sessList.appendChild(row);
+    });
+  }
+  function deleteSession(id) {
+    if (!id || id === 'default') { setConn('这条对话不能删'); return; }
+    if (!confirm('删除这条对话？云端记录会一并删除，无法恢复。')) return;
+    setConn('删除中…');
+    api('/m/api/session/delete', { method: 'POST', body: JSON.stringify({ session_id: id }) })
+      .then(function () {
+        sessCache = sessCache.filter(function (s) { return String(s.session_id || '') !== id; });
+        renderSessList();
+        if (id === sessionId) {
+          cancelPushTimer();
+          sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          try { localStorage.setItem(SESSION_STORE, sessionId); } catch (e) {}
+          renderConversation([]);
+        }
+        setConn('已删除');
+      })
+      .catch(function (e) { setConn('删除失败：' + ((e && e.message) || '稍后再试')); });
+  }
   // 加载/刷新会话列表（按钮入口与左滑手势共用）。
   function loadSessList() {
     if (!activeKey) { setConn('请先设置访问密钥'); return; }
     sessList.textContent = '';
     sessList.appendChild(el('p', 'quiet', '加载中…'));
     api('/m/api/session/list', { method: 'GET' }).then(function (d) {
-      var list = (d && d.sessions) || [];
-      sessList.textContent = '';
-      if (!list.length) {
-        sessList.appendChild(el('div', 'sess-empty', '还没有历史对话，聊几句就有了。'));
-        return;
-      }
-      // sessionList 现在带 preview（该会话最早一条用户消息），直接用它做标题来源。
-      list.forEach(function (s) {
-        var id = String(s.session_id || '');
-        var title = sessTitle(s.preview);
-        var row = el('div', 'task sess-item' + (id === sessionId ? ' cur' : ''));
-        var body = el('div', 'body');
-        body.appendChild(el('div', 'tt sess-title', title));
-        body.appendChild(el('div', 'tm', (s.n || 0) + ' 条 · ' + bjText(s.last)));
-        row.appendChild(body);
-        row.addEventListener('click', function () { switchSession(id); });
-        sessList.appendChild(row);
-      });
+      sessCache = (d && d.sessions) || [];
       sessList.dataset.loaded = '1';
+      renderSessList();
     }).catch(function (e) {
       sessList.textContent = '';
       sessList.appendChild(el('div', 'sess-empty', '读取失败：' + ((e && e.message) || '稍后再试')));
     });
   }
+  (function () {
+    var q = $('sessQ');
+    if (q) q.addEventListener('input', function () { if (sessList.dataset.loaded) renderSessList(); });
+  })();
   // 打开会话列表：按钮入口（手势入口在手势 IIFE 里直接 openDrawer + loadSessList）。
   function openSessions() {
     if (!activeKey) { setConn('请先设置访问密钥'); return; }

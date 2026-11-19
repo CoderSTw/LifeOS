@@ -283,6 +283,14 @@ export async function taskIntake(env, args = {}, opts = {}) {
 // ---------------------------------------------------------------- 跨设备会话
 // 手机端把本地聊天推到云端（按 msg_key 幂等，重复上传等于没上传），
 // 电脑端 / 新设备用 sessionLoad 拉回来接着看。
+// 统一的会话消息幂等键：会话 + 角色 + 内容哈希。忽略前端传来的 m.k——
+// 因为从云端读回的 msg_key 若再次参与拼接会生成新 key，导致同一条被存两次。
+export async function sessionMsgKey(sessionId, role, content) {
+  const sid = String(sessionId || "default").slice(0, 64);
+  const r = role === "user" ? "user" : "assistant";
+  return (sid + ":" + r + "::" + (await sha256HexLocal(content)).slice(0, 10)).slice(0, 120);
+}
+
 export async function sessionSave(env, args = {}) {
   const sessionId = String(args.session_id || "default").slice(0, 64);
   const msgs = Array.isArray(args.messages) ? args.messages.slice(-200) : [];
@@ -293,13 +301,11 @@ export async function sessionSave(env, args = {}) {
     const role = m.r === "u" ? "user" : "assistant";
     const content = normalizeText(m.t).slice(0, 8000);
     if (!content) { skipped++; continue; }
-    // msg_key 由「会话 + 角色 + 顺序 + 内容哈希」决定：同一句话推多少次都只有一条。
-    const key = sessionId + ":" + role + ":" + String(m.k || "") + ":" +
-      (await sha256HexLocal(content)).slice(0, 10);
+    const key = await sessionMsgKey(sessionId, role, content);
     statements.push(env.DB.prepare(
       "INSERT OR IGNORE INTO chat_logs (role, content, model_used, is_archived, session_id, msg_key, created_at) " +
       "VALUES (?1, ?2, 'sync', 0, ?3, ?4, COALESCE(?5, datetime('now')))"
-    ).bind(role, content, sessionId, key.slice(0, 120), m.ts || null));
+    ).bind(role, content, sessionId, key, m.ts || null));
     if (statements.length >= 40) break;
   }
   let written = 0;
@@ -312,6 +318,26 @@ export async function sessionSave(env, args = {}) {
     return { ok: false, code: "session_save_failed", detail: String(e).slice(0, 200) };
   }
   return { ok: true, saved: written, sent: statements.length, skipped };
+}
+
+// 后端在流式回答结束时落 assistant，与前端 sessionSave 用同一套 msg_key 规则：
+// 前端新建回答的 m.k 为空（String(m.k||"")===""），故这里的 key 也用空档，
+// 前端再把同一条回答推上来时 INSERT OR IGNORE 会命中同一 key，不会重复。
+// 这样历史会话不再"只有提问没回答"——回答生成即入库，不依赖前端 2.5s 防抖上传。
+export async function sessionSaveAnswer(env, sessionId, text) {
+  const sid = String(sessionId || "default").slice(0, 64);
+  const content = normalizeText(text).slice(0, 8000);
+  if (!content || sid === "default") return { ok: true, saved: 0 };
+  const key = await sessionMsgKey(sid, "assistant", content);
+  try {
+    const rs = await env.DB.prepare(
+      "INSERT OR IGNORE INTO chat_logs (role, content, model_used, is_archived, session_id, msg_key, created_at) " +
+      "VALUES ('assistant', ?, 'sync', 0, ?, ?, datetime('now'))"
+    ).bind(content, sid, key).run();
+    return { ok: true, saved: Number((rs && rs.meta && rs.meta.changes) || 0) };
+  } catch (e) {
+    return { ok: false, detail: String(e).slice(0, 160) };
+  }
 }
 
 export async function sessionLoad(env, args = {}) {
@@ -341,9 +367,20 @@ export async function sessionList(env) {
     "FROM chat_logs c1 " +
     "WHERE c1.session_id IS NOT NULL AND c1.session_id <> '' " +
     "GROUP BY c1.session_id " +
-    "ORDER BY last DESC LIMIT 20"
+    "ORDER BY last DESC LIMIT 100"
   ).all();
-  return { ok: true, sessions: (r && r.results) || [] };
+  const rows = (r && r.results) || [];
+  // 去重：不同 session_id 可能有相同首句（同一段对话被两台设备各存一次）。
+  // 按规范化标题去重，保留该标题下时间最新的那条；不删云端原始数据。
+  const seen = new Set();
+  const out = [];
+  for (const x of rows) {
+    const key = normalizeText(x.preview || "").replace(/\s/g, "").slice(0, 40);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(x);
+  }
+  return { ok: true, sessions: out };
 }
 
 // ---------------------------------------------------------------- 成本面板

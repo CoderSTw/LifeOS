@@ -24,6 +24,7 @@ const need = ["精确到日", "armDeleteEvent", "danger-soft", "min-width:700px"
   "--wide-left:clamp(300px,39%,340px)", "body.posture-wide .tpage{", 'id="wideSet"',
   "body.posture-wide.set-open #app,body.posture-wide.sess-open #app{transform:none!important;filter:none!important}",
   ".drawer.sess{", "signFor(d)", "setOpen || sessOpen", "drawerOpenedAt",
+  'id="sessQ"', "sessDayLabel(", "deleteSession(", "set-account",
   'id="aiToggle"', "aria-pressed", "mode: aiMode ? 'ai' : 'normal'",
   "AI 详答 · 开", "联网 · ", "通用回答 · 未查档案"];
 const gone = ["duoHint", 'id="today"', "todayItems", "loadToday", "dh-tx",

@@ -63,7 +63,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import {
-  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionLoad, sessionList,
+  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, sessionLoad, sessionList,
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
@@ -4559,6 +4559,23 @@ async function sessionEndpoint(request, env) {
   return json({ ok: true, ...r });
 }
 
+// POST /m/api/session/delete —— 删除单个会话（只删该 session_id 的聊天记录）
+async function sessionDeleteEndpoint(request, env) {
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return err("invalid_json", 400);
+  const rl = await mobileRateLimit(env, request, "session_save", 30);
+  if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+  const sid = String(parsed.value.session_id || "").slice(0, 64);
+  if (!sid || sid === "default") return err("session_id_invalid", 400);
+  try {
+    const r = await env.DB.prepare("DELETE FROM chat_logs WHERE session_id = ?").bind(sid).run();
+    const changes = (r.meta && r.meta.changes) || 0;
+    return json({ ok: true, deleted: changes });
+  } catch (e) {
+    return err("delete_failed", 500, { detail: String(e).slice(0, 200) });
+  }
+}
+
 // POST /api/tasks/delete —— 删除任务（前端任务抽屉用）
 async function tasksDelete(request, env) {
   const parsed = await readJsonBody(request);
@@ -5774,14 +5791,16 @@ async function aiChatStream(request, env) {
   // ask / query 都要把用户原话落库（原来只有 record 分支写，问答不留痕）。
   // 放在检索和模型调用之前写是刻意的：模型中途挂了也已经保住原话。
   // 失败不阻断回答（记不上日志不该让用户拿不到答案），但要如实打到日志里。
+  const sessionIdForSync = String(parsed.value.session_id || "default").slice(0, 64);
+  let userMsgKey = null;
+  try { userMsgKey = await sessionMsgKey(sessionIdForSync, "user", normalizeText(content)); } catch (e) {}
   try {
     await env.DB
       .prepare(
-        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id) " +
-        "VALUES ('user', ?, ?, ?, ?, 0, ?)"
+        "INSERT OR IGNORE INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id, msg_key) " +
+        "VALUES ('user', ?, ?, ?, ?, 0, ?, ?)"
       )
-      .bind(content, "none", cls.provider || null, cls.ms || 0,
-        String(parsed.value.session_id || "default").slice(0, 64))
+      .bind(content, "none", cls.provider || null, cls.ms || 0, sessionIdForSync, userMsgKey)
       .run();
   } catch (e) {
     console.log("stream_query_log_failed", String(e).slice(0, 200));
@@ -5805,7 +5824,7 @@ async function aiChatStream(request, env) {
           ...prep.meta
         });
       }
-      return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta });
+      return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta }, undefined, sessionIdForSync);
     }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
@@ -5823,7 +5842,7 @@ async function aiChatStream(request, env) {
       return quick({ ok: true, type: "ask", intent: "ask", understanding,
         answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
     }
-    return pipeStream(up0, { type: "ask", intent: "ask", understanding, keywords: cls.keywords });
+    return pipeStream(up0, { type: "ask", intent: "ask", understanding, keywords: cls.keywords }, undefined, sessionIdForSync);
   }
 
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
@@ -5890,11 +5909,11 @@ async function aiChatStream(request, env) {
       if (!r2.ok) return null;
       return { answer: String(r2.text || "").trim(), model_label: r2.label, model_used: r2.model,
         degraded: !!r2.degraded, escalated: true, cost_rmb: r2.cost_rmb || 0 };
-  });
+  }, sessionIdForSync);
 
   // SSE 管道：ask 与 query 共用一份，逐字转发 + 末尾附带来源与理解条。
   // 提到函数尾部是故意的——函数声明在作用域内提升，前面的 ask 分支可以直接用。
-  function pipeStream(up2, meta, escalate) {
+  function pipeStream(up2, meta, escalate, persistSid) {
     const dec = new TextDecoder();
     const stream = new ReadableStream({
       async start(controller) {
@@ -5939,6 +5958,13 @@ async function aiChatStream(request, env) {
                   degraded: !!better.degraded, cost_rmb: better.cost_rmb };
               }
             } catch { /* 升级失败就保留原答案，不阻断 */ }
+          }
+          // 回答生成即落库（生成即入库，不再依赖前端 2.5s 防抖上传）：
+          // 这样切会话/关页面也不会丢回答，历史对话不再"只有提问没回答"。
+          // 与前端 sessionSave 同一 msg_key 规则，前端再传同一条会 INSERT OR IGNORE 去重。
+          if (persistSid && String(final || "").trim()) {
+            try { await sessionSaveAnswer(env, persistSid, final); }
+            catch (e) { console.log("stream_answer_log_failed", String(e).slice(0, 160)); }
           }
           controller.enqueue(sse({
             done: true, ok: true, answer: final,
@@ -6715,6 +6741,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/cost" && method === "GET") return json(await costPanel(env));
       if (path === "/m/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
       if (path === "/m/api/session/save" && method === "POST") return sessionEndpoint(request, env);
+      if (path === "/m/api/session/delete" && method === "POST") return sessionDeleteEndpoint(request, env);
       if (path === "/m/api/session/load" && method === "GET") return json(await sessionLoad(env, {
         session_id: url.searchParams.get("session_id") || "default",
         limit: url.searchParams.get("limit")
@@ -7122,6 +7149,7 @@ async function handleRequest(request, env, requestId) {
     }
     if (path === "/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
     if (path === "/api/session/save" && method === "POST") return sessionEndpoint(request, env);
+    if (path === "/api/session/delete" && method === "POST") return sessionDeleteEndpoint(request, env);
     if (path === "/api/session/load" && method === "GET") {
       return json(await sessionLoad(env, {
         session_id: url.searchParams.get("session_id") || "default",

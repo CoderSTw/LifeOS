@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T03:20Z";
+export const MOBILE_BUILD = "2026-11-19T04:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -299,12 +299,19 @@ body{transition:background .42s var(--spring-sheet)}
 body.set-open,body.sess-open{background:var(--bg)}
 /* 设置 / 对话记录打开：主页轻微缩小 + 高斯模糊（景深），贴抽屉侧的边不动，状态栏侧不露灰 */
 body.set-open #app,body.sess-open #app{transform:scale(.94);filter:blur(5px);-webkit-filter:blur(5px)}
-body.dragging #app,body.dragging .drawer.left,body.dragging .scrim{transition:none}
+body.dragging #app,body.dragging .drawer.left,body.dragging .drawer.sess,body.dragging .scrim{transition:none}
 .drawer.left{
   right:auto;left:0;width:var(--set-w);max-width:340px;transform:translateX(-102%);
   transition:transform .42s var(--spring-sheet);
 }
-body.set-open .scrim,body.sess-open .scrim{background:transparent}
+/* 对话记录：固定左侧左入（设置占右侧，两者分区）。不随外屏镜像，始终贴左缘。 */
+.drawer.sess{
+  right:auto;left:0;width:var(--set-w);max-width:340px;transform:translateX(-102%);
+  transition:transform .42s var(--spring-sheet);z-index:60;
+}
+.drawer.sess:not(.on){box-shadow:none}
+.drawer.sess.on{transform:translateX(0)}
+body.sess-open .scrim,body.set-open .scrim{background:transparent}
 /* ---- 外屏（折叠态）：左 16:9 内容列 + 右侧操作轨；抽屉镜像为右入、主内容左推 ---- */
 body.posture-cover #app{transform-origin:100% 50%}
 /* 外屏：内容列铺满整宽（不再给右轨让竖列），输入框可横向拉满 */
@@ -371,6 +378,8 @@ body.posture-cover .drawer.left:not(.on){box-shadow:none}
 body.posture-cover .drawer.left.on{transform:translateX(0)}
 body.posture-cover .drawer-h{flex-direction:row}/* 外屏抽屉标题栏：不倒序——"设置"在左、关闭在右 */
 body.posture-cover.set-open #app,body.posture-cover.sess-open #app{transform:scale(.94)}
+/* 对话记录左侧入：主页缩小原点贴左，左边不露缝（与设置贴右互为镜像） */
+body.posture-cover.sess-open #app{transform-origin:0 50%}
 /* ---- 内屏横屏 / 大窗：左列＝今天页（常驻），右侧＝对话首页；设置改为浮层抽屉 ---- */
 /* 列宽参照：iPad 分屏侧栏默认 320pt、HIG 侧栏不低于 320pt；实测今天列 300–360px 均无溢出，
    引号 3 行、健康行 2 行。取 39% → 818 宽时 319px（贴住 320pt 惯例），对话列留 499px ≈ 31 个汉字一行；
@@ -1370,7 +1379,7 @@ dialog.ev-dialog::backdrop{
   <div id="taskList" class="drawer-body"><p class="quiet">加载中…</p></div>
 </aside>
 
-<aside id="sessDrawer" class="drawer left" aria-hidden="true">
+<aside id="sessDrawer" class="drawer sess" aria-hidden="true">
   <div class="drawer-h"><span>对话记录</span><button id="sessClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div style="padding:12px 16px 0"><button id="sessNew" class="sess-new" type="button">＋ 新建对话</button></div>
   <div id="sessList" class="drawer-body"><p class="quiet">加载中…</p></div>
@@ -1810,34 +1819,42 @@ dialog.ev-dialog::backdrop{
     kbd();
   })();
 
-  // ---------- 滑动手势：抽屉从触发钮所在边滑入（空间一致性） ----------
-  // 窄屏/内屏竖：钮在左 → 右滑开、左滑关；外屏：钮在右 → 左滑开、右滑关；
-  // 宽屏常驻侧栏：手势退场。跟手 + 速度吸附不变。
+  // ---------- 滑动手势：设置右缘左滑、对话记录左缘右滑（两侧镜像，分区明确） ----------
+  // 设置(setDrawer)：外屏右缘左滑开、内屏左缘右滑开（跟按钮/空间一致性，保持原样）。
+  // 对话(sessDrawer)：固定左缘右滑开、左滑关，与外屏设置方向相反；两个抽屉分列两侧互不抢手势。
+  // 跟手 + 速度吸附不变；宽屏常驻侧栏时手势退场。
   (function () {
     var app = $('app');
-    var sx = 0, sy = 0, lx = 0, lt = 0, vel = 0, mode = null, p = 0;
+    var sx = 0, sy = 0, lx = 0, lt = 0, vel = 0, mode = null, p = 0, active = null;
+    var EDGE = 44; // 触发边缘带宽：比全屏判定更克制，避免误触
     function width() { return Math.min(window.innerWidth * 0.78, 300); }
-    function sign() { return posture() === 'cover' ? -1 : 1; }
+    // 每个抽屉的开合方向：+1 = 右滑开（左缘），-1 = 左滑开（右缘）
+    function signFor(d) {
+      if (d === sessDrawer) return 1;                       // 对话：固定左缘右滑
+      return posture() === 'cover' ? -1 : 1;                 // 设置：随姿态（原样）
+    }
+    function openClass(d) { return d === sessDrawer ? 'sess-open' : 'set-open'; }
+    function isOpen(d) { return document.body.classList.contains(openClass(d)); }
     function blocked() {
-      return busy || posture() === 'wide' || document.body.classList.contains('sess-open') ||
+      return busy || posture() === 'wide' ||
         document.querySelector('.modal.on') || document.querySelector('.sheet.on');
     }
     function interactive(t) {
       return t && t.closest && t.closest('input,textarea,select,button,a,.fold-h,.rail,.dock');
     }
     function paint(prog) {
-      // 主页随手指缩小 + 逐渐模糊（景深）；抽屉滑入；不刷遮罩、不加投影
-      var s = sign(), base = s === -1 ? 102 : -102;
+      // 主页随手指缩小 + 逐渐模糊（景深）；当前抽屉滑入；不刷遮罩、不加投影
+      var s = signFor(active), base = s === -1 ? 102 : -102;
       app.style.transform = 'scale(' + (1 - 0.06 * prog).toFixed(4) + ')';
       var bl = (5 * prog).toFixed(2) + 'px';
       app.style.filter = 'blur(' + bl + ')'; app.style.webkitFilter = 'blur(' + bl + ')';
-      setDrawer.style.transform = 'translateX(' + (base * (1 - prog)).toFixed(2) + '%)';
+      active.style.transform = 'translateX(' + (base * (1 - prog)).toFixed(2) + '%)';
     }
     document.addEventListener('touchstart', function (e) {
       if (blocked() || e.touches.length !== 1) { mode = null; return; }
       var t = e.touches[0];
       sx = lx = t.clientX; sy = t.clientY; lt = Date.now(); vel = 0; p = 0;
-      mode = 'maybe';
+      mode = 'maybe'; active = null;
     }, { passive: true });
     document.addEventListener('touchmove', function (e) {
       if (mode === null || mode === 'no' || e.touches.length !== 1) return;
@@ -1847,48 +1864,57 @@ dialog.ev-dialog::backdrop{
           if (Math.abs(dy) > 14) mode = 'no';   // 先竖滑 = 滚动，不接管
           return;
         }
-        var open = document.body.classList.contains('set-open'), s = sign();
+        // 靠哪条边起手，就操作哪一侧的抽屉：右缘=设置（右侧右入），左缘=对话记录（左侧左入）。
+        // posture() 只有 cover/wide 两态，wide 已被 blocked 挡掉，这里恒为竖屏 cover。
+        var vw = window.innerWidth;
+        var edgeRight = sx > vw - EDGE, edgeLeft = sx < EDGE;
+        if (edgeRight) active = setDrawer;        // 右缘 → 设置
+        else if (edgeLeft) active = sessDrawer;   // 左缘 → 对话记录
+        else { mode = 'no'; return; }
+        var open = isOpen(active), s = signFor(active);
         if (!open && dx * s > 0 && !interactive(e.target)) mode = 'open';
         else if (open && dx * s < 0) mode = 'close';
         else mode = 'no';
-        if (mode === 'no') return;
+        if (mode === 'no') { active = null; return; }
         document.body.classList.add('dragging');
       }
       if (e.cancelable) e.preventDefault();
       var now = Date.now(), dt = now - lt;
       if (dt > 0) vel = 0.8 * vel + 0.2 * ((t.clientX - lx) / dt);
       lx = t.clientX; lt = now;
-      var w = width(), s2 = sign();
+      var w = width(), s2 = signFor(active);
       p = mode === 'open' ? Math.max(0, Math.min(1, dx * s2 / w))
                           : Math.max(0, Math.min(1, 1 + dx * s2 / w));
       paint(p);
     }, { passive: false });
     function finish() {
-      if (mode !== 'open' && mode !== 'close') { mode = null; return; }
+      if (mode !== 'open' && mode !== 'close') { mode = null; active = null; return; }
       document.body.classList.remove('dragging');
+      var s = signFor(active), cls = openClass(active);
       // 位置阈值 + 速度阈值：快扫即使幅度小也吸附到位
-      var s = sign();
       var goOpen = mode === 'open' ? (p > 0.35 || vel * s > 0.4) : (p > 0.65 && vel * s > -0.4);
       // 先把目标交给类（不跳帧），下一帧再清内联：抽屉从当前手指位置平滑过渡到目标
-      setDrawer.style.transition = '';
+      active.style.transition = '';
       if (goOpen) {
-        document.body.classList.add('set-open');
-        setDrawer.classList.add('on');
-        setDrawer.setAttribute('aria-hidden', 'false');
+        document.body.classList.add(cls);
+        active.classList.add('on');
+        active.setAttribute('aria-hidden', 'false');
+        // 对话记录手势打开后，补拉一次列表（和按钮入口同一逻辑）
+        if (active === sessDrawer && !sessList.dataset.loaded) loadSessList();
       } else {
-        setDrawer.classList.remove('on');
-        setDrawer.setAttribute('aria-hidden', 'true');
-        document.body.classList.remove('set-open');
+        active.classList.remove('on');
+        active.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove(cls);
       }
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
-          setDrawer.style.transform = '';
+          active.style.transform = '';
           app.style.transform = ''; app.style.borderRadius = ''; app.style.boxShadow = '';
           app.style.filter = ''; app.style.webkitFilter = '';
           scrim.style.opacity = ''; scrim.style.pointerEvents = '';
         });
       });
-      mode = null;
+      mode = null; active = null;
     }
     document.addEventListener('touchend', finish, { passive: true });
     document.addEventListener('touchcancel', finish, { passive: true });
@@ -4580,11 +4606,9 @@ dialog.ev-dialog::backdrop{
     });
   }
 
-  // 打开会话列表：拉云端列表 + 每条的第一句预览（用 session/load 取首条，量小）。
-  function openSessions() {
+  // 加载/刷新会话列表（按钮入口与左滑手势共用）。
+  function loadSessList() {
     if (!activeKey) { setConn('请先设置访问密钥'); return; }
-    closeSheets();
-    openDrawer(sessDrawer);
     sessList.textContent = '';
     sessList.appendChild(el('p', 'quiet', '加载中…'));
     api('/m/api/session/list', { method: 'GET' }).then(function (d) {
@@ -4606,10 +4630,18 @@ dialog.ev-dialog::backdrop{
         row.addEventListener('click', function () { switchSession(id); });
         sessList.appendChild(row);
       });
+      sessList.dataset.loaded = '1';
     }).catch(function (e) {
       sessList.textContent = '';
       sessList.appendChild(el('div', 'sess-empty', '读取失败：' + ((e && e.message) || '稍后再试')));
     });
+  }
+  // 打开会话列表：按钮入口（手势入口在手势 IIFE 里直接 openDrawer + loadSessList）。
+  function openSessions() {
+    if (!activeKey) { setConn('请先设置访问密钥'); return; }
+    closeSheets();
+    openDrawer(sessDrawer);
+    loadSessList();
   }
   $('sessNew').addEventListener('click', newSession);
   $('sessBtn').addEventListener('click', openSessions);

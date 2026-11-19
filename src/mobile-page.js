@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T06:40Z";
+export const MOBILE_BUILD = "2026-11-19T07:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1058,15 +1058,6 @@ html{interpolate-size:allow-keywords}
 }
 .ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
 .ai-toggle:active{opacity:.75}
-/* 对话记录入口：与 AI 详答并排的小图标钮，真机可见可点（不碰右下三键） */
-.sess-chip{
-  flex:0 0 auto;align-self:center;width:32px;height:32px;border:1px solid var(--line);
-  border-radius:50%;background:var(--card);color:var(--ink2);padding:0;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;outline:none;
-  -webkit-tap-highlight-color:transparent;transition:background .18s ease;
-}
-.sess-chip:active{background:var(--soft)}
-.sess-chip svg{width:17px;height:17px;display:block}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
@@ -1131,9 +1122,6 @@ dialog.ev-dialog::backdrop{
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer">
-    <button id="sessBtn" class="sess-chip" type="button" aria-label="对话记录" title="对话记录">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M4 12h11M4 17.5h7"/></svg>
-    </button>
     <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
     <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
     <button id="send" class="send" type="button" aria-label="发送">
@@ -1976,8 +1964,8 @@ dialog.ev-dialog::backdrop{
         document.body.classList.add(cls);
         active.classList.add('on');
         active.setAttribute('aria-hidden', 'false');
-        // 对话记录手势打开后，补拉一次列表（和按钮入口同一逻辑）
-        if (active === sessDrawer && !sessList.dataset.loaded) loadSessList();
+        // 对话记录手势打开：每次都刷新列表（删除/新建后进来是最新的，不再只看首次加载）
+        if (active === sessDrawer) { sessList.dataset.loaded = ''; loadSessList(); }
       } else {
         active.classList.remove('on');
         active.setAttribute('aria-hidden', 'true');
@@ -4812,15 +4800,8 @@ dialog.ev-dialog::backdrop{
     var q = $('sessQ');
     if (q) q.addEventListener('input', function () { if (sessList.dataset.loaded) renderSessList(); });
   })();
-  // 打开会话列表：按钮入口（手势入口在手势 IIFE 里直接 openDrawer + loadSessList）。
-  function openSessions() {
-    if (!activeKey) { setConn('请先设置访问密钥'); return; }
-    closeSheets();
-    openDrawer(sessDrawer);
-    loadSessList();
-  }
+  // 对话记录只靠左缘右滑手势打开（手势 IIFE 里 openDrawer + loadSessList），主页不再放按钮。
   $('sessNew').addEventListener('click', newSession);
-  $('sessBtn').addEventListener('click', openSessions);
 
   // ---------- 诊断浮层（?diag=1 门控；正常访问完全不加载、零副作用）----------
   // 用途：在 iPhone Duo 外屏真机上量真实视口 / safe-area / display-mode / 姿态 / 分段，

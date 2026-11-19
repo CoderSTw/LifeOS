@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T07:20Z";
+export const MOBILE_BUILD = "2026-11-19T09:38:45Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -204,6 +204,11 @@ body{
 .und-tag.kind-chip.record{color:#1E8A5B;background:rgba(34,160,107,.09)}
 .und-tag.kind-chip.ask{color:#B07A12;background:rgba(216,150,20,.12)}
 .und-tag.kind-chip.kind-task{color:#7A5AF8;background:rgba(122,90,248,.11)}
+/* 输入回执：这条已经存住了，几点存的（不是装饰，是让你敢下笔的凭证） */
+.saved-at{font-size:11px;color:var(--ink3);white-space:nowrap}
+.saved-at b{font-weight:500;color:var(--ink2)}
+.answer-note{font-size:11.5px;color:var(--ink3);margin-top:8px;line-height:1.55}
+.und-tag.kind-chip.gone{color:var(--ink3);background:var(--soft);text-decoration:line-through}
 .cite{font-size:11.5px;color:var(--ink3);margin-top:6px;cursor:pointer;text-decoration:underline dotted}
 /* 升级记录：未读小圆点 + 分类标签（类名用 ASCII，避免中文选择器的兼容麻烦） */
 .ndot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--red);
@@ -479,6 +484,32 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
   padding:10px 12px;font-family:inherit;font-size:16px;background:var(--bg);color:var(--ink);outline:none;
 }
 .modal-body textarea{resize:vertical;min-height:88px;line-height:1.55}
+/* 回看：手机上从底部升起的整表；桌面居中 */
+.modal.rv{align-items:flex-end;padding:0}
+.rv-card{max-width:560px;max-height:86vh;border-radius:18px 18px 0 0}
+@media (min-width:600px){.modal.rv{align-items:center;padding:24px}.rv-card{border-radius:16px;max-height:80vh}}
+.rv-stats{flex:0 0 auto;padding:10px 16px;border-bottom:1px solid var(--line);font-size:12px;color:var(--ink3)}
+.rv-stats b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.rv-body{white-space:normal;padding:2px 16px calc(20px + var(--safe-b))}
+.rv-day{margin-top:14px}
+.rv-dh{font-size:12px;color:var(--ink3);margin:0 0 4px}
+.rv-item{padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:10px;cursor:pointer}
+.rv-item:last-child{border-bottom:0}
+.rv-t{flex:0 0 38px;font-size:11.5px;color:var(--ink3);font-variant-numeric:tabular-nums;padding-top:2px}
+.rv-x{flex:1;min-width:0;font-size:14px;line-height:1.6;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+.rv-empty{font-size:13px;color:var(--ink3);line-height:1.7;padding:18px 0}
+/* 今天页「记录」：今天几条 + 回看入口 */
+.rec-row{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.rec-row:last-child{border-bottom:0}
+.rec-t{flex:0 0 38px;font-size:11.5px;color:var(--ink3);padding-top:2px;font-variant-numeric:tabular-nums}
+.rec-x{flex:1;min-width:0;font-size:13.5px;line-height:1.55;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta-more{border:0;background:none;color:var(--ink3);font-family:inherit;font-size:15px;line-height:1;padding:0 2px;margin-left:auto;cursor:pointer;letter-spacing:1px}
+.meta-more:active{color:var(--ink)}
+.und.menu{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.und.menu[hidden]{display:none}
+.und.menu .und-tag{background:var(--soft)}
+.und.menu .und-tag.warn{color:#A44A4A;background:#FCF1F1}
+.menu-note{flex-basis:100%;font-size:11px;color:var(--ink3);line-height:1.5;margin-top:2px}
 /* 一页小抄 */
 .fact-intro{font-size:12px;color:var(--ink3);line-height:1.65;margin:2px 0 10px}
 .fact-intro code{background:var(--soft);border-radius:4px;padding:1px 4px;font-size:11.5px}
@@ -1165,6 +1196,17 @@ dialog.ev-dialog::backdrop{
       <div class="tstate" id="tstate" hidden></div>
     </section>
 
+    <section class="tsec" id="trecSec">
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h11.5L20 8v11.5H5z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg></span>
+        <span class="tlabel">记录</span>
+        <span class="tmeta" id="trecMeta"></span>
+        <button id="trecOpen" class="mini-btn tint" type="button">回看</button>
+      </div>
+      <div id="trecList"></div>
+      <div class="tempty" id="trecEmpty" hidden>今天还没记。回到对话，说一句就开始了。</div>
+    </section>
+
     <section class="tsec" id="texerciseSec">
       <div class="tsec-h">
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg></span>
@@ -1324,6 +1366,14 @@ dialog.ev-dialog::backdrop{
   </div>
 </div>
 
+<div id="reviewModal" class="modal rv" aria-hidden="true">
+  <div class="modal-card rv-card">
+    <div class="modal-h"><span>回看</span><button id="reviewClose" class="icon" type="button" aria-label="关闭">✕</button></div>
+    <div class="rv-stats" id="reviewStats"></div>
+    <div class="modal-body rv-body" id="reviewBody"></div>
+  </div>
+</div>
+
 <div id="factModal" class="modal" aria-hidden="true">
   <div class="modal-card">
     <div class="modal-h"><span id="factModalTitle">添加事实</span><button id="factClose" class="icon" type="button" aria-label="关闭">✕</button></div>
@@ -1461,6 +1511,7 @@ dialog.ev-dialog::backdrop{
           <button class="fold-h" type="button" aria-expanded="false"><span>更多（意图复核 · 洞察）</span><span class="caret" aria-hidden="true"></span></button>
           <div class="fold-body"><div class="fold-inner">
             <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
+            <div class="dq-block"><div class="dq-h">夜间体检给的建议（都要你点）</div><div id="dailyDrain"><p class="quiet">展开时加载…</p></div></div>
             <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
           </div></div>
         </div>
@@ -1710,8 +1761,12 @@ dialog.ev-dialog::backdrop{
   function saveChat() {
     try {
       var tail = chatHistory.slice(-80).map(function (m) {
+        // 回执信息必须一起存：不然刷新后「已存 · 时间」和分类标签会退回猜的。
         return { r: m.r, t: String(m.t || '').slice(0, 8000), meta: String(m.meta || '').slice(0, 200),
           und: String(m.und || '').slice(0, 120), uq: String(m.uq || '').slice(0, 300),
+          inbox: String(m.inbox || '').slice(0, 64), saved: String(m.saved || '').slice(0, 40),
+          doc: String(m.doc || '').slice(0, 64), it: String(m.intent || '').slice(0, 16),
+          rk: String(m.recordKind || '').slice(0, 16), rev: m.rev ? 1 : 0,
           k: m.k || ('l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
           cites: (m.cites || []).slice(0, 3) };
       });
@@ -2089,6 +2144,14 @@ dialog.ev-dialog::backdrop{
   // 参照 ChatGPT / Claude 的意图回显，加上「一处可点 = 一次纠正」的最小闭环。
   var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答', task: '任务' };
   var RECORD_RETRY = { past: '往事', now: '当下', idea: '妙想', todo: '待办' };
+  // 北京时间 HH:MM：回执显示的是存下来的时刻，不是浏览器时区。
+  function bjHM(iso) {
+    var t = Date.parse(iso);
+    if (!isFinite(t)) return '';
+    var d = new Date(t + 8 * 3600 * 1000);
+    var h = d.getUTCHours(), m = d.getUTCMinutes();
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
   // 只做显示：把后端 intent 映射成三色模块标签（查询 / 记录·子类 / 问答）
   function undInfo(info) {
     var it = info.intent || '';
@@ -2107,85 +2170,140 @@ dialog.ev-dialog::backdrop{
     hideEmpty();
     var row = el('div', 'msg ai');
     var b = el('div', 'bubble');
+    var savedEl = null;
+    var answerBody = null;
+    var moreBtn = null;
     info = info || {};
+    var revoked = !!info.revoked;
+    if (revoked) text = '已撤销，这条不再进档案。';
 
-    if (info.understanding || info.intent || info.recordKind) {
-      var und = el('div', 'und');
-      var uinfo = undInfo(info);
-      var tag = el('span', 'und-tag kind-chip ' + uinfo.cls, uinfo.label);
-      tag.title = '判错了？点这里换成别的做法';
-      var lastQ = info.question || '';
-      function undClear() {
-        Array.prototype.forEach.call(und.querySelectorAll('[data-opt]'), function (x) {
-          if (x.parentNode) x.parentNode.removeChild(x);
-        });
+    // 二次操作收进一个菜单：主视线只留答案、一行出处、一行「时间 · 分类」和一个 ⋯。
+    // 点分类标签或 ⋯ 展开同一个菜单：改判 / 撤销 / 复制 / 查看原文 / 模型信息。
+    var uinfo = undInfo(info);
+    var lastQ = info.question || '';
+    var tag = null, menuBox = null, menuToggle = null;
+    if (revoked) {
+      // 撤销过就是撤销过：刷新后也不能变回「记录 · 当下」（2026-11-19 用户实测）。
+      tag = el('span', 'und-tag kind-chip gone', '已撤销');
+    } else if (info.understanding || info.intent || info.recordKind) {
+      tag = el('span', 'und-tag kind-chip ' + uinfo.cls, uinfo.label);
+      tag.title = '点这里：改判、撤销、复制';
+      menuBox = el('div', 'und menu');
+      menuBox.hidden = true;
+      function setTag(label, cls) { tag.textContent = label; tag.className = 'und-tag kind-chip ' + cls; }
+      function menuOpt(label, cls, fn) {
+        var s = el('span', 'und-tag kind-chip ' + (cls || ''), label);
+        s.addEventListener('click', function (ev) { ev.stopPropagation(); fn(); });
+        menuBox.appendChild(s);
+        return s;
       }
-      function undOpt(label, cls, attr, onClick) {
-        var s = el('span', 'und-tag kind-chip ' + cls, label);
-        s.setAttribute('data-opt', '1');
-        s.setAttribute(attr, '1');
-        s.addEventListener('click', function (ev) { ev.stopPropagation(); onClick(); });
-        und.appendChild(s);
+      function menuNote(t) { if (t) menuBox.appendChild(el('div', 'menu-note', t)); }
+      function menuClose() { menuBox.hidden = true; menuBox.textContent = ''; }
+      function copyAnswer() {
+        var raw = text || '';
+        var done = function () { menuClose(); setConn('已复制'); };
+        var fb = function () {
+          var ta = document.createElement('textarea');
+          ta.value = raw; document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          ta.remove(); done();
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(raw).then(done).catch(fb);
+        } else fb();
       }
       function undReclassify(k) {
+        function ok(r) {
+          if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
+          if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
+          info.recordKind = r.record_kind;
+          setTag('记录 · ' + (RECORD_RETRY[r.record_kind] || RECORD_RETRY[k] || ''), 'record');
+          menuClose();
+          setConn(r.message || '已重新处理');
+          tLoad(true);
+        }
         if (info.inboxId) {
           kit('records/reclassify', { method: 'POST', body: JSON.stringify({ inbox_id: info.inboxId, record_kind: k }) })
-            .then(function (r) {
-              if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
-              if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
-              info.recordKind = r.record_kind;
-              tag.textContent = '记录 · ' + (RECORD_RETRY[r.record_kind] || RECORD_RETRY[k] || '');
-              tag.className = 'und-tag kind-chip record';
-              undClear();
-              setConn(r.message || '已重新处理');
-              tLoad(true);
-            })
-            .catch(function () { setConn('改判失败，稍后再试'); });
+            .then(ok).catch(function () { setConn('改判失败，稍后再试'); });
         } else {
           if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
           kit('records/commit', { method: 'POST', body: JSON.stringify({ text: lastQ, record_kind: k }) })
-            .then(function (r) {
-              if (!r || !r.ok) { setConn((r && r.message) || '改判失败，稍后再试'); return; }
-              if (r.need === 'date') { setConn(r.ask || '这条待办还缺日期'); return; }
-              info.recordKind = r.record_kind;
-              tag.textContent = '记录 · ' + (RECORD_RETRY[r.record_kind] || RECORD_RETRY[k] || '');
-              tag.className = 'und-tag kind-chip record';
-              undClear();
-              setConn(r.message || ('已记入 记录 · ' + (RECORD_RETRY[k] || '')));
-              tLoad(true);
-            })
-            .catch(function () { setConn('改判失败，稍后再试'); });
+            .then(ok).catch(function () { setConn('改判失败，稍后再试'); });
         }
       }
-      function undSubtypes() {
-        undClear();
+      function recordOpts(extra) {
         Object.keys(RECORD_RETRY).forEach(function (k) {
-          undOpt(RECORD_RETRY[k], 'record', 'data-k', (function (kk) {
-            return function () { undReclassify(kk); };
-          })(k));
+          menuOpt(RECORD_RETRY[k], 'record', function () { undReclassify(k); });
         });
+        if (extra) extra();
       }
-      function undIntents() {
-        undClear();
-        var cur = uinfo.cls === 'kind-task' ? 'task' : uinfo.cls;
-        ['query', 'record', 'ask', 'task'].forEach(function (iv) {
-          if (iv === cur) return;
-          undOpt(INTENT_RETRY[iv], iv === 'task' ? 'kind-task' : iv, 'data-i', (function (v) {
-            return function () {
-              if (v === 'record') { undSubtypes(); return; }
+      // 撤销要落到本机历史里，不然刷新后这条又变回「记录 · 当下」。
+      function revokeHistory() {
+        for (var i = chatHistory.length - 1; i >= 0; i--) {
+          var m = chatHistory[i];
+          if (!m || m.r !== 'a' || m.rev) continue;
+          var hit = info.inboxId ? (m.inbox === info.inboxId) : (lastQ && m.uq === lastQ);
+          if (hit) { m.rev = 1; m.inbox = ''; m.saved = ''; m.doc = ''; m.it = ''; m.rk = ''; break; }
+        }
+        saveChat();
+      }
+      // 撤销：说得不对、记错了类型又不想留痕，就当场收回。
+      // 服务端只回滚这条派生出来的东西（文档软删），不物理删任何原文。
+      function undUndo() {
+        if (!lastQ && !info.inboxId) { setConn('这句太久了，重新说一句就能撤。'); return; }
+        var body = { text: lastQ };
+        if (info.inboxId) body.inbox_id = info.inboxId;
+        post('records/undo', body).then(function (r) {
+          if (!r || !r.ok) { setConn((r && r.message) || '撤销失败，稍后再试'); return; }
+          revokeHistory();
+          rvDrop(info.docId);
+          info.inboxId = '';
+          setTag('已撤销', 'gone');
+          menuClose();
+          if (savedEl) { savedEl.textContent = ''; savedEl.hidden = true; }
+          if (moreBtn) moreBtn.hidden = true;
+          if (answerBody) answerBody.textContent = '已撤销，这条不再进档案。';
+          setConn(r.message || '已撤销');
+          tLoad(true);
+        }).catch(function () { setConn('撤销失败，稍后再试'); });
+      }
+      function menuBuild() {
+        menuBox.textContent = '';
+        if (uinfo.cls === 'record') {
+          recordOpts(null);
+        } else {
+          var cur = uinfo.cls === 'kind-task' ? 'task' : uinfo.cls;
+          ['query', 'record', 'ask', 'task'].forEach(function (v) {
+            if (v === cur) return;
+            menuOpt(INTENT_RETRY[v], v === 'task' ? 'kind-task' : v, function () {
+              if (v === 'record') {
+                menuBox.textContent = '';
+                recordOpts(function () { menuOpt('返回', '', menuBuild); });
+                return;
+              }
               if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
+              menuClose();
               handleSend(lastQ, { forceIntent: v });
-            };
-          })(iv));
-        });
+            });
+          });
+        }
+        menuOpt('复制', '', copyAnswer);
+        if (info.docId) menuOpt('查看原文', '', function () { menuClose(); openDoc(info.docId); });
+        menuOpt('撤销这条', 'warn', undUndo);
+        if (isAi) {
+          var webN = Number(info.web && info.web.n || 0);
+          menuNote(webN > 0 ? '联网 · ' + webN + ' 条来源' : '通用回答 · 未查档案');
+        }
+        menuNote(meta || '');
       }
-      tag.addEventListener('click', function () {
-        if (und.querySelector('[data-opt]')) { undClear(); return; }
-        if (uinfo.cls === 'record') { undSubtypes(); } else { undIntents(); }
-      });
-      und.appendChild(tag);
-      // 标签不再压在正文上方：改挂到下面「模型 · 免费 · 复制」同一行（Owner 2026-11-17）
-      b.__und = und;
+      // 用赋值而不是块内函数声明：严格模式下块内 function 不外泄，
+      // 底栏的 ⋯ 会拿到 undefined（2026-11-19 真机报 menuToggle is not defined）。
+      menuToggle = function () {
+        if (!menuBox.hidden) { menuClose(); return; }
+        menuBuild();
+        menuBox.hidden = false;
+      };
+      tag.addEventListener('click', menuToggle);
     }
 
     var isAi = String(info.mode || '') === 'ai';
@@ -2253,6 +2371,8 @@ dialog.ev-dialog::backdrop{
         b.appendChild(cdet);
       }
     }
+    // 不联网就说清楚：最新情况不能靠模型记忆硬答。
+    if (info.note) b.appendChild(el('div', 'answer-note', info.note));
     // 任务方案：默认折起来，想看再点开，别把对话流撑爆。
     if (info.plan) {
       var det = document.createElement('details');
@@ -2261,47 +2381,36 @@ dialog.ev-dialog::backdrop{
       det.appendChild(sum); det.appendChild(pre);
       b.appendChild(det);
     }
-    var cp = el('button', 'cp', '复制');
-    cp.type = 'button';
-    cp.onclick = function () {
-      var raw = text || '';
-      var done = function () {
-        cp.textContent = '✓ 已复制';
-        cp.classList.add('on');
-        setTimeout(function () { cp.textContent = '复制'; cp.classList.remove('on'); }, 2500);
-      };
-      var fb = function () {
-        var ta = document.createElement('textarea');
-        ta.value = raw; document.body.appendChild(ta); ta.select();
-        try { document.execCommand('copy'); } catch (e) {}
-        ta.remove(); done();
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(raw).then(done).catch(fb);
-      } else fb();
-    };
-    // 复制不再单独占一行，挂在模型名/耗时同一行的末尾
-    if (meta || text || isAi) {
+    answerBody = body;
+    // 底栏只留：分类标签 · 已存时间 · ⋯。
+    // 复制、模型名、耗时、更多出处都收进 ⋯ 菜单，别再拿工程信息占主视线。
+    if (tag || info.savedAt) {
       var metaRow = el('div', 'meta');
-      if (b.__und) metaRow.appendChild(b.__und);
-      if (isAi) {
-        var webN = Number(info.web && info.web.n || 0);
-        var aiLabel = webN > 0 ? '联网 · ' + webN + ' 条来源' : '通用回答 · 未查档案';
-        metaRow.appendChild(el('span', 'und-tag kind-chip ask', aiLabel));
+      if (tag) metaRow.appendChild(tag);
+      if (info.savedAt) {
+        savedEl = el('span', 'saved-at', '已存 · ');
+        savedEl.appendChild(el('b', '', bjHM(info.savedAt)));
+        metaRow.appendChild(savedEl);
       }
-      if (meta) {
-        if (metaRow.childNodes.length) metaRow.appendChild(document.createTextNode(' · '));
-        metaRow.appendChild(document.createTextNode(meta));
+      if (menuBox) {
+        moreBtn = el('button', 'meta-more', '⋯');
+        moreBtn.type = 'button';
+        moreBtn.title = '更多';
+        moreBtn.onclick = menuToggle;
+        metaRow.appendChild(moreBtn);
+        b.appendChild(menuBox);
       }
-      if (metaRow.childNodes.length) metaRow.appendChild(document.createTextNode(' · '));
-      metaRow.appendChild(cp);
       b.appendChild(metaRow);
-    } else if (b.__und) { b.appendChild(b.__und); }
+    } else if (menuBox) {
+      b.appendChild(menuBox);
+    }
     row.appendChild(b);
     chat.appendChild(row);
     chat.scrollTop = chat.scrollHeight;
     if (!noSave) remember({ r: 'a', t: String(text || ''), meta: meta || '',
       und: info.understanding || '', uq: info.question || '',
+      intent: info.intent || '', recordKind: info.recordKind || '',
+      inbox: info.inboxId || '', saved: info.savedAt || '', doc: info.docId || '',
       cites: (info.cites || []).slice(0, 3) });
   }
 
@@ -2424,7 +2533,9 @@ dialog.ev-dialog::backdrop{
         addAi(d.msg || '已记下。', [], '', false, {
           understanding: d.understanding, question: text,
           intent: d.intent || 'record',
-          recordKind: d.record_kind, inboxId: d.inbox_id
+          recordKind: d.record_kind, inboxId: d.inbox_id,
+          savedAt: (d.stored && d.stored.at) || '',
+          docId: (d.stored && d.stored.doc_id) || d.doc_id || ''
         });
         tLoad(true);
         pushSession();
@@ -2446,7 +2557,11 @@ dialog.ev-dialog::backdrop{
         intent: d.intent,
         mode: d.mode || (aiMode ? 'ai' : ''),
         web: d.web || null,
-        recordKind: d.record_kind, inboxId: d.inbox_id,
+        note: d.note || '',
+        recordKind: d.record_kind,
+        inboxId: (d.stored && d.stored.inbox_id) || d.inbox_id,
+        savedAt: (d.stored && d.stored.at) || '',
+        docId: (d.stored && d.stored.doc_id) || '',
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
         plan: d.plan || '', task_id: d.task_id || 0 };
       addAi(d.answer || '（没有生成内容）', d.sources, meta, false, info);
@@ -3716,7 +3831,7 @@ dialog.ev-dialog::backdrop{
       if (jb) {
         jb.textContent = '';
         // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
-        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（每轮先跑）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话' };
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（每轮先跑）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话', modelscope_checkin:'魔粒签到（每日领 250）', modelscope_spend:'魔粒花完（夜间）' };
         var js = d.job_summary || [];
         if (!js.length) js = (d.jobs || []).map(function (j) { return { job: j.job, calls: j.calls || 0, rows: j.rows_written || 0, ok_runs: j.status === 'ok' || j.status === 'partial' ? 1 : 0, skipped_runs: j.status === 'skipped' ? 1 : 0 }; });
         if (!js.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
@@ -3731,6 +3846,11 @@ dialog.ev-dialog::backdrop{
           jb.appendChild(r);
         });
         if (js.length) jb.appendChild(el('p', 'subtle', '“暂无新活”= 该任务检查过、没有符合条件的新素材，不花额度；有新档案或新记录时会自动开跑。'));
+        // 2026-11-19：魔粒花完改跑「已派生数据」，口径必须写在面板上——否则只有"调用 N · 产出 0"，
+        // 看不出那 N 次到底干了什么（Owner 原话：我的榨干额度究竟都在干些什么，我现在还是不清楚）。
+        if (js.some(function (j) { return j.job === 'modelscope_spend'; })) {
+          jb.appendChild(el('p', 'subtle', '魔粒花完：档案摘要池已抽空，夜里改跑五段活——候选就地预检 / 小抄体检 / 候选归并建议 / 意图复核魔搭对照 / 本人叙事与人物抽取。只用已派生数据，绝不把微信、账单原文发给魔搭（叙事段只取关键词附近一小段提纯层正文），也绝不自动采纳或下架。“产出”只数写进库的条数；体检与归并的建议在下方「夜间体检给的建议」里，不改你的小抄和候选状态。人物/事件一律进 draft 等你确认。'));
+        }
       }
       // 榨干进度：单位分组，一条进度只代表一种单位的一个池子；共享池上限只算一次。
       var dr = d.drain || {};
@@ -3791,6 +3911,39 @@ dialog.ev-dialog::backdrop{
           });
         } else {
           ib.appendChild(el('p', 'quiet', '今天还没跑意图复核（每日 06:00 自动跑，或跑一次）。'));
+        }
+      }
+      var db2 = $('dailyDrain');
+      if (db2) {
+        db2.textContent = '';
+        var f = d.drain_findings;
+        if (!f) {
+          db2.appendChild(el('p', 'quiet', '今晚还没跑（北京 21:00 起每 10 分钟一轮）。这些建议只在魔粒花完时产出，一条都不会自动生效。'));
+        } else {
+          var fh = f.fact_health;
+          if (fh && fh.n) {
+            db2.appendChild(el('p', 'subtle', '小抄体检：' + fh.n + ' 条建议 —— 一页小抄只你自己下架，系统不动。'));
+            (fh.findings || []).slice(0, 8).forEach(function (x) {
+              db2.appendChild(el('p', 'subtle', '·「' + (x.key || '') + '」' + (x.issue || '') + (x.why ? ('：' + x.why) : '')));
+            });
+          } else db2.appendChild(el('p', 'subtle', '小抄体检：今天没有要报的。'));
+          var pm = f.prop_merge;
+          if (pm && pm.n) {
+            db2.appendChild(el('p', 'subtle', '候选归并建议：' + pm.n + ' 组重复/同义（合并哪条由你点，系统不自动并）。'));
+            (pm.groups || []).slice(0, 6).forEach(function (g) {
+              db2.appendChild(el('p', 'subtle', '· 建议留 #' + (g.keep || '') + '，同组 ' + ((g.ids || []).join('、')) + (g.auto ? '（正文完全相同）' : '')));
+            });
+          }
+          var nm = f.narrative;
+          if (nm) {
+            db2.appendChild(el('p', 'subtle', nm.done
+              ? ('本人叙事：' + nm.topics + ' 个主题今天都跑过了（人物/事件一律进 draft，等你确认才转正）')
+              : ('本人叙事：今天推进到第 ' + nm.cursor + ' / ' + nm.topics + ' 个主题，下一轮接着')));
+          }
+          var im2 = f.intent_ms;
+          if (im2 && typeof im2.acc === 'number') {
+            db2.appendChild(el('p', 'subtle', '意图复核·魔搭对照：' + im2.hit + '/' + im2.n + ' = ' + im2.acc + '%（同一套样本，白天走免费链、夜里走魔搭）'));
+          }
         }
       }
       var nb = $('dailyInsights');
@@ -4580,7 +4733,10 @@ dialog.ev-dialog::backdrop{
       if (!m) return;
       if (m.r === 'u') addUser(m.t, true);
       else if (m.r === 'a') addAi(m.t, null, m.meta || '', true,
-        { understanding: m.und, question: m.uq, cites: m.cites });
+        { understanding: m.und, question: m.uq, cites: m.cites,
+          inboxId: m.inbox || '', savedAt: m.saved || '', docId: m.doc || '',
+          intent: m.rev ? '' : (m.it || ''), recordKind: m.rev ? '' : (m.rk || ''),
+          revoked: !!m.rev });
     });
     chat.scrollTop = chat.scrollHeight;
   }
@@ -5070,6 +5226,7 @@ dialog.ev-dialog::backdrop{
     });
     tLoadGaps();
     tLoadEvents();
+    rvLoad();
   }
   function tPaintGaps(d) {
     var sec = $('tgapSec'), box = $('tgapList'), meta = $('tgapMeta');
@@ -5447,6 +5604,134 @@ dialog.ev-dialog::backdrop{
     var bd = btnToday.querySelector('.dot-badge');
     if (bd) bd.hidden = !need;
   }
+
+  // ---------- 回看：今天页只露三条，全部记录在弹层里按天排开 ----------
+  // 记录的价值不在"记"，在"回来"。这里只读日常记录（canonical、未软删）。
+  var rvCache = null;
+  var reviewModal = $('reviewModal');
+  function rvLoad() {
+    kit('records/recent?days=30').then(function (d) {
+      rvCache = d || {};
+      paintRec(rvCache);
+      if (reviewModal.classList.contains('on')) rvPaint(rvCache);
+    }).catch(function () { /* 记录读不到不影响今天页 */ });
+  }
+  function recRow(it, cls) {
+    var wide = cls === 'rv-item';
+    var row = el('div', cls || 'rec-row');
+    row.appendChild(el('div', wide ? 'rv-t' : 'rec-t', it.at || ''));
+    row.appendChild(el('div', wide ? 'rv-x' : 'rec-x', String(it.text || '').replace(/\s+/g, ' ').slice(0, 800)));
+    if (it.doc_id) {
+      row.addEventListener('click', function () {
+        closeReview();
+        openDoc(it.doc_id);
+      });
+    }
+    return row;
+  }
+  function paintRec(d) {
+    var items = (d && d.today_items) || [];
+    var meta = $('trecMeta'), box = $('trecList'), empty = $('trecEmpty');
+    if (!meta || !box) return;
+    var bits = [];
+    if (d && d.week_count) bits.push('本周 ' + d.week_count);
+    if (d && d.streak_days) bits.push('连续 ' + d.streak_days + ' 天');
+    meta.textContent = bits.join(' · ');
+    box.textContent = '';
+    items.slice(0, 3).forEach(function (it) { box.appendChild(recRow(it)); });
+    if (items.length > 3) {
+      var more = el('button', 'tmore', '还有 ' + (items.length - 3) + ' 条 ›');
+      more.type = 'button';
+      more.onclick = openReview;
+      box.appendChild(more);
+    }
+    empty.hidden = items.length > 0;
+  }
+  function rvPaint(d) {
+    var stats = $('reviewStats'), body = $('reviewBody');
+    if (!stats || !body) return;
+    stats.textContent = '';
+    body.textContent = '';
+    if (!d || !d.ok) {
+      stats.textContent = '读取失败，稍后再试。';
+      return;
+    }
+    stats.appendChild(document.createTextNode('共 '));
+    stats.appendChild(el('b', '', String(d.total || 0)));
+    stats.appendChild(document.createTextNode(' 条 · 连续 '));
+    stats.appendChild(el('b', '', String(d.streak_days || 0)));
+    stats.appendChild(document.createTextNode(' 天 · 本周 '));
+    stats.appendChild(el('b', '', String(d.week_count || 0)));
+    var days = d.days || [];
+    if (!days.length) {
+      body.appendChild(el('div', 'rv-empty', '还没有记录。回到对话，说一句今天的事，这里就会长出来。'));
+      return;
+    }
+    days.forEach(function (day) {
+      var wrap = el('div', 'rv-day');
+      var h = el('div', 'rv-dh');
+      h.appendChild(el('span', '', day.label || day.date));
+      h.appendChild(document.createTextNode(' · ' + day.items.length + ' 条'));
+      wrap.appendChild(h);
+      day.items.forEach(function (it) { wrap.appendChild(recRow(it, 'rv-item')); });
+      body.appendChild(wrap);
+    });
+  }
+  function rvShift(iso, delta) {
+    var t = Date.parse(iso + 'T00:00:00Z');
+    if (!isFinite(t)) return iso;
+    return new Date(t + delta * 86400000).toISOString().slice(0, 10);
+  }
+  // 撤销后立刻把这条从回看缓存里拿掉并重画：不用等下一次请求，
+  // 免得「撤销了，进今天页记录还在」（2026-11-19 用户实测）。
+  function rvDrop(docId) {
+    if (!rvCache || !docId) return;
+    var gone = false;
+    function filt(list) {
+      return (list || []).filter(function (it) {
+        if (String(it.doc_id) === String(docId)) { gone = true; return false; }
+        return true;
+      });
+    }
+    var days = [];
+    (rvCache.days || []).forEach(function (d) {
+      var items = filt(d.items);
+      if (items.length) days.push({ date: d.date, label: d.label, items: items });
+    });
+    var todayItems = filt(rvCache.today_items || []);
+    if (!gone) return;
+    var set = {};
+    days.forEach(function (d) { set[d.date] = 1; });
+    var cur = rvCache.today || '';
+    if (cur && !set[cur]) cur = rvShift(cur, -1);
+    var streak = 0;
+    while (cur && set[cur]) { streak++; cur = rvShift(cur, -1); }
+    rvCache = {
+      ok: true, today: rvCache.today, week_start: rvCache.week_start,
+      days: days, today_items: todayItems,
+      total: Math.max(0, Number(rvCache.total || 1) - 1),
+      week_count: Math.max(0, Number(rvCache.week_count || 0) - 1),
+      streak_days: streak
+    };
+    paintRec(rvCache);
+    if (reviewModal.classList.contains('on')) rvPaint(rvCache);
+  }
+  function openReview() {
+    if (!activeKey) { setConn('请先输入访问密钥'); return; }
+    if (rvCache) rvPaint(rvCache);
+    else { $('reviewStats').textContent = '读取中…'; $('reviewBody').textContent = ''; }
+    reviewModal.classList.add('on');
+    reviewModal.setAttribute('aria-hidden', 'false');
+    $('reviewBody').scrollTop = 0;
+    if (!rvCache) rvLoad();
+  }
+  function closeReview() {
+    reviewModal.classList.remove('on');
+    reviewModal.setAttribute('aria-hidden', 'true');
+  }
+  $('trecOpen').addEventListener('click', openReview);
+  $('reviewClose').addEventListener('click', closeReview);
+  reviewModal.addEventListener('click', function (e) { if (e.target === this) closeReview(); });
 
   // 导入摘抄：粘贴一大段 → 服务端按句切分、去重、入库。
   var quoteImportModal = $('quoteImportModal');

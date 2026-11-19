@@ -21,8 +21,10 @@ import {
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
 import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
-// 魔搭魔粒每日自动化：北京 09:00 签到领 200(+50)，北京 22:00 后花完（Owner 2026-11-18 批准）
+// 魔搭魔粒每日自动化：北京 06:00 签到领 200(+50)，北京 21:00 后花完（Owner 2026-11-18 批准，11-19 提前到 21:00）
 import { checkin as modelscopeCheckin, spendRemainder as modelscopeSpend } from "./modelscope-daily.js";
+// 外部信息简报（InstaBox 抓取端）：KV 存储 + /api/digest/* + /m/digest 手机视图 + Cron 唤醒
+import { digestRoutes, digestMobilePage, digestCronTick } from "./digest.js";
 // AI 详答模式的联网检索：查外部世界，与档案检索（retrieveForChat）证据等级不同，
 // 结果必须带 URL 回查，且不进小抄/事实账本。
 import { webSearch, searchContext, webCites, searchProbe } from "./web-search.js";
@@ -32,8 +34,8 @@ import {
   quotaSourceLabel, canTouchArchive
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
-import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, beijingDate } from "./health.js";
-import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel } from "./records.js";
+import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, healthTodaySummary, beijingDate } from "./health.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -4451,7 +4453,7 @@ async function tasksList(env, url) {
   }
 }
 
-// POST /m/api/tasks/plan —— 手机任务对话：DeepSeek 理解任务，生成方案并写入悬赏池
+// POST /m/api/tasks/plan —— 手机任务对话：免费强模型理解任务，生成方案并写入悬赏池
 async function tasksPlan(request, env) {
   const rl = await mobileRateLimit(env, request, "task_plan", 6);
   if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
@@ -4484,7 +4486,9 @@ async function tasksPlan(request, env) {
       maxTokens: 900,
       temperature: 0.2,
       timeoutMs: 30000,
-      prefer: "deepseek"
+      // 2026-11-19：任务出方案也只走免费强模型（原先 prefer:"deepseek" 是付费档且没传 freeOnly）
+      prefer: "radeon-deepseek",
+      freeOnly: true
     });
   } catch (e) {
     return err("plan_failed", 502, { detail: String(e).slice(0, 200) });
@@ -4772,11 +4776,13 @@ const ENTITY_SPLIT = [
 
 function extractEntities(text) {
   let s = String(text || "");
+  // 先切疑问短语再删虚词（2026-11-19）：反了的话「能不能」会先被删「能」变成「不能」，
+  // 「能不能结合体检报告」的检索词就成了「不结合体检报告」——带着否定前缀去检索。
+  const splitSorted = ENTITY_SPLIT.slice().sort((a, b) => b.length - a.length);
+  for (const w of splitSorted) s = s.split(w).join(" ");
   // 长的先删，避免"什么时候"被"什么"截断后留下"时候"
   const dropSorted = ENTITY_DROP.slice().sort((a, b) => b.length - a.length);
   for (const w of dropSorted) s = s.split(w).join("");
-  const splitSorted = ENTITY_SPLIT.slice().sort((a, b) => b.length - a.length);
-  for (const w of splitSorted) s = s.split(w).join(" ");
 
   // 只留中文/字母/数字，其余当分隔符
   s = s.replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ").trim();
@@ -5582,6 +5588,9 @@ async function applyRecordArtifacts(env, { content, recordKind, recordDate, inbo
   } else if (rk === "past" || rk === "now") {
     if (isState || isStateText(content)) {
       out = await saveObservation(env, { content, date: recordDate, inboxId });
+    } else if (!factCandidateWorthy(content)) {
+      // 日常记录默认不出确认卡（2026-11-19）：只有人物/金额/具体日期才值得占一张卡。
+      // 原文照旧留在日常记录里，能搜到；这里只是不打扰。
     } else {
       out = await createFactCandidate(env, { content, date: recordDate, kind: rk, inboxId });
       if (out && out.ok && !out.duplicate) { status = "awaiting_user"; needs = 1; }
@@ -5703,8 +5712,43 @@ async function aiChatStream(request, env) {
     start(c) { c.enqueue(sse({ ...o, done: true })); c.close(); }
   }), { status: 200, headers: SSE_HEADERS });
 
+  // ---------- 输入契约（2026-11-19）----------
+  // 每句话先落 L0 账本。分类只决定「接下来额外做什么」，不决定「存不存」。
+  // 记录分支自己会落库（captured = rec），所以这里不会重复写一条。
+  let captured = null;
+  let capturePromise = null;
+  function ensureCaptured() {
+    if (!capturePromise) {
+      const op = String(parsed.value.operation_id || "").trim();
+      capturePromise = recordUtterance(env, {
+        content, source: "mobile_chat",
+        operationId: op ? "cap:" + op : "",
+        sessionId: parsed.value.session_id,
+        recordKind: "chat", recordDate: beijingDate(Date.now()),
+        captureOnly: true
+      }).catch((e) => ({ ok: false, code: "capture_failed", detail: String(e).slice(0, 120) }));
+    }
+    return capturePromise;
+  }
+  async function storedOf(o) {
+    let c = captured;
+    if (!c) { try { c = await ensureCaptured(); } catch { c = null; } }
+    if (!c || !c.ok || !c.inbox_id) return null;
+    return {
+      inbox_id: c.inbox_id,
+      at: c.received_at || new Date().toISOString(),
+      kind: (o && o.record_kind) || ((o && o.type === "record") ? "now" : "chat"),
+      doc_id: c.doc_id || (o && o.doc_id) || null,
+      buffered: !!c.buffered
+    };
+  }
+  const reply = async (o) => {
+    const st = await storedOf(o);
+    return quick(st ? { ...o, stored: st } : o);
+  };
+
   const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
-  if (cancelHit) return quick(cancelHit);
+  if (cancelHit) return reply(cancelHit);
 
   // 快速路径：事实 / 建议直读，一个事件就结束，0 token
   // 门禁正则收敛到 lifeos-kit.js 的 looksLikeFactQuestion，
@@ -5713,10 +5757,10 @@ async function aiChatStream(request, env) {
   const gateSaysQuestion = looksLikeFactQuestion(content);
   if (!aiMode && gateSaysQuestion) {
     const h = await tryFactAnswer(env, content);
-    if (h) return quick(h);
+    if (h) return reply(h);
   }
   const ih = aiMode ? null : await tryInsightAnswer(env, content);
-  if (ih) return quick(ih);
+  if (ih) return reply(ih);
 
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
   // v3：一次分类同时拿到意图 + 检索词，替代原来「先判 RECORD/QUERY，再单独扩写检索词」两次调用。
@@ -5738,7 +5782,9 @@ async function aiChatStream(request, env) {
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
-    return quick(rr);
+    // 提醒分支自己已经落过 L0（handleReminder 调 recordUtterance），不要重复记一条对话。
+    if (rr && rr.inbox_id) captured = { ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null };
+    return reply(rr);
   }
 
   if (cls.intent === "record") {
@@ -5752,11 +5798,13 @@ async function aiChatStream(request, env) {
       recordKind: rk, recordDate: rdate
     });
     if (!rec.ok) {
-      return quick({ ok: false, type: "record", intent: "record", error: rec.code || "record_failed",
-        msg: "这条没能存进去，请重发一次。", detail: String(rec.detail || "").slice(0, 200) });
+      // 记录流水线自己没写成：让输入契约兜底，把原话当「对话」先存下，再说归档失败。
+      return reply({ ok: false, type: "record", intent: "record", error: rec.code || "record_failed",
+        msg: "这条没能归档，但原话已经先存下了；稍后会重试整理。", detail: String(rec.detail || "").slice(0, 200) });
     }
+    captured = rec;
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
-    return quick({
+    return reply({
       ok: true, type: "record", intent: "record", understanding, record_kind: rk,
       duplicate: !!rec.duplicate, inbox_id: rec.inbox_id,
       msg: rec.duplicate
@@ -5773,13 +5821,13 @@ async function aiChatStream(request, env) {
   if (cls.intent === "task") {
     // 大任务不在手机里硬答：出方案 → 进悬赏池 → 电脑端领取执行。
     const t = await taskIntake(env, {
-      content, source: "mobile_chat_task", prefer: "deepseek"
+      content, source: "mobile_chat_task", prefer: "radeon-deepseek"
     }, { callModel });
     if (!t.ok) {
-      return quick({ ok: false, type: "task", intent: "task", error: t.code,
+      return reply({ ok: false, type: "task", intent: "task", error: t.code,
         msg: "任务没提交成功，可以再发一次。" });
     }
-    return quick({
+    return reply({
       ok: true, type: "task", intent: "task", understanding,
       task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
       answer: t.duplicate
@@ -5790,23 +5838,11 @@ async function aiChatStream(request, env) {
     });
   }
 
-  // ask / query 都要把用户原话落库（原来只有 record 分支写，问答不留痕）。
-  // 放在检索和模型调用之前写是刻意的：模型中途挂了也已经保住原话。
-  // 失败不阻断回答（记不上日志不该让用户拿不到答案），但要如实打到日志里。
+  // 输入契约：问答/查询也在「模型调用之前」先落 L0（captureOnly：只进输入账本，不建日常记录）。
+  // 这样模型中途挂了、请求被中断，原话也已经保住了。记录分支自己落库，不会重复。
   const sessionIdForSync = String(parsed.value.session_id || "default").slice(0, 64);
-  let userMsgKey = null;
-  try { userMsgKey = await sessionMsgKey(sessionIdForSync, "user", normalizeText(content)); } catch (e) {}
-  try {
-    await env.DB
-      .prepare(
-        "INSERT OR IGNORE INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id, msg_key) " +
-        "VALUES ('user', ?, ?, ?, ?, 0, ?, ?)"
-      )
-      .bind(content, "none", cls.provider || null, cls.ms || 0, sessionIdForSync, userMsgKey)
-      .run();
-  } catch (e) {
-    console.log("stream_query_log_failed", String(e).slice(0, 200));
-  }
+  try { await ensureCaptured(); }
+  catch (e) { console.log("stream_capture_failed", String(e).slice(0, 200)); }
 
   // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
   if (cls.intent === "ask") {
@@ -5820,20 +5856,26 @@ async function aiChatStream(request, env) {
         allowPaid: true   // Owner 2026-11-18：AI 详答免费链全失败后允许付费兜底（受日预算护栏约束）
       });
       if (!upAI.ok) {
-        return quick({
+        return reply({
           ok: true, type: "ask", intent: "ask", understanding, degraded: true,
           answer: "免费模型这次都没接上，付费兜底也不可用或今日预算已到（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
           ...prep.meta
         });
       }
-      return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta }, undefined, sessionIdForSync);
+      const stAi = await storedOf({ type: "ask" });
+      return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta, ...(stAi ? { stored: stAi } : {}) }, undefined, sessionIdForSync);
     }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
+      "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
       "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
+      "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
+      "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const up0 = await callModelStream(env, {
@@ -5841,18 +5883,93 @@ async function aiChatStream(request, env) {
       maxTokens: 600, temperature: 0.4, prefer: pref
     });
     if (!up0.ok) {
-      return quick({ ok: true, type: "ask", intent: "ask", understanding,
+      return reply({ ok: true, type: "ask", intent: "ask", understanding,
         answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
     }
-    return pipeStream(up0, { type: "ask", intent: "ask", understanding, keywords: cls.keywords }, undefined, sessionIdForSync);
+    // 不联网就说清楚：要的是最新情况时，不能让模型凭记忆硬答（2026-11-19）。
+    // 但「我今年的体检报告怎么入库」问的是他自己的东西，不是外部时效信息，
+    // 不能给「我不联网」的提示——实测这句就被加了条无关的 note（2026-11-19）。
+    const timeSensitive = /(今天|最近|今年|最新|现在|这两天|本周|这周|刚刚)/.test(content)
+      && /(吗|呢|[？?])/.test(content)
+      && !/(我的|我今年|档案|报告|记录|入库|上传)/.test(content);
+    const stAsk = await storedOf({ type: "ask" });
+    return pipeStream(up0, {
+      type: "ask", intent: "ask", understanding, keywords: cls.keywords,
+      ...(timeSensitive ? { note: "这句问的是最新情况。我现在不联网，答案可能过时；把它切到「AI 详答」再问一次会联网查。" } : {}),
+      ...(stAsk ? { stored: stAsk } : {})
+    }, undefined, sessionIdForSync);
+  }
+
+  // 体检结论必须站在真实报告上（2026-11-19 十条实测）。
+  // 档案里没有以他本人为对象的体检报告，检索到的全是团团/庄的「健康身体」微信分析；
+  // 弱模型把别人的症状（连「停经一年」）安到了他身上。这种错不能靠提示词兜。
+  // 没有自己的体检报告时直接确定性作答：只报昨天手表数据 + 明确说报告没入库，0 模型。
+  const examQ = /体检/.test(content) && /(我的|我今年|我去年|我自己|我前年|我上次)/.test(content);
+  if (examQ) {
+    let hasOwn = false;
+    try {
+      const row = await env.DB.prepare(
+        "SELECT doc_id FROM documents WHERE deleted_at IS NULL AND canonical=1 " +
+        "AND title LIKE '%体检%' AND title NOT LIKE '%团团%' AND title NOT LIKE '%庄%' LIMIT 1"
+      ).first();
+      hasOwn = !!(row && row.doc_id);
+    } catch {}
+    if (!hasOwn) {
+      let hs = null;
+      try { hs = await healthTodaySummary(env); } catch {}
+      const lines = ["档案里还没有以你本人为对象的体检报告（库里现有的「健康身体」都是别人的微信分析，不能当你的报告用）。"];
+      if (hs && hs.ok) {
+        const parts = [];
+        parts.push(hs.sleep_min == null ? "昨晚睡眠未同步" : "昨晚睡了 " + (hs.sleep_min / 60).toFixed(1) + " 小时");
+        if (hs.steps != null) parts.push("昨天 " + hs.steps + " 步");
+        if (hs.resting_hr != null) parts.push("静息心率 " + hs.resting_hr + " bpm");
+        if (hs.hrv_ms != null) parts.push("HRV " + hs.hrv_ms + " ms");
+        lines.push("昨天的手表数据：" + parts.join("，") + "。");
+        if (hs.analysis) lines.push("按你自己的基线看：" + hs.analysis);
+      } else {
+        lines.push("昨天的健康数据也还没同步。");
+      }
+      lines.push("体检报告入库后（手机「档案」→「数据增补」上传），再问一次就能把报告指标和手表数据放在一起比。");
+      const stEx = await storedOf({ type: "query" });
+      return reply({
+        ok: true, type: "query", intent: "query", understanding,
+        answer: lines.join("\n"), sources: [], keywords: cls.keywords,
+        retrieval_tier: "none", chunk_refs: [],
+        ...(stEx ? { stored: stEx } : {})
+      });
+    }
   }
 
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
   const { terms, hits, contexts, chunkRefs, tier, trace } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
-  const context = hits.length
+  // 健康类问题：把昨天真实同步到的身体数据一起给模型（2026-11-19 实测）。
+  // 之前问「结合体检报告和昨日的健康数据」时，档案片段里一个数字都没有，
+  // 模型就自己编了「停经一年」这种话——他根本不是女性。数字只能来自 health_daily，不能猜。
+  const healthQ = /(体检|健康|睡眠|睡了|步数|心率|hrv|血压|血糖|血脂|体重|指标|报告|疲惫|精力|恢复|就医|医院)/i.test(content);
+  let healthBlock = "";
+  if (healthQ) {
+    try {
+      const hs = await healthTodaySummary(env);
+      if (hs && hs.ok) {
+        healthBlock = [
+          "【昨日健康数据｜" + hs.yesterday + "】",
+          "睡眠：" + (hs.sleep_min == null ? "未同步" : (hs.sleep_min / 60).toFixed(1) + " 小时（" + hs.sleep_min + " 分钟）"),
+          "步数：" + (hs.steps == null ? "未同步" : hs.steps + " 步"),
+          "静息心率：" + (hs.resting_hr == null ? "未同步" : hs.resting_hr + " bpm"),
+          "HRV：" + (hs.hrv_ms == null ? "未同步" : hs.hrv_ms + " ms"),
+          hs.analysis ? "系统判读：" + hs.analysis : "",
+          "这些数字来自他手表同步的日聚合；没有的项就是未同步，不要补、不要猜。"
+        ].filter(Boolean).join("\n");
+      } else {
+        healthBlock = "【昨日健康数据】没有同步到任何数据。说「昨天的健康数据还没同步」，不要编数字。";
+      }
+    } catch { /* 健康读取失败不影响问答 */ }
+  }
+  const context = (hits.length
     ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
-      "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
+      "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）")
+    + (healthBlock ? "\n\n" + healthBlock : "");
 
   const systemMsg = [
     "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
@@ -5878,7 +5995,12 @@ async function aiChatStream(request, env) {
     "   「团团（对方，导出联系人，职场称谓小刘经理）」这种列表），就照原文把它说出来，",
     "   不要因为不是用户本人的名字就回答「没有记录」。",
     "9. 片段带 L1–L4 来源等级：L1 本人确认、L2 一手原话或凭证、L3 AI 派生、L4 参考资料。",
-    "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。"
+    "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。",
+    "10. 涉及健康/体检：只能引用片段里真实存在的报告和【昨日健康数据】里的数字。",
+    "    没有今年的体检报告就直说「档案里没找到 2026 年的体检报告」；不要编指标、诊断、病史或用药。",
+    "    年份必须对上：2025 年的报告不能当成「今年的」。",
+    "11. 绝不把别人的症状、指标或人群结论安到他身上（例如给男性用户写「停经」）。",
+    "    他只问「结合数据给个结论」时，先列真实数字和缺失项，再给一句常识性建议；不给诊断。"
   ].join("\n");
 
   const up = await callModelStream(env, {
@@ -5889,24 +6011,29 @@ async function aiChatStream(request, env) {
     maxTokens: 700, temperature: 0, prefer: pref
   });
   if (!up.ok) {
-    return quick({ ok: true, type: "query", intent: "query", understanding,
+    return reply({ ok: true, type: "query", intent: "query", understanding,
       answer: "模型暂时不可用，稍后再试。", sources: [], retrieval_trace: trace, degraded: true });
   }
+  const stQuery = await storedOf({ type: "query" });
   return pipeStream(up, {
     type: "query", intent: "query", understanding,
     sources: hits, keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs,
-    retrieval_trace: trace
+    retrieval_trace: trace,
+    ...(stQuery ? { stored: stQuery } : {})
   }, async () => {
     // 自检升级（FrugalGPT / RouteLLM 的 cascade）：便宜模型说「没有记录」但手里确实有片段时，
-    // 别让它替档案下结论——花一分钱交给更强的模型重答一次。
-    // 实测「团团是谁」：GLM-4-Flash 答「没有记录」，DeepSeek / GLM-5.3-Flash 都能答出本名与称谓。
+    // 别让它替档案下结论——换更强的模型重答一次。
+    // 实测「团团是谁」：GLM-4-Flash 答「没有记录」，DeepSeek 系能答出本名与称谓。
+    // 2026-11-19 改：升级只用**免费**的 Radeon DeepSeek-V4-Flash（freeOnly 硬口径）。
+    // 原先 prefer:"deepseek" 指的是付费档，且没传 freeOnly —— 付费模型被排到第一位，
+    // 免费链根本没失败就扣了钱（11-18 16:07 那笔 ¥0.01 就是这么来的）。
     if (!hits.length) return null;
     const r2 = await callModel(env, {
       messages: [
         { role: "system", content: systemMsg },
         { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
       ],
-      maxTokens: 700, temperature: 0, prefer: "deepseek"
+      maxTokens: 700, temperature: 0, prefer: "radeon-deepseek", freeOnly: true
     });
       if (!r2.ok) return null;
       return { answer: String(r2.text || "").trim(), model_label: r2.label, model_used: r2.model,
@@ -5991,7 +6118,7 @@ async function aiChatRouter(request, env) {
   // AI 详答模式：与 aiChatStream 同一口径（不查档案、不走快捷直答、恒为 ask）。
   const aiMode = String(parsed.value.mode || "").trim() === "ai";
   const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
-  if (cancelHit) return json(cancelHit);
+  if (cancelHit) return replyJson(cancelHit);
 
   const history = chatHistoryForModel(parsed.value.history, content, aiMode ? { turns: 12, chars: 4000 } : null);
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
@@ -6000,18 +6127,51 @@ async function aiChatRouter(request, env) {
   let maskNote = MASKS[maskKey] || MASKS.default;
   if (maskKey === "clone") maskNote = await cloneStylePrompt(env);
 
+  // 输入契约（2026-11-19）：与流式接口同一口径——每句话先落 L0，分类只决定附加动作。
+  let captured = null;
+  let capturePromise = null;
+  function ensureCaptured() {
+    if (!capturePromise) {
+      const op = String(parsed.value.operation_id || "").trim();
+      capturePromise = recordUtterance(env, {
+        content, source: "api_chat",
+        operationId: op ? "cap:" + op : "",
+        sessionId: parsed.value.session_id,
+        recordKind: "chat", recordDate: beijingDate(Date.now()),
+        captureOnly: true
+      }).catch((e) => ({ ok: false, code: "capture_failed", detail: String(e).slice(0, 120) }));
+    }
+    return capturePromise;
+  }
+  async function storedOf(o) {
+    let c = captured;
+    if (!c) { try { c = await ensureCaptured(); } catch { c = null; } }
+    if (!c || !c.ok || !c.inbox_id) return null;
+    return {
+      inbox_id: c.inbox_id,
+      at: c.received_at || new Date().toISOString(),
+      kind: (o && o.record_kind) || ((o && o.type === "record") ? "now" : "chat"),
+      doc_id: c.doc_id || (o && o.doc_id) || null,
+      buffered: !!c.buffered
+    };
+  }
+  const replyJson = async (o) => {
+    const st = await storedOf(o);
+    return json(st ? { ...o, stored: st } : o);
+  };
+
   // 事实类疑问句先查小抄，命中即 0 token 直答（不调任何模型）
   // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
   const gateSaysQuestion = looksLikeFactQuestion(content);
   if (!aiMode && gateSaysQuestion) {
     const pinnedHit = await tryFactAnswer(env, content);
-    if (pinnedHit) return json(pinnedHit);
+    if (pinnedHit) return replyJson(pinnedHit);
   }
 
   // 建议类：读上周预计算好的洞察卡，同样 0 token
   const insightHit = aiMode ? null : await tryInsightAnswer(env, content);
-  if (insightHit) return json(insightHit);
+  if (insightHit) return replyJson(insightHit);
 
   // 前端模型选择器传来的偏好：
   //   auto       → 走完整降级链（免费池 → 付费主力 → 付费备用 → DeepSeek）
@@ -6032,7 +6192,9 @@ async function aiChatRouter(request, env) {
   const understanding = aiMode ? "AI 详答 · 通用知识（不查档案）" : understandingLine(cls, content);
 
   if (cls.intent === "remind") {
-    return json(await handleReminder(env, cls, content, understanding));
+    const rr = await handleReminder(env, cls, content, understanding);
+    if (rr && rr.inbox_id) captured = { ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null };
+    return replyJson(rr);
   }
 
   // ---------- 2) RECORD：走写入流水线（幂等 + L0 先落地）----------
@@ -6044,9 +6206,15 @@ async function aiChatRouter(request, env) {
       occurredAt: parsed.value.occurred_at, sessionId: parsed.value.session_id,
       recordKind: rk, recordDate: rdate
     });
-    if (!rec.ok) return err(rec.code || "record_failed", 500, { detail: rec.detail || "" });
+    if (!rec.ok) {
+      // 记录流水线失败：输入契约兜底，把原话当「对话」先存下，不丢。
+      return replyJson({ ok: false, type: "record", intent: "record", understanding,
+        error: rec.code || "record_failed", msg: "这条没能归档，但原话已经先存下了；稍后会重试整理。",
+        detail: String(rec.detail || "").slice(0, 200) });
+    }
+    captured = rec;
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
-    return json({
+    return replyJson({
       ok: true, type: "record", intent: "record", understanding, record_kind: rk,
       msg: rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
@@ -6065,7 +6233,7 @@ async function aiChatRouter(request, env) {
   if (cls.intent === "task") {
     const t = await taskIntake(env, { content, source: "api_chat_task" }, { callModel });
     if (!t.ok) return err(t.code || "task_failed", 502, { detail: t.detail || "" });
-    return json({
+    return replyJson({
       ok: true, type: "task", intent: "task", understanding,
       task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
       answer: "已收进「待完成」#" + (t.task && t.task.id) + "，电脑端会领取执行。",
@@ -6083,9 +6251,10 @@ async function aiChatRouter(request, env) {
         messages: prep.messages.concat(history, [{ role: "user", content }]),
         maxTokens: AI_DEEP_MAX_TOKENS, reasoningPad: AI_DEEP_REASONING_PAD,
         temperature: 0.4, prefer: pref, freeOnly: false, includeGeneral: true,
-        longForm: true, timeoutMs: AI_DEEP_TIMEOUT_MS, task: "ai_deep"
+        longForm: true, timeoutMs: AI_DEEP_TIMEOUT_MS, task: "ai_deep",
+        allowPaid: true   // 唯一允许付费的入口（与流式详答同一口径），受日预算护栏约束
       });
-      return json({
+      return replyJson({
         ok: true, type: "ask", intent: "ask", understanding,
         answer: rAI.ok ? String(rAI.text || "").trim()
           : "免费模型这次都没接上，付费兜底也不可用或今日预算已到（AI 详答要写长文，更容易撞超时）。稍后再试一次；只要短答的话，关掉 AI 详答再问。",
@@ -6098,36 +6267,71 @@ async function aiChatRouter(request, env) {
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
       corePrefix, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
+      "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
       "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
+      "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
+      "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const r0 = await callModel(env, {
       messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
       maxTokens: 600, temperature: 0.4, prefer: pref
     });
-    return json({
+    const timeSensitive = /(今天|最近|今年|最新|现在|这两天|本周|这周|刚刚)/.test(content)
+      && /(吗|呢|[？?])/.test(content)
+      && !/(我的|我今年|档案|报告|记录|入库|上传)/.test(content);
+    return replyJson({
       ok: true, type: "ask", intent: "ask", understanding,
       answer: r0.ok ? String(r0.text || "").trim() : "模型暂时不可用，稍后再试。",
       sources: [], keywords: cls.keywords,
+      ...(timeSensitive ? { note: "这句问的是最新情况。我现在不联网，答案可能过时；把它切到「AI 详答」再问一次会联网查。" } : {}),
       model_used: r0.model, model_label: r0.label, degraded: !!r0.degraded
     });
   }
 
   // ---------- 3) QUERY ----------
-  // 原话先落库再检索：模型中途挂了也保住这句话（与流式接口同一口径）。
-  try {
-    await env.DB
-      .prepare(
-        "INSERT INTO chat_logs (role, content, model_used, provider, elapsed_ms, is_archived, session_id) " +
-        "VALUES ('user', ?, 'none', ?, ?, 0, ?)"
-      )
-      .bind(content, cls.provider || null, cls.ms || 0,
-        String(parsed.value.session_id || "default").slice(0, 64))
-      .run();
-  } catch (e) {
-    console.log("router_query_log_failed", String(e).slice(0, 200));
+  // 输入契约：查询也在检索/模型之前先落 L0（captureOnly，不建日常记录文档）。
+  try { await ensureCaptured(); }
+  catch (e) { console.log("router_capture_failed", String(e).slice(0, 200)); }
+  // 与手机流式入口同一口径：没有他本人的体检报告时，不许拿别人的健康分析作答。
+  const examQ2 = /体检/.test(content) && /(我的|我今年|我去年|我自己|我前年|我上次)/.test(content);
+  if (examQ2) {
+    let hasOwn2 = false;
+    try {
+      const row2 = await env.DB.prepare(
+        "SELECT doc_id FROM documents WHERE deleted_at IS NULL AND canonical=1 " +
+        "AND title LIKE '%体检%' AND title NOT LIKE '%团团%' AND title NOT LIKE '%庄%' LIMIT 1"
+      ).first();
+      hasOwn2 = !!(row2 && row2.doc_id);
+    } catch {}
+    if (!hasOwn2) {
+      let hs2 = null;
+      try { hs2 = await healthTodaySummary(env); } catch {}
+      const lines2 = ["档案里还没有以你本人为对象的体检报告（库里现有的「健康身体」都是别人的微信分析，不能当你的报告用）。"];
+      if (hs2 && hs2.ok) {
+        const p2 = [];
+        p2.push(hs2.sleep_min == null ? "昨晚睡眠未同步" : "昨晚睡了 " + (hs2.sleep_min / 60).toFixed(1) + " 小时");
+        if (hs2.steps != null) p2.push("昨天 " + hs2.steps + " 步");
+        if (hs2.resting_hr != null) p2.push("静息心率 " + hs2.resting_hr + " bpm");
+        if (hs2.hrv_ms != null) p2.push("HRV " + hs2.hrv_ms + " ms");
+        lines2.push("昨天的手表数据：" + p2.join("，") + "。");
+        if (hs2.analysis) lines2.push("按你自己的基线看：" + hs2.analysis);
+      } else {
+        lines2.push("昨天的健康数据也还没同步。");
+      }
+      const stEx2 = await storedOf({ type: "query" });
+      return replyJson({
+        ok: true, type: "query", intent: "query", understanding,
+        answer: lines2.join("\n"), sources: [], keywords: cls.keywords,
+        retrieval_tier: "none", chunk_refs: [],
+        ...(stEx2 ? { stored: stEx2 } : {})
+      });
+    }
   }
+
   // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
   const { terms, hits, contexts, found, stage, chunkRefs, fts, tier, trace } =
@@ -6139,7 +6343,7 @@ async function aiChatRouter(request, env) {
     const digest = hits
       .map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`)
       .join("\n\n");
-    return json({
+    return replyJson({
       ok: true,
       type: "query",
       intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
@@ -6207,7 +6411,7 @@ async function aiChatRouter(request, env) {
     const head = answerRes.code === "budget_exhausted"
       ? "今日付费预算已用完，请明天再试。以下为命中的原文摘录："
       : "模型暂时不可用（" + (answerRes.code || "all_failed") + "），以下为命中的原文摘录：";
-    return json({
+    return replyJson({
       ok: true,
       type: "query",
       intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
@@ -6224,7 +6428,8 @@ async function aiChatRouter(request, env) {
   }
 
   // 弱模型说「没有记录」而手里确实有片段时，升级重答一次（FrugalGPT 的 cascade）。
-  // 实测「团团是谁」：免费 GLM-4-Flash 一口咬定没有记录，DeepSeek 能答出本名与职场称谓。
+  // 实测「团团是谁」：免费 GLM-4-Flash 一口咬定没有记录，DeepSeek 系能答出本名与职场称谓。
+  // 2026-11-19：升级只走免费的 Radeon DeepSeek-V4-Flash，绝不碰付费档（与流式同一口径）。
   let finalAnswer = answerRes.text, finalMeta = answerRes;
   if (hits.length && answerRes.tier !== "paid" && looksLikeNoRecord(finalAnswer)) {
     const r2 = await callModel(env, {
@@ -6232,7 +6437,7 @@ async function aiChatRouter(request, env) {
         { role: "system", content: querySystem },
         { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
       ],
-      maxTokens: 700, temperature: 0, timeoutMs: 30000, prefer: "deepseek"
+      maxTokens: 700, temperature: 0, timeoutMs: 30000, prefer: "radeon-deepseek", freeOnly: true
     });
     if (r2.ok && !looksLikeNoRecord(r2.text)) {
       finalAnswer = r2.text;
@@ -6262,7 +6467,7 @@ async function aiChatRouter(request, env) {
   }
   const saysNotFound = looksLikeNoRecord(finalAnswer);
 
-  return json({
+  return replyJson({
     ok: true,
     type: "query",
     intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
@@ -6302,7 +6507,7 @@ async function systemStatus(env) {
   try {
     const row = await env.DB
       .prepare(
-        "SELECT title, path, content, body_md, updated FROM documents " +
+        "SELECT title, path, content, updated FROM documents " +
         "WHERE category = 'system_status' AND COALESCE(deleted_at, '') = '' " +
         "ORDER BY canonical DESC, updated DESC LIMIT 1"
       )
@@ -6313,8 +6518,8 @@ async function systemStatus(env) {
         hint: "云端还没有系统状态档案，先运行 scripts/init_status.py 推送。"
       });
     }
-    // content 与 body_md 在 /api/upload 里同值写入；任一为空时互相兜底
-    return json({ ok: true, content: row.content != null ? row.content : (row.body_md || "") });
+    // 2026-11-19：正文只在 content 一处（body_md 双写已停，见 document-meta.js）
+    return json({ ok: true, content: row.content || "" });
   } catch (e) {
     return err("status_read_failed", 500, { detail: String(e).slice(0, 200) });
   }
@@ -6380,7 +6585,7 @@ async function documentsUpload(request, env) {
     // 唯一写入门禁：同一 logical_key 的旧 canonical 先归档，新行再插入；两步一个 batch。
     const last = await insertDocumentRow(env, {
       doc_id: docId, path: docPath, title, category, source, time_range: timeRange, content,
-      body_md: content, body_bytes: bytes, sha256,
+      body_bytes: bytes, sha256,
       created: now, updated: now, created_at: now, updated_at: now,
       occurred_at: (body.occurred_at && String(body.occurred_at).trim()) || null, recorded_at: now
     }, meta);
@@ -6547,14 +6752,30 @@ export default {
         } catch { /* 维护失败不影响其它任务 */ }
       }
 
-      // ④ 北京 22:00–06:00：把当天领的魔搭魔粒花完（余额见底后自动跳过，不烧别的模型）。
-      if (bjHour >= 22 || bjHour < 6) {
+      // ④ 北京 21:00–06:00：把当天领的魔搭魔粒花完（余额见底后自动跳过，不烧别的模型）。
+      // 2026-11-19 Owner 拍板：起点从 22:00 提前到 21:00、单轮上限 20 → 30。
+      // 依据：11-18 实测 22:00–23:52 只花掉 153 粒（8 轮满 20 + 3 轮被冷却/失败打断），
+      // 当天入账 250 粒，剩下约 80 粒随 24 小时过期作废。
+      // 同日复核补正：30 只是**上限**，真正先到的是 Cloudflare「一个请求 50 次子请求」的硬天花板——
+      // 这一轮里批量增量②、索引维护③和魔粒④共用那 50 条，一次模型调用至少吃 2 条。
+      // 11-18 那些 5 次/8 次的短轮不是模型挂了，是子请求被掐断（台账也写不进去，所以隐形）。
+      // 现在 spendRemainder 自己记账（SUBREQ_CAP=28），记满就收手并把 cut 写进 modelscope_spend 台账；
+      // 21:00–06:00 共 54 轮，每轮 6–10 次也有 324–540 的容量，覆盖 250 粒足够。
+      // 摘要池已 100% 耗尽，夜里改跑「已派生数据」的四段活（候选预检/小抄体检/候选归并/意图复核魔搭对照），
+      // 不再烧固定空句，也绝不把微信/账单原文发给魔搭（Owner「第二条」）。
+      if (bjHour >= 21 || bjHour < 6) {
         try {
-          ctx.waitUntil(modelscopeSpend(env, Date.now(), { spendPerRun: 20 })
-            .then((r) => { if (r.calls || !r.ok) console.log("modelscope_spend", JSON.stringify({ ok: r.ok, skipped: r.skipped, code: r.code, calls: r.calls, spent: r.spent, bal_before: r.balance_before, bal_after: r.balance_after })); })
+          ctx.waitUntil(modelscopeSpend(env, Date.now(), { spendPerRun: 30 })
+            .then((r) => { if (r.calls || !r.ok || r.no_work) console.log("modelscope_spend", JSON.stringify({ ok: r.ok, skipped: r.skipped, code: r.code, calls: r.calls, spent: r.spent, bal_before: r.balance_before, bal_after: r.balance_after, subreq: r.subreq, cut: r.cut, no_work: r.no_work, stages: r.stages })); })
             .catch((e) => console.log("modelscope_spend_err", String(e).slice(0, 200))));
         } catch (e) { /* 花完失败下一轮再来 */ }
       }
+
+      // ⑤ 外部信息简报：北京 08:00 / 13:00 / 19:00 唤醒 InstaBox 抓取端跑一轮。
+      // DIGEST_URL（secret）= InstaBox 公网端口 /run 地址；未配置则静默跳过。
+      try {
+        await digestCronTick(env, bjHour, bjMin, bjDay, ctx);
+      } catch (e) { /* 唤醒失败不影响其它任务 */ }
     }
 
     run.finished_at = new Date().toISOString();
@@ -6627,6 +6848,8 @@ async function handleRequest(request, env, requestId) {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileIcon();
     }
+    // 外部信息简报：手机视图（?key= 与 /m/api 同一把访问密钥，SHA-256 比对）
+    if (path === "/m/digest" && method === "GET") return digestMobilePage(request, env, url);
     if (path === "/favicon.ico") return new Response(null, { status: 204 });
     // 健康上传：URL 自带私有令牌，Shortcut 不需要再填 Authorization。
     if (path.startsWith("/health/ingest/") && method === "POST") {
@@ -6965,6 +7188,10 @@ async function handleRequest(request, env, requestId) {
       if (method !== "POST") return err("method_not_allowed", 405);
       return tasksDelete(request, env);
     }
+
+    // ================= 外部信息简报（InstaBox 抓取端推送） =================
+    // 鉴权已由上方 guard() 统一完成：POST 需要 write 角色，GET 需要 read 角色。
+    if (path.startsWith("/api/digest/")) return digestRoutes(request, env, url, path, method);
 
     // ================= 全局检索与聊天记录 =================
     if (path === "/api/search") {

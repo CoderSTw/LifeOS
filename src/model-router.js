@@ -357,7 +357,9 @@ export const SMALL_CHAIN = [
   // NVIDIA NIM、MiniMax 官方两档更早前已删（Secret 从没配过）。
 ];
 
-// 付费链：仅在免费池全挂、或用户显式指定时才会走到
+// 付费链：只有「AI 详答」显式 allowPaid=true 且免费链全失败、当日预算未用完时才会走到。
+// 2026-11-19 起 callModel / callModelStream 都是默认拒绝付费：普通问答、档案问答、
+// 升级重答、任务出方案、批量榨额度一律不碰这里（历史上漏传 freeOnly 曾悄悄扣过 22 笔）。
 // 低频高质量池：每天额度极小，只允许“终稿润色/疑难裁决”这类单次任务，绝不进批量队列
 export const QUALITY_CHAIN = [];   // SambaNova 免费层实测 429（全部模型 high demand），2026-11-06 移除
 
@@ -978,6 +980,14 @@ export async function callModelStream(env, args) {
 
 export async function callModel(env, args) {
   const a = args || {};
+  // allowPaid（Owner 2026-11-18 硬规则，2026-11-19 补齐到非流式链）：
+  // 只有「AI 详答」显式传 allowPaid:true 才可能走到付费候选，其余路径一律免费。
+  // 为什么补：以前这里只看 freeOnly，调用方漏传就等于放开付费档。
+  // 「查档案答不上来就自动升级 DeepSeek」正是这样在 11-05～11-18 悄悄花了 22 笔 ¥0.18
+  // （台账 task=chat、attempts=1、fell_back=0——付费模型被 prefer 排在第一位，
+  //   看起来像"首选就成功"，完全绕过了"免费链全失败才兜底"的前提）。
+  // 现在改成默认拒绝：漏传 freeOnly 也不会付费，付费只有显式开启这一条门。
+  const allowPaid = a.allowPaid === true;
   // scenario:"drain" = 后台批量（榨干额度）。四点差别：
   //   1. 强制 freeOnly——批量绝不碰付费通道（硬规则）；
   //   2. 顺序用 DRAIN_ORDER，不读 KV 的日常顺序（设置面板 ↑↓ 只影响日常）；
@@ -1015,8 +1025,9 @@ export async function callModel(env, args) {
   const attempts = [];
   const started = Date.now();
 
-  // 只有在链里真的有付费候选时才读预算，避免白白打一次 D1
-  const hasPaid = chain.some((c) => c.tier === "paid");
+  // 只有在链里真的有付费候选时才读预算，避免白白打一次 D1。
+  // 没开 allowPaid 时付费档根本不会被试，预算也就不必读（批量每轮省下一次子请求）。
+  const hasPaid = allowPaid && chain.some((c) => c.tier === "paid");
   let budget = { allowed: true, spent: 0, readable: true };
   if (hasPaid) {
     const r = await readTodayCost(env);
@@ -1036,6 +1047,10 @@ export async function callModel(env, args) {
   for (const cand of chain) {
     // 批量压链长：只数真正发出去的请求，被预算跳过的付费档不算一次尝试
     if (maxAttempts && tried >= maxAttempts) { capReached = true; break; }
+
+    // 付费档默认一律不试：只有 AI 详答显式 allowPaid 才可能付费（Owner 硬规则）。
+    // 放在预算判断之前——没开门就不该留下"预算不足"这种误导性 attempt。
+    if (cand.tier === "paid" && !allowPaid) continue;
 
     // 超预算：付费档位一律跳过，只走免费池
     if (cand.tier === "paid" && !budget.allowed) {

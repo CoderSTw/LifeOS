@@ -58,7 +58,7 @@ const c = db.prepare(
   "SELECT COUNT(*) AS total, " +
   "SUM(CASE WHEN canonical=1 THEN 1 ELSE 0 END) AS canonical, " +
   "SUM(CASE WHEN canonical=0 THEN 1 ELSE 0 END) AS noncanonical, " +
-  "SUM(LENGTH(COALESCE(body_md,''))) AS chars " +
+  "SUM(LENGTH(COALESCE(content,''))) AS chars " +
   "FROM documents WHERE COALESCE(deleted_at,'')=''"
 ).get();
 const pinned = db.prepare("SELECT COUNT(*) AS n FROM pinned_facts WHERE active=1").get();
@@ -89,15 +89,15 @@ for (const [status, n] of Object.entries(expect.confirm_cards || {})) {
   }
 }
 
-console.log("3/4 内容摘要 + 逐篇 body_md 哈希…");
+console.log("3/4 内容摘要 + 逐篇正文哈希（2026-11-19 起正文只在 content，body_md 已停止双写）…");
 const rows = db.prepare(
-  "SELECT doc_id, sha256, body_md FROM documents WHERE COALESCE(deleted_at,'')='' ORDER BY doc_id"
+  "SELECT doc_id, sha256, content FROM documents WHERE COALESCE(deleted_at,'')='' ORDER BY doc_id"
 ).all();
 const dh = crypto.createHash("sha256");
 let bodyOk = 0, bodyBad = 0, bodyEmpty = 0;
 const badExamples = [];
 for (const r of rows) {
-  const body = String(r.body_md || "");
+  const body = String(r.content || "");
   dh.update(String(r.doc_id) + ":" + String(r.sha256 || "") + "\n");
   if (!body) { bodyEmpty++; continue; }
   const h = crypto.createHash("sha256").update(body, "utf8").digest("hex");

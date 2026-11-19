@@ -108,7 +108,7 @@ for (const d of docs) {
   contentDiff.push({
     doc_id: d.doc_id, path: rel, cloud_sha: cloudSha.slice(0, 16), local_sha: l.sha.slice(0, 16), why,
     local_mtime: l.mtime, cloud_updated: d.updated_at || d.created_at,
-    local_bytes: l.bytes, cloud_body_len: String(d.body_md || "").length,
+    local_bytes: l.bytes, cloud_body_len: String(d.body_md || d.content || "").length,
     cloud_has_body: Number(d.body_included) ? 1 : 0
   });
 }

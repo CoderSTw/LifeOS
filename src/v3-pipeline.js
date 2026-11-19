@@ -42,7 +42,7 @@ export function normalizeText(text) {
 // 每条日常记录都同时落一份可检索的 documents，而不是只停在 inbox。
 // 这是“记一句 → 明天能问回来”的桥：inbox 是加工队列，documents 才是问答层。
 // 幂等以 inbox_id 为 logical_key，重复提交不会造第二篇。
-async function ensureDailyDocument(env, { inboxId, content, source, occurredAt, now }) {
+export async function ensureDailyDocument(env, { inboxId, content, source, occurredAt, now }) {
   const logicalKey = "日常记录|" + inboxId;
   const existing = await env.DB.prepare(
     "SELECT doc_id FROM documents WHERE logical_key = ?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
@@ -86,7 +86,6 @@ async function ensureDailyDocument(env, { inboxId, content, source, occurredAt, 
       source: "daily_record",
       time_range: bjDate,
       content: body,
-      body_md: body,
       body_bytes: bytes,
       sha256: sha,
       created: now,
@@ -114,6 +113,9 @@ async function ensureDailyDocument(env, { inboxId, content, source, occurredAt, 
 export async function recordUtterance(env, args = {}) {
   const content = normalizeText(args.content);
   if (!content) return { ok: false, code: "empty_content" };
+  // captureOnly：只当「输入账本」留档，不建日常记录文档。
+  // 输入契约（2026-11-19）：每句话都先落 L0，分类只决定附加动作，不决定存不存。
+  const captureOnly = !!args.captureOnly;
   const source = String(args.source || "mobile").slice(0, 64);
   const clientKey = String(args.operationId || "").trim();
   const contentHash = await sha256HexLocal(content);
@@ -128,8 +130,10 @@ export async function recordUtterance(env, args = {}) {
     .bind(idemKey).first();
   if (dup) {
     let doc = null, docError = null;
-    try { doc = await ensureDailyDocument(env, { inboxId: dup.inbox_id, content, source, occurredAt: args.occurredAt || null, now }); }
-    catch (e) { docError = String(e).slice(0, 160); }
+    if (!captureOnly) {
+      try { doc = await ensureDailyDocument(env, { inboxId: dup.inbox_id, content, source, occurredAt: args.occurredAt || null, now }); }
+      catch (e) { docError = String(e).slice(0, 160); }
+    }
     return { ok: true, duplicate: true, inbox_id: dup.inbox_id, status: dup.status,
       received_at: dup.received_at, raw_state: "saved", op: idemKey,
       record_kind: args.recordKind || null,
@@ -143,8 +147,9 @@ export async function recordUtterance(env, args = {}) {
       env.DB.prepare(
         "INSERT INTO lifeos_inbox (inbox_id, content, source_platform, client_created_at, " +
         "received_at, status, idempotency_key, content_hash, raw_state, record_kind, record_date) " +
-        "VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,'saved',?8,?9)"
-      ).bind(inboxId, content, source, args.occurredAt || null, now, idemKey, contentHash,
+        "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'saved',?9,?10)"
+      ).bind(inboxId, content, source, args.occurredAt || null, now,
+        captureOnly ? "organized" : "pending", idemKey, contentHash,
         args.recordKind || null, args.recordDate || null),
       // 会话流水：让「说过什么」在别的设备上也看得到（Phase 3）
       env.DB.prepare(
@@ -175,9 +180,11 @@ export async function recordUtterance(env, args = {}) {
     return { ok: false, code: "record_failed", detail };
   }
   let doc = null, docError = null;
-  try { doc = await ensureDailyDocument(env, { inboxId, content, source, occurredAt: args.occurredAt || null, now }); }
-  catch (e) { docError = String(e).slice(0, 160); }
-  return { ok: true, duplicate: false, inbox_id: inboxId, status: "pending",
+  if (!captureOnly) {
+    try { doc = await ensureDailyDocument(env, { inboxId, content, source, occurredAt: args.occurredAt || null, now }); }
+    catch (e) { docError = String(e).slice(0, 160); }
+  }
+  return { ok: true, duplicate: false, inbox_id: inboxId, status: captureOnly ? "organized" : "pending",
     received_at: now, raw_state: "saved", op: idemKey,
     record_kind: args.recordKind || null,
     doc_id: doc && doc.doc_id || null, doc_error: docError };
@@ -250,11 +257,14 @@ export async function taskIntake(env, args = {}, opts = {}) {
       messages: [{ role: "system", content: TASK_PLAN_SYSTEM },
         { role: "user", content: content.slice(0, 2000) }],
       maxTokens: 900, temperature: 0.2, timeoutMs: 30000,
-      prefer: args.prefer || "deepseek"
+      // 2026-11-19：出方案只用免费强模型。原先默认 prefer:"deepseek" 指向付费档，
+      // 又没传 freeOnly，等于派一次任务就可能扣一分钱（Owner 硬规则：只有 AI 详答能付费）。
+      prefer: args.prefer || "radeon-deepseek",
+      freeOnly: true
     });
     if (r && r.ok) {
       plan = String(r.text || "").trim();
-      modelLabel = r.label || r.model || "deepseek";
+      modelLabel = r.label || r.model || "free";
       degraded = !!r.degraded;
     }
   }

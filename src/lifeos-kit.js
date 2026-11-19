@@ -18,7 +18,7 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
-import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
+import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -48,7 +48,11 @@ async function kitIndexDrop(env, docId) {
   catch (e) { return { ok: false, error: String(e).slice(0, 160) }; }
 }
 
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+const JSON_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  // 个人数据不做任何缓存：撤销后立刻进今天页还看到旧记录，就是 GET 被浏览器复用了（2026-11-19）。
+  "cache-control": "no-store, no-cache, must-revalidate"
+};
 
 function ok(data, status = 200) {
   // 子模块用 fail() 返回的已经是 Response（自带 404/409 等状态码）。
@@ -182,9 +186,9 @@ export async function dailyUpdate(env, body) {
   const sha = await sha256Text(content);
   const now = nowIso();
   await run(env,
-    "UPDATE documents SET title=?, content=?, body_md=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
+    "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
     "WHERE doc_id=?",
-    text.replace(/\s+/g, " ").slice(0, 28), content, content, bytes, sha, now, now, docId);
+    text.replace(/\s+/g, " ").slice(0, 28), content, bytes, sha, now, now, docId);
   if (inboxId) {
     await run(env, "UPDATE lifeos_inbox SET content=? WHERE inbox_id=?", text, inboxId).catch(() => null);
   }
@@ -1132,6 +1136,102 @@ export function ageAnswerFromPinned(rows, todayISO) {
   };
 }
 
+// ————————————————————————————— 结构化索引（fact_index）问答
+// 2026-11-19 重写这一段。旧实现是 `q.match(/[\u4e00-\u9fa5]{2,4}/g)` 贪心定长切词，
+// 它会把关键词整个切碎：「我今天是戒烟第几天」切成「我今天是 / 戒烟第几」，
+// 「我想起大二那天特别热」切成「我想起大 / 二那天特 / 别热」——「戒烟」「大二」「竹笛」
+// 一个都不剩下，indexOf 永远匹配不上。实测拿他 10 条真实问句跑，命中 0 条。
+// 检索主路（index.js）早就为同一个坑补过 2 字片段，这条支路漏了，现在照搬思路补齐。
+const FI_STOP_GRAMS = new Set([
+  "今天", "昨天", "明天", "什么", "怎么", "多少", "时候", "这个", "那个", "自己",
+  "一下", "可以", "有没有", "是不", "不是", "一个", "现在", "以前", "一直"
+]);
+
+// 把中文串切成所有 2 字片段（滑窗，不是贪心定长）
+export function zhBigrams(text) {
+  const out = new Set();
+  for (const run of String(text || "").match(/[\u4e00-\u9fa5]{2,}/g) || []) {
+    for (let i = 0; i + 2 <= run.length; i++) out.add(run.slice(i, i + 2));
+  }
+  return out;
+}
+
+// 天数／年数类问句：「第几天 / 多少天 / 几天了 / 几年了 / 多久了」
+const DURATION_RE = /第几天|多少天|几天了|几天啦|多久了|几年了|几个月|多长时间|从什么时候|从哪天/;
+
+function dayDiff(fromIso, toIso) {
+  const a = Date.parse(fromIso + "T00:00:00Z");
+  const b = Date.parse(toIso + "T00:00:00Z");
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+// 锚点 → 中文时长说法。起止日都算进去，所以「第 N 天」＝间隔+1。
+export function durationPhrase(anchor, today) {
+  const gap = dayDiff(anchor, today);
+  if (gap === null || gap < 0) return null;
+  const n = gap + 1;
+  const months = Math.floor(gap / 30.44);
+  const years = Math.floor(gap / 365.25);
+  const parts = ["第 " + n + " 天（起算日 " + anchor + "，到今天 " + today + " 满 " + gap + " 天）"];
+  if (gap >= 60 && months >= 2) parts.push("约 " + months + " 个月");
+  if (years >= 1) parts.push("约 " + years + " 年");
+  return parts.join("，");
+}
+
+// 纯函数：给一批 fact_index 行和一句问话，返回该直答什么。0 模型、0 写库，可单测。
+// 打分用「命中的非常见 2 字片段个数」而不是「最长命中片段」——
+// 只按最长会在平局时把「截止到今天还没有喝」当成「戒烟第几天」的答案，
+// 那是 0 token 直答，没有下游校验，等于系统自信地答错。
+export function answerFromFactIndex(rows, question, today) {
+  const q = String(question || "");
+  const qg = zhBigrams(q);
+  // 「戒烟／戒酒／戒糖」这类问法，原话里通常不出现「戒X」二字——
+  // 他写的是「没再抽过烟」「没再喝过酒」。只在戒X这一种问法下放宽到单字，
+  // 不做通用单字匹配，否则随便一个"的/了/吗"都能把不相干的条目捞上来。
+  const quitChars = new Set((q.match(/戒[\u4e00-\u9fa5]/g) || []).map((x) => x[1]));
+  if (!qg.size && !quitChars.size) return null;
+  let best = null, bestScore = 0, bestLong = 0;
+  for (const r of rows || []) {
+    const value = String(r.value || "");
+    if (!value) continue;
+    let score = 0, longest = 0;
+    for (const g of qg) {
+      if (FI_STOP_GRAMS.has(g)) continue;
+      if (value.indexOf(g) >= 0) { score++; if (g.length > longest) longest = g.length; }
+    }
+    for (const c of quitChars) if (value.indexOf(c) >= 0) score++;
+    // 平局时取更靠后的 id（rows 已按 id DESC，先见的更新）——所以这里用严格大于。
+    if (score > bestScore || (score === bestScore && score > 0 && longest > bestLong)) {
+      best = r; bestScore = score; bestLong = longest;
+    }
+  }
+  if (!best || bestScore < 1) return null;
+  const value = String(best.value || "");
+  const spoken = { ok: true, type: "query", sources: [], keywords: [best.subject],
+    retrieval: "fact_index", model_used: "none", cached: true, occurred_at: best.occurred_at || null };
+
+  // 「第几天」类问句不能只把原句甩回去——那正是 2026-11-12 答错「戒烟第 3 天」的那一步。
+  // 锚点优先用 occurred_at；没有就从他自己的原话里确定性抽日期（dateFromText 已有
+  // 「月日晚于今天就算去年」的规则）。抽不到就不硬算，退回原句。
+  // 注意：只在这里算，绝不把推出来的年份写回 occurred_at（Owner 红线：年份不可自行推算入档）。
+  if (DURATION_RE.test(q)) {
+    // 原话里写明的日期优先于 occurred_at：
+    // 实测「从 11 月 7 日后就没再喝过酒」这条 occurred_at 是 2026-11-16（他说这话的当天），
+    // 拿它当起点会把「第 13 天」答成「第 4 天」——又是一次自信答错。
+    const anchor = dateFromText(value, today) ||
+      (/^\d{4}-\d{2}-\d{2}$/.test(String(best.occurred_at || "")) ? String(best.occurred_at) : "");
+    const phrase = anchor ? durationPhrase(anchor, today) : null;
+    if (phrase) {
+      return Object.assign(spoken, {
+        answer: phrase + "。你的原话：「" + value.slice(0, 200) + "」",
+        anchor_date: anchor, retrieval: "fact_index_duration"
+      });
+    }
+  }
+  return Object.assign(spoken, { answer: value.slice(0, 300) });
+}
+
 export async function tryFactAnswer(env, question) {
   const q = s(question, 300);
   if (!q) return null;
@@ -1192,17 +1292,9 @@ export async function tryFactAnswer(env, question) {
 
   // 小抄没有时，查「你亲手确认过」的结构化索引（越点越全，不走模型）
   try {
-    const fi = await all(env, "SELECT subject, value, occurred_at FROM fact_index ORDER BY id DESC LIMIT 200");
-    const words = q.match(/[\u4e00-\u9fa5]{2,4}/g) || [];
-    let hit = null, wlen = 0;
-    for (const r of fi) {
-      for (const w of words) {
-        if (w.length > wlen && String(r.value || "").indexOf(w) >= 0) { hit = r; wlen = w.length; }
-      }
-    }
-    if (hit) return { ok: true, type: "query", answer: String(hit.value).slice(0, 300),
-      sources: [], keywords: [hit.subject], retrieval: "fact_index",
-      model_used: "none", cached: true, occurred_at: hit.occurred_at || null };
+    const fi = await all(env, "SELECT id, subject, value, occurred_at FROM fact_index ORDER BY id DESC LIMIT 200");
+    const hit = answerFromFactIndex(fi, q, beijingDate(Date.now()));
+    if (hit) return hit;
   } catch {}
   // 亲属关系问题：小抄里没有对应条目时，绝不让模型拿别的名字填空。
   // 实测 2026-11-05：问「我老婆叫什么」，小抄只有母亲张莉，glm-4-flash 直接答
@@ -1687,7 +1779,7 @@ export async function uploadIntake(env, body) {
     await insertDocumentRow(env, {
       doc_id: docId, path, title, category, source,
       time_range: s(body.time_range || occurred || "", 80), content,
-      body_md: content, body_bytes: bytes, sha256,
+      body_bytes: bytes, sha256,
       created: now, updated: now, created_at: now, updated_at: now,
       occurred_at: occurred, recorded_at: recorded
     }, meta);
@@ -1966,6 +2058,12 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     if (action === "records/commit" && method === "POST") {
       return ok(await commitRecord(env, { text: body.text, kind: body.record_kind, date: body.date }));
+    }
+    if (action === "records/undo" && method === "POST") {
+      return ok(await undoInboxRecord(env, { inboxId: body.inbox_id, text: body.text }));
+    }
+    if (action === "records/recent" && method === "GET") {
+      return ok(await recentRecords(env, { days: Number(q("days")) || 30 }));
     }
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));

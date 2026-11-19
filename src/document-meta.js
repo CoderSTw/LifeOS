@@ -252,7 +252,14 @@ export async function insertDocumentRow(env, rec, meta) {
   ).bind(
     rec.doc_id, rec.path, rec.title || "", rec.category || "uncategorized",
     rec.source || null, rec.time_range || null, rec.content || "",
-    rec.body_md == null ? (rec.content || "") : rec.body_md,
+    // 2026-11-19 停止双写：body_md 曾是 content 的逐字副本（实测 719/719 行全等），
+    // 一列 40.4 MB、两列 80.7 MB，而读侧全部写成 `content || body_md` 的兜底形式，
+    // 正文只在 content 一处活着就够了。doc_chunks 的 char_start/char_end 偏移、
+    // 检索打分、批量摘要都读 content，所以留 content、清 body_md。
+    // 完整性链不断：sha256 仍是正文哈希、body_bytes 仍是真实字节数，
+    // 备份/对账脚本改为按 content 复算（见 scripts/restore_drill.mjs 等）。
+    // body_md NOT NULL，故写空串而不是 NULL。要恢复双写只改这一行。
+    "",
     Number(rec.body_bytes || 0), rec.sha256 || "",
     rec.created, rec.updated, rec.created_at || rec.created, rec.updated_at || rec.updated,
     rec.occurred_at || null, rec.recorded_at || rec.updated,

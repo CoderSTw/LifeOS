@@ -72,7 +72,7 @@ const countsRow = d1q(
   "SUM(CASE WHEN layer='curated' THEN 1 ELSE 0 END) AS curated_docs, " +
   "SUM(CASE WHEN layer='derived' THEN 1 ELSE 0 END) AS derived_docs, " +
   "SUM(CASE WHEN layer='system' THEN 1 ELSE 0 END) AS system_docs, " +
-  "SUM(LENGTH(COALESCE(body_md,''))) AS chars, " +
+  "SUM(LENGTH(COALESCE(content,''))) AS chars, " +
   "SUM(COALESCE(body_bytes,0)) AS bytes " +
   "FROM documents WHERE COALESCE(deleted_at,'')=''"
 )[0] || {};
@@ -117,6 +117,10 @@ if (!SKIP_SCHEMA) {
 console.log("3/4 计算哈希与清单…");
 const sqlSha = sha256File(sqlFile);
 const insertCount = (fs.readFileSync(sqlFile, "utf8").match(/INSERT INTO "documents"/g) || []).length;
+// 2026-11-19 修口径：dump 里含软删除行（deleted_at 非空），而 counts.documents 只数未删除的。
+// 实测 719 行 / 703 未删，门禁每次都误报"导出不完整"并拒绝写 latest.json。
+// 对账要比的就是"导出是否包含全部行"，所以用全表行数；未删除数仍作为业务统计保留。
+const totalAllRows = Number((d1q("SELECT COUNT(*) AS n FROM documents")[0] || {}).n || 0);
 const manifest = {
   kind: "lifeos-full-backup",
   version: 1,
@@ -133,6 +137,7 @@ const manifest = {
   sql_documents_inserts: insertCount,
   counts: {
     documents: Number(countsRow.total || 0),
+    documents_total: totalAllRows,
     canonical: Number(countsRow.canonical || 0),
     noncanonical: Number(countsRow.noncanonical || 0),
     raw_docs: Number(countsRow.raw_docs || 0),
@@ -152,10 +157,10 @@ const manifest = {
   restore_drill: null
 };
 
-if (manifest.sql_documents_inserts !== manifest.counts.documents) {
+if (manifest.sql_documents_inserts !== totalAllRows) {
   throw new Error(
     "导出文档数与 D1 不一致：sql=" + manifest.sql_documents_inserts +
-    " db=" + manifest.counts.documents + "；不覆盖 latest.json，请检查"
+    " db=" + totalAllRows + "；不覆盖 latest.json，请检查"
   );
 }
 

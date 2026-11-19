@@ -12,13 +12,17 @@
 // 两个动作：
 //   1. checkin(env, now)       —— 北京每天一次：调 login/info，读账单确认当日 daily_active/aliyun_bindlogin
 //                                 是否到账，结果写 KV（dq:ms:checkin:<北京日>）+ lifeos_daily_job。
-//   2. spendRemainder(env, now)—— 北京 22:00 之后：若当日签到成功且余额>0，用魔搭模型跑轻量摘要
-//                                 （与 jobDocDigest 同一套语义，只是强制 prefer=modelscope-free），
+//   2. spendRemainder(env, now)—— 北京 21:00 之后：若当日签到成功且余额>0，优先给还没摘要的档案
+//                                 补一句话摘要（与 jobDocDigest 同一套语义）；摘要池空了就改跑
+//                                 **只含已派生数据**的活（候选预检 / 小抄体检 / 候选归并 / 意图复核魔搭对照），
+//                                 绝不把微信/账单原文发给魔搭，也绝不再烧「说明榨干额度的意义」那种空句。
 //                                 每次最多 spendPerRun 次，靠 */10 cron 多次把额度花完；余额读官方接口判断。
 //
 // 全部用内存 fetch 桩可单测；不发真实请求的生产路径由 cron 调用。
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
+import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, verifyNarrativeItems } from "./daily-batch.js";
+import { classifyIntent } from "./intent.js";
 
 const MS_BASE = "https://www.modelscope.cn";
 const CHECKIN_PREFIX = "dq:ms:checkin:";
@@ -148,6 +152,33 @@ async function writeResult(env, key, out, day, now) {
   } catch {}
 }
 
+// 花魔粒也要留台账（2026-11-19 补）。以前只有 console.log，生产日志留不住，
+// 结果"昨天到底花了几粒、剩几粒过期"只能靠 lifeos_ai_usage 反推，余额更是无从核验。
+// 与 modelscope_checkin 同构写一行 lifeos_daily_job，手机端「每日额度」照常能看到。
+async function writeSpendRow(env, day, now, out) {
+  try {
+    if (env && env.DB && env.DB.prepare) {
+      await env.DB.prepare(
+        "INSERT INTO lifeos_daily_job (job_id, day, job, status, calls, rows_written, detail, error, started_at, finished_at, created_at) " +
+        "VALUES (?1,?2,'modelscope_spend',?3,?4,?5,?6,?7,?8,?9,?10)"
+      ).bind(
+        "ms-spend-" + day + "-" + String(now), day,
+        out.ok ? "done" : "failed", Number(out.calls) || 0, Number(out.marked) || 0,
+        JSON.stringify({
+          spent: out.spent ?? 0, balance_before: out.balance_before ?? null,
+          balance_after: out.balance_after ?? null, per_run: out.per_run ?? null,
+          // 2026-11-19 补：单轮到底为什么停（额度见底 / 单轮上限 / 子请求天花板 / 没活可干），
+          // 以及这一轮各阶段各干了多少。以前只有 calls，"20 次就停"看起来像模型挂了，其实是被平台掐的。
+          subreq: out.subreq ?? null, cut: out.cut ?? null,
+          no_work: !!out.no_work, stages: out.stages || null
+        }),
+        out.code || null,
+        new Date(now).toISOString(), new Date(now).toISOString(), new Date(now).toISOString()
+      ).run();
+    }
+  } catch {}
+}
+
 // 读官方余额（Bearer API Key，复用现成的 MODELSCOPE_API_KEY；读不到返回 null）
 export async function readBalance(env, fetched) {
   if (!env || !env.MODELSCOPE_API_KEY) return null;
@@ -171,33 +202,505 @@ export async function readBalance(env, fetched) {
   return Number.isFinite(n) ? n : null;
 }
 
-// 花完：北京 22:00 之后才允许。当天签到未成功就不花（避免用存量长期魔粒破坏"当天花完"口径）。
-// 每次最多 spendPerRun 次（默认 20），靠 */10 cron 反复触发，直到余额 <= reserve 为止。
+// —— 子请求记账（2026-11-19 补，这是"魔粒没花干净"的真正原因之一）——
+// Cloudflare 免费档「一个请求最多 50 次子请求」是硬上限，而且 cron 这一轮里
+// 批量增量（runDailyBatch）、索引维护、魔粒花完是**同一个请求**的三段 waitUntil，共用这 50 条。
+// 一次模型调用至少 2 条（上游 fetch + 一行用量台账），预检还要再写一次结论 = 3 条。
+// 以前 spendRemainder 完全不记账：夜里批量多数 job 被日锁跳过（约 10 条），
+// 魔粒 20 次 × 2 = 40 条，合计正好贴着 50 —— 所以"满 20"的轮次能成，
+// 而批量真干了活的那几轮只剩 5 次、8 次的空间，超出后 fetch 直接抛错、
+// 连台账都写不进去（logUsage 的 catch 吞掉），看起来就像"模型挂了"。
+// 现在给魔粒这一段留 28 条（夜间批量通常 10–15 条，合计 ≤43，离 50 有余量），
+// 记满就收手、把 cut 原因写进台账，剩下的交给 10 分钟后的下一轮。
+// 21:00–06:00 共 54 轮，每轮 6–10 次也有 324–540 的容量，覆盖 250 粒绰绰有余。
+const SUBREQ_CAP = 28;
+const DERIVED_LOCK = "dq:ms:derived:";   // + 阶段名 + ":" + 北京日
+
+function spendState(balance, perRun, reserve, cap) {
+  return { balance, perRun, reserve, cap, calls: 0, subreq: 0, cut: null };
+}
+// need：这一次干活预计还要花几条子请求（调用 2 + 可能的写库/写 KV 1~2）
+// 另外固定留 3 条收尾：读官方余额、写一行 modelscope_spend 台账、以及阶段日锁的读取。
+// 不留这 3 条就会出现"活干完了、台账写不进去"——那正是以前短轮次隐形的原因。
+const NARR_CURSOR = "dq:ms:topic-cursor";   // 第五段的主题游标：一轮啃一个主题
+const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子请求，不能提前花光
+
+// content_hash 是 NOT NULL 无默认的列，写候选行必须自己算一个。
+async function shaHex(text) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch { return "0".repeat(64); }
+}
+function canSpend(s, need = 3) {
+  if (s.calls >= s.perRun) { s.cut = s.cut || "per_run"; return false; }
+  if (!(s.balance > s.reserve)) { s.cut = s.cut || "balance_floor"; return false; }
+  if (s.subreq + need + TEARDOWN_RESERVE > s.cap) { s.cut = s.cut || "subrequest_cap"; return false; }
+  return true;
+}
+// 与 daily-batch 的 makeFreeCaller 同一口径：试了几个通道 + 1 行台账 + 健康度真打的那几次 KV
+function accountCall(s, r) {
+  const att = (r && r.attempts && r.attempts.length) || 1;
+  s.subreq += att + 1 + ((r && r.kv_ops_health) || 0);
+}
+// 只认魔搭：拿不到魔搭就停，绝不滑到别的模型凑数（Owner 硬规则）
+function isMs(r) { return !!(r && r.ok && (!r.provider || r.provider === "modelscope")); }
+
+// —— 摘要池空了以后跑什么（Owner 2026-11-19「第二条」）——
+// 实测：非微信/账单的 274 篇档案已 100% 摘要完，摘要池天天是 0；
+// 而微信 417 篇 + 账单 12 篇按设计不进摘要（占全库 82% 体积）。
+// 第一条（把微信/账单开头也发给魔搭）被 Owner 否掉：那是给魔搭新开一个原始数据暴露面。
+// 所以这里只跑**已经派生出来的数据**：小抄事实、候选事实、意图样本集。
+// 三条红线：① 绝不 SELECT documents.content 发给魔搭；② 绝不改 status/active，确认权只在人；
+//          ③ 判不出来就不写，不留半成品结论。
+const FACT_HEALTH_SYSTEM = [
+  "你在给一个人的「一页小抄」做体检。小抄只放长期稳定、他随时可能问到的事实（身份、亲属、房产、学历、工作、健康基线）。",
+  "输入是他现在挂着的全部小抄事实。只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",
+  '{"key":"原样照抄输入的 key","issue":"duplicate|conflict|stale|not_pinned|ok","why":"不超过 20 个字的中文理由","merge_to":"issue=duplicate 时给出另一条的 key，否则空串"}',
+  "duplicate=与另一条讲同一件事（重复挂载）；conflict=与另一条互相矛盾（必须指出矛盾在哪）；",
+  "stale=只是一时状态/计划/单次行程，不该长期挂在小抄；not_pinned=太窄的一次性细节（合同乙方、代理人姓名这类）；ok=没问题。",
+  "key 必须来自输入，绝不编造；绝不新增输入里没有的事实；每条最多给一个 issue。"
+].join("\n");
+
+const MERGE_SYSTEM = [
+  "下面是一组「AI 从他自己档案里抽出来的候选事实」，它们的问法别名相同、正文也有共同字样，可能是同一件事的不同说法。",
+  "只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",
+  '{"ids":[确实是同一件事的候选 id],"keep":建议保留的那个 id,"why":"不超过 20 个字的中文理由"}',
+  "只把确实讲同一件事的放进一组；讲不同事的不要合并（别名相同不代表同一件事，宁可返回 []）。",
+  "ids 和 keep 必须来自输入，绝不编造。这是给人看的合并建议，不会自动执行。"
+].join("\n");
+
+// 归一化正文：去掉空白与常见标点，用来找"完全同文"的重复候选（这一档不需要模型）
+function normValue(v) {
+  return String(v || "").replace(/[\s，。、；：！？,.;:!?'\"“”‘’()（）\-—~～]/g, "");
+}
+// 4 字中文串集合：判"两句话是否在讲同一件事"的最低信号。
+// 为什么不能只按别名聚簇（2026-11-19 实测）：436 条 pending 的别名多是"职业/消费/朋友与社交"
+// 这种泛词，光按别名能聚出 65 簇 258 条，但簇里装的是"匡晓亮是声乐高级教师"和"于娜负责学员手册"
+// 这种毫不相干的事——拿去问模型只会白烧魔粒。加上正文 4 字共同串，才是真的疑似同一件事。
+function grams4(v) {
+  const t = String(v || "").replace(/[^一-龥]/g, "");
+  const s = new Set();
+  for (let i = 0; i + 4 <= t.length; i++) s.add(t.slice(i, i + 4));
+  return s;
+}
+function sharesGram(a, b) {
+  if (!a.size || !b.size) return false;
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  for (const x of small) if (big.has(x)) return true;
+  return false;
+}
+// 预检结论里挑"最该保留"的那条：分数高的优先，同分取 id 小的
+function keepOf(arr) {
+  let best = arr[0], bestScore = -1;
+  for (const p of arr) {
+    let sc = -1;
+    try { sc = Number((JSON.parse(String(p.audit_json || "{}")) || {}).score); } catch {}
+    if (!Number.isFinite(sc)) sc = -1;
+    if (sc > bestScore || (sc === bestScore && p.id < best.id)) { best = p; bestScore = sc; }
+  }
+  return best.id;
+}
+
+// 摘要池为空时的四段活，按"对他最有用的先跑"排序。
+// 每段都受同一个预算约束（余额 / 单轮上限 / 子请求），跑不完下一轮接着跑。
+async function drainDerived(env, now, day, ctx) {
+  const { doCall, bump, s } = ctx;
+  const out = { marked: 0, halted: false, stages: {} };
+  const can = (need = 4) => canSpend(s, need);
+  const at = new Date(now).toISOString();
+  // 统一出口：只有魔搭成功才计一次、扣一粒；不是魔搭就整段停手
+  const call = async (body) => {
+    const r = await doCall(body);
+    if (!isMs(r)) { out.halted = true; s.cut = s.cut || "non_modelscope"; return null; }
+    s.calls++; s.balance -= 1;
+    return r;
+  };
+  const locked = async (stage) => {
+    try {
+      if (env.KV) { bump(1); const v = await env.KV.get(DERIVED_LOCK + stage + ":" + day, "json"); return !!(v && v.day === day && v.done); }
+    } catch {}
+    return false;
+  };
+  const finish = async (stage, payload) => {
+    try {
+      if (env.KV) { bump(1); await env.KV.put(DERIVED_LOCK + stage + ":" + day, JSON.stringify({ day, done: true, at, ...payload }), { expirationTtl: 60 * 60 * 48 }); }
+    } catch {}
+  };
+  const put = async (key, val, ttl) => {
+    try { if (env.KV) { bump(1); await env.KV.put(key, JSON.stringify(val), { expirationTtl: ttl }); } } catch {}
+  };
+
+  // ① 还没预检的候选事实：与白天 jobProposalAudit 同一提示词、同一判分口径，只写 audit_json。
+  //    夜里新抽出来的候选（放宽标题规则后 proposals 重新有活）就在这里被就地预检，不用等到明天。
+  const tried = new Set();
+  let audited = 0, auditScanned = 0;
+  let byRule = 0;
+  while (env.DB && env.DB.prepare && can(4)) {
+    let rows = [];
+    try {
+      bump(1);
+      const r = await env.DB.prepare(
+        "SELECT id, fact_key, value, sources, evidence_json FROM pinned_proposal " +
+        "WHERE status='pending' AND audit_json IS NULL ORDER BY id ASC LIMIT 10"
+      ).all();
+      rows = ((r && r.results) || []).filter((p) => !tried.has(p.id));
+    } catch { break; }
+    if (!rows.length) break;
+    auditScanned += rows.length;
+    for (const p of rows) {
+      tried.add(p.id);
+      if (!can(4)) break;
+      // 结构上就能判死的先判掉，一粒魔搭都不烧（与白天 jobProposalAudit 同一口径）
+      const j0 = junkVerdict(p.value);
+      if (j0) {
+        try {
+          bump(1);
+          await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+            .bind(JSON.stringify(Object.assign({}, j0, { at, by: "rule" })), p.id).run();
+          audited++; out.marked++; byRule++;
+        } catch {}
+        continue;
+      }
+      let srcs = [];
+      try { const j = JSON.parse(String(p.evidence_json || "[]")); if (Array.isArray(j)) srcs = j; } catch {}
+      const r = await call({ messages: [
+        { role: "system", content: AUDIT_SYSTEM },
+        { role: "user", content: JSON.stringify({
+          候选事实: String(p.value || "").slice(0, 120),
+          问法别名: String(p.fact_key || "").slice(0, 120),
+          对照来源数: Number(p.sources || 0),
+          来源: srcs.slice(0, 4).map((x) => ({ 类别: x.category || "", 标题: String(x.title || "").slice(0, 60) }))
+        }) }
+      ], maxTokens: 120, temperature: 0 });
+      if (!r) break;
+      const v = auditVerdictFrom(r.text);
+      if (!v) continue;   // 判不出来就不写，那条留给下一轮
+      try {
+        bump(1);
+        await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+          .bind(JSON.stringify({ ...v, at }), p.id).run();
+        audited++; out.marked++;
+      } catch {}
+    }
+    if (out.halted) break;
+  }
+  if (auditScanned || audited) out.stages.audit = { scanned: auditScanned, audited, by_rule: byRule };
+  if (out.halted) return out;
+
+  // ② 小抄体检：19 条 active 事实里实测有重复（两条生日）、别名撞车（两条都占"工作|职业"）、
+  //    还有一次性细节（合同乙方/代理人）和单次行程（杭州两日游）混在里面。
+  //    只产出建议写 KV，绝不动 pinned_facts —— 下架/合并都得他自己点。
+  if (can(2) && !(await locked("fact-health")) && can(4)) {
+    let facts = [];
+    try {
+      bump(1);
+      const r = await env.DB.prepare("SELECT fact_key, substr(value,1,120) value FROM pinned_facts WHERE active=1 ORDER BY confirmed_at LIMIT 60").all();
+      facts = (r && r.results) || [];
+    } catch {}
+    if (facts.length) {
+      const keys = new Set(facts.map((f) => String(f.fact_key || "")));
+      const findings = [];
+      let complete = true;
+      for (let i = 0; i < facts.length; i += 20) {
+        if (!can(4)) { complete = false; break; }
+        const chunk = facts.slice(i, i + 20);
+        const r = await call({ messages: [
+          { role: "system", content: FACT_HEALTH_SYSTEM },
+          { role: "user", content: JSON.stringify(chunk.map((f) => ({ key: String(f.fact_key || "").slice(0, 80), value: String(f.value || "").slice(0, 120) }))) }
+        ], maxTokens: 700, temperature: 0 });
+        if (!r) { complete = false; break; }
+        for (const x of parseJsonArray(r.text)) {
+          const key = String((x && x.key) || "");
+          const issue = String((x && x.issue) || "");
+          // key 必须是真挂着的那条、issue 必须是五种之一：模型自造的一律丢弃
+          if (!keys.has(key) || !["duplicate", "conflict", "stale", "not_pinned", "ok"].includes(issue)) continue;
+          findings.push({ key, issue, why: String(x.why || "").replace(/\s+/g, " ").slice(0, 40), merge_to: String(x.merge_to || "").slice(0, 80) });
+        }
+      }
+      if (findings.length) await put("dq:fact-health:" + day, { at, n: facts.length, findings }, 60 * 60 * 24 * 30);
+      if (complete) await finish("fact-health", { n: facts.length, findings: findings.length });
+      out.stages.fact_health = { scanned: facts.length, findings: findings.length, complete };
+    }
+    if (out.halted) return out;
+  }
+
+  // ③ 候选归并建议：436 条 pending 他一条条点根本点不完，而里面确实有重复。
+  //    分两档（2026-11-19 实测后定的口径）：
+  //      甲档 正文完全同文 → 确定性可判，0 次模型直接给"留哪条"的建议；
+  //      乙档 别名相同**且**正文有 4 字共同串 → 疑似同一件事的不同说法，才花魔粒问模型。
+  //    为什么不能只按别名聚簇：实测光按别名能聚出 65 簇 258 条，但"职业"那簇 25 条里装的是
+  //    "匡晓亮是声乐高级教师"和"于娜负责学员手册"这种毫不相干的事，问模型只会白烧粒。
+  //    只写 KV 建议，绝不改 pinned_proposal.status。跑不完就记下已完成的簇，下一轮接着跑。
+  if (can(2) && !(await locked("prop-merge")) && can(4)) {
+    let props = [];
+    try {
+      bump(1);
+      const r = await env.DB.prepare("SELECT id, fact_key, substr(value,1,90) value, audit_json FROM pinned_proposal WHERE status='pending' ORDER BY id LIMIT 600").all();
+      props = (r && r.results) || [];
+    } catch {}
+    if (props.length) {
+      let prev = {};
+      try { bump(1); prev = (await env.KV.get("dq:prop-merge:" + day, "json")) || {}; } catch {}
+      const groups = Array.isArray(prev.groups) ? prev.groups : [];
+      const doneSigs = new Set(Array.isArray(prev.sigs) ? prev.sigs : []);
+      const usedIds = new Set();
+
+      // 甲档：正文完全同文的重复——确定性可判，不花一次模型，直接给建议。
+      const exact = new Map();
+      for (const p of props) {
+        const k = normValue(p.value);
+        if (!k) continue;
+        if (!exact.has(k)) exact.set(k, []);
+        exact.get(k).push(p);
+      }
+      let exactGroups = 0, exactRows = 0;
+      for (const [, arr] of exact) {
+        if (arr.length < 2) continue;
+        const ids = arr.map((p) => p.id);
+        for (const id of ids) usedIds.add(id);
+        groups.push({ token: "同文", ids, keep: keepOf(arr), why: "正文完全相同", auto: true });
+        exactGroups++; exactRows += ids.length;
+      }
+
+      // 乙档：别名相同**且**正文有 4 字共同串——疑似同一件事的不同说法，这才值得花魔粒问模型。
+      const byAlias = new Map();
+      for (const p of props) {
+        if (usedIds.has(p.id)) continue;
+        const aliases = String(p.fact_key || "").split("|").map((x) => x.trim()).filter((x) => x.length >= 2 && x.length <= 12);
+        for (const a of aliases) {
+          if (!byAlias.has(a)) byAlias.set(a, []);
+          byAlias.get(a).push(p);
+        }
+      }
+      const ordered = [...byAlias.entries()].filter(([, arr]) => arr.length >= 2).sort((a, b) => b[1].length - a[1].length);
+      const clusters = [];
+      for (const [token, arr] of ordered) {
+        const members = arr.filter((p) => !usedIds.has(p.id)).map((p) => ({ p, g: grams4(p.value) }));
+        if (members.length < 2) continue;
+        const taken = new Set();
+        for (let i = 0; i < members.length; i++) {
+          if (taken.has(i)) continue;
+          const comp = [i]; taken.add(i);
+          for (let j = i + 1; j < members.length; j++) {
+            if (taken.has(j)) continue;
+            if (comp.some((k) => sharesGram(members[k].g, members[j].g))) { comp.push(j); taken.add(j); }
+          }
+          if (comp.length < 2) continue;
+          const items = comp.map((k) => members[k].p).slice(0, 25);
+          for (const p of items) usedIds.add(p.id);
+          clusters.push({ token, items, sig: items.map((p) => p.id).join(",") });
+        }
+      }
+      let complete = true, used = 0;
+      for (const c of clusters) {
+        if (doneSigs.has(c.sig)) continue;
+        if (!can(4)) { complete = false; break; }
+        const payload = c.items.map((p) => {
+          let verdict = "";
+          try { verdict = String((JSON.parse(String(p.audit_json || "{}")) || {}).verdict || ""); } catch {}
+          return { id: p.id, key: String(p.fact_key || "").slice(0, 60), value: String(p.value || "").slice(0, 80), verdict };
+        });
+        const ids = new Set(payload.map((x) => x.id));
+        const r = await call({ messages: [
+          { role: "system", content: MERGE_SYSTEM },
+          { role: "user", content: JSON.stringify(payload) }
+        ], maxTokens: 600, temperature: 0 });
+        if (!r) { complete = false; break; }
+        for (const g of parseJsonArray(r.text)) {
+          const list = (Array.isArray(g && g.ids) ? g.ids : []).map(Number).filter((x) => ids.has(x));
+          const keep = Number(g && g.keep);
+          if (list.length < 2 || !ids.has(keep)) continue;   // 编造的 id 一律丢弃
+          groups.push({ token: c.token, ids: list, keep, why: String(g.why || "").replace(/\s+/g, " ").slice(0, 40) });
+        }
+        doneSigs.add(c.sig); used++;
+      }
+      await put("dq:prop-merge:" + day, { at, scanned: props.length, exact_groups: exactGroups, clusters: clusters.length, sigs: [...doneSigs], groups }, 60 * 60 * 24 * 30);
+      if (complete) await finish("prop-merge", { clusters: clusters.length, groups: groups.length });
+      out.stages.prop_merge = { scanned: props.length, exact_groups: exactGroups, exact_rows: exactRows, clusters: clusters.length, done: doneSigs.size, groups: groups.length, used, complete };
+    }
+    if (out.halted) return out;
+  }
+
+  // ④ 意图复核·魔搭对照：同一套 20 条活体样本，白天用免费链跑一遍，夜里用魔搭再跑一遍。
+  //    两个准确率摆在一起才能回答"魔搭到底能不能当主力"，而不是只看它花了几粒。
+  //    必须绕开 intent:v9 缓存，否则拿到的是白天别的模型的结论，等于没跑。
+  if (can(2) && !(await locked("intent")) && can(4)) {
+    const noKv = Object.create(env || {});
+    noKv.KV = null;
+    const total = INTENT_SAMPLES.length;
+    let tested = 0, hit = 0, modelN = 0, complete = true;
+    const miss = [];
+    const adapter = async (_e, body) => {
+      const r = await doCall(body);
+      if (!isMs(r)) { out.halted = true; s.cut = s.cut || "non_modelscope"; return r; }
+      s.calls++; s.balance -= 1; modelN++;
+      return r;
+    };
+    for (const smp of INTENT_SAMPLES) {
+      if (!can(4)) { complete = false; break; }
+      const c = await classifyIntent(noKv, smp.t, { callModel: adapter, force: true });
+      if (out.halted) { complete = false; break; }
+      tested++;
+      const okIntent = c && c.intent === smp.want;
+      const okKind = !smp.kind || (c && c.record_kind === smp.kind) || smp.want !== "record";
+      if (okIntent && okKind) hit++;
+      else if (miss.length < 10) miss.push({ t: smp.t, want: smp.want + (smp.kind ? "/" + smp.kind : ""), got: (c && c.intent) + (c && c.record_kind ? "/" + c.record_kind : ""), src: c && c.source });
+    }
+    const acc = tested ? Math.round((hit / tested) * 100) : 0;
+    if (tested) await put("dq:intent-ms:" + day, { at, acc, n: tested, hit, model_n: modelN, total, complete, miss: miss.slice(0, 10) }, 60 * 60 * 24 * 30);
+    if (complete && tested >= total) await finish("intent", { acc, n: tested });
+    out.stages.intent_ms = { acc, tested, total, model_n: modelN, complete };
+  }
+
+  // ⑤ 本人叙事 + 人物层：档案里竹笛命中 100 篇、赵鑫 58 篇，而 lifeos_person 0 行、小抄 0 条。
+  //    「我和赵鑫在一起几年了」这类问题结构上就答不了，因为没有任何实体与起止日期。
+  //    这一段也是唯一能把当天 250 粒真花出去的活：前四段实测只够 ~21 次。
+  //    暴露面控制：只读 canonical 提纯层，只取关键词前后各 400/1000 字的窗口而非整篇，
+  //    账单/微信原文按 digestSkipSql 排除（与白天摘要池同一份名单）。
+  //    可信度控制：模型每条必须带一句 quote，且该 quote 要能在发出去的正文里逐字找到，
+  //    找不到就整条丢弃——外部模型产条目回原文比对，是 2026-11-06 千问那次定下的铁律。
+  //    入库一律 review_status='pending' + confidence='low'，人物标 candidate、事件标 draft：
+  //    模型只做候选，绝不自动变成"已确认的事实"，转正得他自己点。
+  if (env.DB && env.DB.prepare && can(6) && !(await locked("narrative"))) {
+    let idx = 0;
+    try {
+      bump(1);
+      const c = env.KV ? await env.KV.get(NARR_CURSOR, "json") : null;
+      idx = Math.max(0, Number((c && c.i) || 0));
+    } catch {}
+    if (idx >= NARRATIVE_TOPICS.length) {
+      await finish("narrative", { topics: idx });
+      out.stages.narrative = { topics_done: idx, total: NARRATIVE_TOPICS.length, complete: true };
+    } else {
+      const topic = NARRATIVE_TOPICS[idx];
+      let docs = [];
+      try {
+        bump(1);
+        const r = await env.DB.prepare(
+          "SELECT doc_id, title, category, substr(content, max(instr(content, ?1) - 400, 1), 1400) body FROM documents " +
+          "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
+          "AND content LIKE ?1 ORDER BY updated DESC LIMIT 4"
+        ).bind("%" + topic + "%").all();
+        docs = (r && r.results) || [];
+      } catch {}
+      const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0 };
+      if (!docs.length) st.skipped = "no_source";
+      else if (can(4)) {
+        const merged = docs.map((d) =>
+          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "")
+        ).join("\n---\n").slice(0, 5200);
+        const res = await call({
+          messages: [
+            { role: "system", content: NARRATIVE_SYSTEM },
+            { role: "user", content: "主题：" + topic + "\n\n" + merged }
+          ],
+          maxTokens: 700, temperature: 0
+        });
+        if (res) {
+          const rawItems = parseJsonArray(res.text) || [];
+          const items = verifyNarrativeItems(rawItems, docs);
+          st.raw = rawItems.length;
+          st.dropped = Math.max(0, rawItems.length - items.length);
+          for (const it of items.slice(0, 6)) {
+            if (!can(4)) { st.capped = true; break; }
+            const hash = await shaHex(it.kind + "|" + (it.name || it.title) + "|" + it.doc_id);
+            const evidence = JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]);
+            try {
+              if (it.kind === "person") {
+                bump(1);
+                const ex = await env.DB.prepare(
+                  "SELECT per_id FROM lifeos_person WHERE canonical_name=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
+                ).bind(it.name).first();
+                if (ex) { st.dup++; continue; }
+                bump(1);
+                await env.DB.prepare(
+                  "INSERT INTO lifeos_person (per_id, canonical_name, display_name, aliases_json, relation, first_seen, " +
+                  "provenance, confidence, status, review_status, evidence_json, content_hash, created_at, updated_at) " +
+                  "VALUES (?1,?2,?2,'[]',?3,?4,'夜间叙事抽取（AI）','low','candidate','pending',?5,?6,?7,?7)"
+                ).bind("PER-" + hash.slice(0, 12), it.name, it.relation || null, it.date || null, evidence, hash, at).run();
+                st.persons++;
+              } else {
+                bump(1);
+                const ex = await env.DB.prepare(
+                  "SELECT event_id FROM lifeos_event WHERE title=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
+                ).bind(it.title).first();
+                if (ex) { st.dup++; continue; }
+                const prec = it.date.length === 10 ? "day" : it.date.length === 7 ? "month" : it.date.length === 4 ? "year" : null;
+                bump(1);
+                await env.DB.prepare(
+                  "INSERT INTO lifeos_event (event_id, title, date, date_precision, category, notes, status, provenance, " +
+                  "confidence, source_ref, review_status, evidence_json, content_hash, created_at, updated_at) " +
+                  "VALUES (?1,?2,?3,?4,?5,?6,'draft','夜间叙事抽取（AI）','low',?7,'pending',?8,?9,?10,?10)"
+                ).bind("EVT-NIGHT-" + hash.slice(0, 12), it.title, it.date || null, prec,
+                  "夜间叙事·" + topic, it.note || it.quote, it.doc_id, evidence, hash, at).run();
+                st.events++;
+              }
+            } catch {}
+          }
+          out.marked += st.persons + st.events;
+        }
+      }
+      // 游标无论有没有产出都要前进，否则会永远卡在第 0 个主题上白烧魔粒
+      try {
+        bump(1);
+        if (env.KV) await env.KV.put(NARR_CURSOR, JSON.stringify({ i: idx + 1, at, topic }), { expirationTtl: 60 * 60 * 72 });
+      } catch {}
+      if (idx + 1 >= NARRATIVE_TOPICS.length) await finish("narrative", { topics: NARRATIVE_TOPICS.length });
+      out.stages.narrative = st;
+    }
+  }
+  return out;
+}
+
+// 花完：北京 21:00 之后才允许（2026-11-19 Owner 拍板，从 22:00 提前一小时）。
+// 当天签到未成功就不花（避免用存量长期魔粒破坏"当天花完"口径）。
+// 每次最多 spendPerRun 次（默认 30），但**子请求天花板通常先到**（见 SUBREQ_CAP），
+// 靠 */10 cron 反复触发，直到余额 <= reserve 为止。
 // 强制度只走魔搭：prefer=modelscope-free + freeOnly，且结果失败就停，不滑到别的模型。
 export async function spendRemainder(env, now = Date.now(), opts = {}) {
   const hour = new Date(now + 8 * 3600 * 1000).getUTCHours();
   const day = beijingDate(now);
-  if (hour < 22 && !opts.forceHour) return { ok: true, skipped: "before_22", day, calls: 0, spent: 0 };
+  if (hour < 21 && !opts.forceHour) return { ok: true, skipped: "before_21", day, calls: 0, spent: 0 };
   if (!opts.force) {
     const check = await checkin(env, now);
     if (!check.ok) return { ok: true, skipped: "checkin_failed", day, code: check.code, calls: 0, spent: 0 };
   }
 
-  const perRun = Math.max(1, Math.min(30, Number(opts.spendPerRun) || 20));
+  const perRun = Math.max(1, Math.min(30, Number(opts.spendPerRun) || 30));
   const reserve = Math.max(0, Number(opts.reserve) || 2);
+  const cap = Math.max(6, Number(opts.subreqCap) || SUBREQ_CAP);
   let balance = opts.balance !== undefined ? Number(opts.balance) : await readBalance(env);
   const before = balance;
-  if (balance === null) return { ok: false, code: "balance_unavailable", day, calls: 0, spent: 0 };
-  let calls = 0;
+  if (balance === null) {
+    const out = { ok: false, code: "balance_unavailable", day, calls: 0, spent: 0 };
+    await writeSpendRow(env, day, now, out);
+    return out;
+  }
+  const s = spendState(balance, perRun, reserve, cap);
+  const bump = (n = 1) => { s.subreq += n; };
+  if (!opts.force) bump(6);            // 签到那一串：KV 日键 + 账单读 + 可能的 login + 再读账单 + 写 KV + 一行台账
+  if (opts.balance === undefined) bump(1);   // 官方余额接口
+
+  const doCall = async (body) => {
+    const r = opts.callModel
+      ? await opts.callModel(body)
+      : await callModel(env, { ...body, maxTokens: body.maxTokens || 60, timeoutMs: 15000, prefer: "modelscope-free", freeOnly: true, task: "ms_quota_drain" });
+    accountCall(s, r);
+    return r;
+  };
+
   // 先捞还没摘要过的文档：花掉的魔粒换成一份有用的短摘要（和 jobDocDigest 同一套语义，
   // 用 ai_marker 去重，不会重复烧同一篇）。白天的 doc_digest 用别的模型跑过的会被这里的
-  // ai_marker 过滤掉，所以这里只处理"还没人摘要"的，不跟正常批处理和抢。
+  // ai_marker 过滤掉，所以这里只处理"还没人摘要"的，不跟正常批处理抢。
+  // 明确排除微信/账单：那两类占全库 82% 体积，且 Owner 否掉了把它们发给魔搭的方案。
   let docs = [];
   try {
     if (env.DB && env.DB.prepare) {
+      bump(1);
       const rows = await env.DB.prepare(
         "SELECT doc_id, title, substr(content,1,1800) body FROM documents " +
-        "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('账单','微信') " +
+        "WHERE COALESCE(deleted_at,'')='' AND " + digestSkipSql() + " " +
         "AND doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='digest') " +
         "ORDER BY updated DESC LIMIT ?1"
       ).bind(perRun).all();
@@ -205,44 +708,50 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     }
   } catch {}
   let marked = 0;
-  const doCall = (body) => opts.callModel
-    ? opts.callModel(body)
-    : callModel(env, { ...body, maxTokens: body.maxTokens || 60, timeoutMs: 15000, prefer: "modelscope-free", freeOnly: true, task: "ms_quota_drain" });
+  let stages = {};
+  let noWork = false;
 
   if (docs.length) {
-    for (let i = 0; i < docs.length && balance > reserve && calls < perRun; i++) {
+    for (let i = 0; i < docs.length && canSpend(s, 4); i++) {
       const d = docs[i];
       const r = await doCall({ messages: [
         { role: "system", content: "用一句不超过 30 个字的中文概括这份档案在讲什么。只输出那句话，不要引号。" },
         { role: "user", content: ("标题：" + (d.title || "") + "\n" + String(d.body || "")).slice(0, 1600) }
       ], maxTokens: 60, temperature: 0.2 });
-      if (!r || !r.ok || (r.provider && r.provider !== "modelscope")) break; // 不是魔搭就停，绝不拿别的模型凑数
-      calls++;
-      balance -= 1; // 该模型 1 魔粒/次（官方模型页与余额实测一致）
+      if (!isMs(r)) { s.cut = s.cut || "non_modelscope"; break; }
+      s.calls++;
+      s.balance -= 1; // 该模型 1 魔粒/次（官方模型页与余额实测一致）
       const line = String(r.text || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").slice(0, 80);
       if (line && env.KV) {
-        try { await env.KV.put("dq:digest:" + d.doc_id, line, { expirationTtl: 60 * 60 * 24 * 365 }); } catch {}
+        try { bump(1); await env.KV.put("dq:digest:" + d.doc_id, line, { expirationTtl: 60 * 60 * 24 * 365 }); } catch {}
       }
       if (env.DB && env.DB.prepare) {
         try {
+          bump(1);
           await env.DB.prepare("INSERT OR IGNORE INTO ai_marker (doc_id, kind, created_at) VALUES (?1,'digest',?2)")
             .bind(d.doc_id, new Date(now).toISOString()).run();
           marked++;
         } catch {}
       }
     }
+    stages.digest = { pool: docs.length, made: marked };
   } else {
-    // 没有待摘要文档（理论上少见）：用一句固定任务消耗，仍强制魔搭，拿不到魔搭就停。
-    while (balance > reserve && calls < perRun) {
-      const r = await doCall({ messages: [
-        { role: "system", content: "用一句不超过 30 个字的中文回答。只输出那句话。" },
-        { role: "user", content: "请用一句话说明「把当天免费额度用完、避免过期浪费」的意义。" }
-      ], maxTokens: 40, temperature: 0.2 });
-      if (!r || !r.ok || (r.provider && r.provider !== "modelscope")) break;
-      calls++;
-      balance -= 1;
-    }
+    // 摘要池空了（2026-11-19 起天天如此）：改跑只含已派生数据的四段活。
+    // 这里**不再**有"用一句话说明榨干额度的意义"那种固定句——对档案库零收益，纯烧粒。
+    const d = await drainDerived(env, now, day, { doCall, bump, s });
+    marked = d.marked;
+    stages = d.stages;
+    noWork = !d.halted && s.calls === 0;
   }
-  const after = opts.balance !== undefined ? balance : (await readBalance(env));
-  return { ok: true, day, calls, marked, spent: Number.isFinite(after) ? before - after : before - balance, balance_before: before, balance_after: after };
+  if (opts.balance === undefined) bump(1);
+  const after = opts.balance !== undefined ? s.balance : (await readBalance(env));
+  const out = {
+    ok: true, day, calls: s.calls, marked, per_run: perRun,
+    spent: Number.isFinite(after) ? before - after : before - s.balance,
+    balance_before: before, balance_after: after,
+    subreq: s.subreq, cut: s.cut, stages, no_work: noWork
+  };
+  // calls=0 也记一行：那正是"余额已见底/已花干净/没活可干"的证据，不该在台账上隐形。
+  await writeSpendRow(env, day, now, out);
+  return out;
 }

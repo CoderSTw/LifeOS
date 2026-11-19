@@ -48,7 +48,10 @@ function newId() {
 }
 function nowIso() { return new Date().toISOString(); }
 
-function parseJsonArray(text) {
+// 解析/取词工具与预检提示词导出给魔粒榨干（modelscope-daily.js）复用：
+// 夜间那条链跑的是同一套「候选预检」语义，提示词与判分口径必须只有一份，
+// 否则白天判 adopt、夜里判 drop，同一条候选两个结论，人就没法点了。
+export function parseJsonArray(text) {
   const raw = String(text == null ? "" : text).trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
   const a = raw.indexOf("["), b = raw.lastIndexOf("]");
   if (a < 0 || b <= a) return [];
@@ -61,7 +64,7 @@ function parseJsonObject(text) {
   try { return JSON.parse(raw.slice(a, b + 1)); } catch { return null; }
 }
 // 用来做「多方对照」检索的核心词：优先具体人名，否则取最长中文串；限长避免超过 D1 的 50 字节 LIKE 上限。
-function coreToken(value, person) {
+export function coreToken(value, person) {
   const p = String(person || "").trim();
   if (p && p.length >= 2 && p.length <= 12) return p;
   const runs = String(value || "").match(/[一-龥]{2,}/g) || [];
@@ -91,7 +94,16 @@ const TIMELINE_CATS = [
   "健康", "财务", "足迹", "深化档案", "精神世界"
 ];
 // 这些标题字样代表原始流水/逐笔/超长汇总/内部索引：不进候选、不参与年份扫描。
-const TITLE_SKIP = ["清洗版", "逐笔", "每日摘要", "训练总表", "全维度", "多维报告", "补跑", "分析素材", "附录", "SENSITIVE", "_进度"];
+export const TITLE_SKIP = ["清洗版", "逐笔", "每日摘要", "训练总表", "全维度", "多维报告", "补跑", "分析素材", "附录", "SENSITIVE", "_进度"];
+// 回抽候选（proposals）单独一份更宽的黑名单（2026-11-19 Owner 拍板「放宽标题规则」）。
+// 为什么分开：上面那份是给「时间线年份扫描」用的——它 group_concat 整篇正文，
+// 800KB 的微信清洗版进去只会淹掉年份信号，必须继续严格排除。
+// 而回抽候选每篇只读开头 2600 字（清洗版的开头正是"这篇是谁、涉及哪些人、基本信息"，
+// 多维报告/全维度的开头正是结论与关系称谓），恰恰是最该抽的事实。
+// 11-18 实测：旧黑名单把库里剩下 217 篇未抽文档**全部**挡在门外（清洗版 162、多维报告 26、
+// 全维度 14、逐笔 7…），proposals 整天 138 轮 scanned=0，P4「回抽 220 篇」根本无从推进。
+// 放宽后只继续挡「原始流水 / 内部索引 / 敏感标记」这五类，其余已提纯派生文档一律可抽。
+export const PROPOSE_TITLE_SKIP = ["逐笔", "训练总表", "附录", "SENSITIVE", "_进度"];
 function catsIn(cats, alias = "") {
   const p = alias ? alias + "." : "";
   return p + "category IN (" + cats.map((c) => "'" + c + "'").join(",") + ")";
@@ -99,6 +111,10 @@ function catsIn(cats, alias = "") {
 function titleSkipSql(alias = "") {
   const p = alias ? alias + "." : "";
   return TITLE_SKIP.map((t) => p + "title NOT LIKE '%" + t + "%'").join(" AND ");
+}
+export function proposeTitleSkipSql(alias = "") {
+  const p = alias ? alias + "." : "";
+  return PROPOSE_TITLE_SKIP.map((t) => p + "title NOT LIKE '%" + t + "%'").join(" AND ");
 }
 
 
@@ -323,6 +339,16 @@ async function jobIntentHardening(env, ctx) {
     detail: JSON.stringify({ accuracy: acc, tested, total, missed: miss.slice(0, 8), capped, budget_halted: !!ctx.state.halted, complete }) };
 }
 
+// 摘要池的类别黑名单。名单只留这一份，白天批处理与夜间榨干共用（这两处各自写过一遍
+// `NOT IN ('账单','微信')`，再加类别时极易漂移）。
+// 2026-11-19 补 system_status / manual：实测 system_status 36 篇（672 KB）是系统自己写的
+// 运行快照、manual 1 篇是说明书，36 篇全都已被摘要过一轮——那不是他的档案，
+// 摘出来没有任何下游用途，纯烧额度。
+export const DIGEST_SKIP_CATEGORIES = ["账单", "微信", "system_status", "manual"];
+export function digestSkipSql() {
+  return "category NOT IN (" + DIGEST_SKIP_CATEGORIES.map((c) => "'" + c + "'").join(",") + ")";
+}
+
 // 任务四：给最近入库、还没有摘要的 canonical 档案补一句话主题，存 KV（不写库）。
 async function jobDocDigest(env, ctx, limit = 6) {
   // 2026-11-18 修：以前每轮取 18 篇、逐篇 KV.get 探重——18 次子请求全花在"这篇做过没有"上，
@@ -330,7 +356,7 @@ async function jobDocDigest(env, ctx, limit = 6) {
   // （和 propose 同一套），一次查询拿到"还没摘要过的"，每篇只花真正干活的那几次。
   const rows = await env.DB.prepare(
     "SELECT doc_id, title, substr(content,1,2000) body FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' AND category NOT IN ('账单','微信') " +
+    "WHERE COALESCE(deleted_at,'')='' AND " + digestSkipSql() + " " +
     "AND doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='digest') " +
     "ORDER BY updated DESC LIMIT ?1"
   ).bind(limit).all();
@@ -385,11 +411,11 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
   const docs = await env.DB.prepare(
     "SELECT d.doc_id, d.title, d.category, substr(d.content,1,3000) body FROM documents d " +
     "WHERE COALESCE(d.deleted_at,'')='' AND d.canonical=1 AND d.quality_state IN ('verified','canonical') " +
-    "AND " + catsIn(PROPOSE_CATS, "d") + " AND " + titleSkipSql("d") +
+    "AND " + catsIn(PROPOSE_CATS, "d") + " AND " + proposeTitleSkipSql("d") +
     " AND d.doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='propose') " +
     "ORDER BY LENGTH(d.content) DESC LIMIT 25"
   ).all().then((r) => (r && r.results) || []).catch(() => []);
-  let made = 0, scanned = 0, capped = 0, dups = 0;
+  let made = 0, scanned = 0, capped = 0, dups = 0, junked = 0;
   for (const d of docs) {
     if (made >= maxNew) break;
     // 每篇文档后面还跟着 4~5 次查重/对照查询，预算一紧就先收手
@@ -408,6 +434,9 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
     for (const f of parseJsonArray(r.text)) {
       const value = String((f && f.value) || "").trim().replace(/\s+/g, " ").slice(0, 80);
       if (!value || value.length < 4) continue;
+      // 结构上就能判死的连提议都不该提：证件号／时间范围／纯地名／网名人设。
+      // 拦在这里，后面两次查重 + 一次对照统计的子请求全省了。
+      if (junkVerdict(value)) { junked++; continue; }
       const key = (String((f && f.key) || "").trim().slice(0, 120)) || value.slice(0, 12);
       const token = coreToken(value, (f && f.person) || "");
       if (!token || token.length < 2) continue;
@@ -435,7 +464,7 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
     }
   }
   return { status: capped && !made ? "partial" : (made ? "ok" : "skipped"), calls: ctx.state.calls, rows: made,
-    detail: JSON.stringify({ scanned, made, dups, capped }) };
+    detail: JSON.stringify({ scanned, made, dups, junked, capped }) };
 }
 
 // —— 任务 A2：给攒下来的小抄候选做「采纳前预检」——
@@ -444,15 +473,129 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
 // 这里只给每条候选加一句判断（建议采纳 / 存疑 / 建议不要 + 理由 + 分数），写进 audit_json 一列：
 //   · 绝不改 status，绝不自动进 pinned_facts——确认权只在人（红线第 1 条）；
 //   · 判不出来（模型失败/预算用完）就不写，那条留在下一轮重试，不留半成品结论。
-const AUDIT_SYSTEM = [
+export const AUDIT_SYSTEM = [
   "你在帮一个人决定哪些「AI 从他自己档案里抽出来的候选事实」值得写进他的一页小抄。",
   "一页小抄只放长期稳定、他自己随时可能问到的事实（身份、亲属、房产、学历、工作、健康基线这类）。",
   "只输出一个 JSON 对象，不要代码块、不要解释：",
   '{"verdict":"adopt 或 doubt 或 drop","score":0 到 100 的整数,"why":"不超过 20 个字的中文理由"}',
   "adopt = 长期稳定且来源对得上，建议他采纳；doubt = 可能过时、表述含糊或来源单一，建议他先看一眼；",
   "drop = 只是一时状态/情绪/计划/重复内容，不该进小抄。",
+  // 2026-11-19 实测补：旧口径下这些被判成 95~100 分「建议采纳」，他若照计划书"只点前 30 条"，
+  // 小抄会被银行账号、时间范围和聊天碎片污染。这里把反例写死，只影响此后新判的候选，
+  // 已判的 450 条不自动重判（要不要重判由 Owner 决定）。
+  "drop 的典型（这些一律 score ≤20）：纯编号/账号/证件号（如「371700201110000698」）；",
+  "纯时间范围（如「邮件 2017-08-23 ～ 2026-09-07」）；纯地名（如「湖北省武汉市」）；",
+  "聊天里的亲密称呼与性话题；聊天对象的网名人设（如「拾光35岁」）；同事朋友的一次性琐事（谁负责发手册、哪天提到喝酒）。",
   "score 按「值得他花一次点击的程度」给，不是按确信度。绝不新增句子里没有的事实。"
 ].join("\n");
+
+// 把模型回的一句话解析成可写库的预检结论；判不出来返回 null（绝不兜底成 doubt）。
+// 导出给夜间魔粒链复用，保证白天/夜里同一口径。
+export function auditVerdictFrom(text) {
+  const j = parseJsonObject(text) || {};
+  // 结论必须是三种之一，否则算这条没判出来：模型回一句大白话时，
+  // 兜底成 doubt 再写库就等于把"没判出来"变成了"存疑"——下一轮不会再重判，白占一条。
+  const verdict = ["adopt", "doubt", "drop"].includes(String(j.verdict)) ? String(j.verdict) : null;
+  if (!verdict) return null;
+  // 分数缺失时按结论给一个保守默认值，别让列表因为一个没回分的模型而排不动
+  const fallback = verdict === "adopt" ? 70 : verdict === "drop" ? 20 : 45;
+  const raw = Number(j.score);
+  const score = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : fallback;
+  const why = String(j.why || "").replace(/\s+/g, " ").slice(0, 40);
+  return { verdict, score, why };
+}
+
+// —————————————————— 确定性垃圾识别（0 模型）
+// 为什么要它：预检打分最高的那批"值得写进一页小抄"实测全是非事实——
+// 95 分「371700201110000698」（证件号）、95 分「邮件 2017-08-23 ～ 2026-09-07」（时间范围）、
+// 90 分「湖北省武汉市」（纯地名）、100 分「拾光35岁」（聊天对象的网名人设）。
+// 这四类有共同点：**结构上就能认出来**，不需要理解语义。让模型判它们，既烧魔粒又判不准。
+// 只收录结构极稳的四类；亲密称呼/性话题这类要靠语境，绝不放进确定性规则——
+// 误伤他一条真实事实的代价，远大于漏掉一条垃圾。
+export function junkVerdict(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const bare = raw.replace(/[\s\-_/.,:;、，。：（）()\[\]【】~～—–至到第页]/g, "");
+  const digits = (bare.match(/\d/g) || []).length;
+  const cjk = (bare.match(/[\u4e00-\u9fa5]/g) || []).length;
+  // ① 纯编号／账号／证件号：整条一个汉字都没有。
+  //    阈值踩过坑：早先允许"最多 2 个汉字"，结果把「2014-06-05 打钱 500」
+  //    「2016-08首台iPhone」「2026-02-09注册Soundslice」三条真事实误判成垃圾——
+  //    中文事件常常只带两个动词字。宁可漏判交给模型，不可误伤。
+  if (digits >= 6 && cjk === 0) return { verdict: "drop", score: 5, why: "纯编号，不是事实" };
+  // ② 纯时间范围：整条就是"某日期 ～ 某日期"，顶多前面挂个容器名、后面挂个计数。
+  //    这种是"某个文件夹里有多少封邮件"的元数据，不是他人生里的一件事。
+  const D = "(?:(?:19|20)\\d{2}(?:\\s*[-/.年]\\s*\\d{1,2})?(?:\\s*[-/.月]\\s*\\d{1,2})?\\s*[日号]?)";
+  const RANGE = new RegExp(
+    "^(?:(?:邮件|照片|截图|记录|聊天|文件夹)?\\s*)?" + D +
+    "\\s*[~～\\-—–至到]+\\s*(?:" + D + "|至今|现在?)" +
+    "\\s*(?:共\\s*\\d+\\s*[封条张次页]?|更新|活跃|发布|归档)?\\s*$"
+  );
+  if (RANGE.test(raw)) return { verdict: "drop", score: 5, why: "纯时间范围，不是事实" };
+  // ③ 纯行政区划：整条就是一个"省/市/区/县/镇/乡/村"结尾的地名，短到装不下一个谓语。
+  //    刻意不含"湾/港/园"这类他真用来自称地名的后缀（金色港湾是有效信息，不能误伤）。
+  if (raw.length <= 10 && /^(全国|全省)?[\u4e00-\u9fa5]{1,6}(省|市|区|县|镇|乡|村)$/.test(raw)) {
+    return { verdict: "drop", score: 10, why: "纯地名，不是事实" };
+  }
+  // ④ 网名人设：「拾光35岁」「Lea真实94年」——名字 + 年龄/出生年，是聊天对象的自我包装，
+  //    不是他本人可写进小抄的事实。
+  if (/^[\u4e00-\u9fa5A-Za-z0-9_]{1,8}(真实)?(19|20)?\d{2}\s*年(份?)?$/.test(raw)
+    || /^[\u4e00-\u9fa5A-Za-z0-9_]{1,8}\d{1,3}\s*岁$/.test(raw)) {
+    return { verdict: "drop", score: 10, why: "网名/人设，不是他的事实" };
+  }
+  return null;
+}
+
+// —————————————————— 本人叙事 / 人物层抽取（夜间第五段用）
+// 为什么开这一段：实测竹笛在档案里命中 100 篇、赵鑫 58 篇、金色港湾 57 篇、大二 26 篇，
+// 而一页小抄里 0 条、lifeos_person 0 行 —— 他自己的事在最值钱的那层是空的，
+// 反倒是 436 条"谁负责发学员手册"在排队。这也是唯一能把每天 250 粒真花出去的方向。
+// 主题表只留一份：夜间榨干与手机端说明都读这里。
+export const NARRATIVE_TOPICS = ["竹笛", "赵鑫", "金色港湾", "大二", "买房", "王齐铭"];
+
+export const NARRATIVE_SYSTEM = [
+  "你在从一个人的中文档案片段里，抽「关于他自己的事」，用来补人物表和时间线。",
+  "只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",
+  '{"kind":"person" 或 "event","name":"人物名（kind=person 时必填，其他情况空串）",',
+  '"relation":"他与此人的关系，只写原文明写的（同学/女朋友/老师/同事…），没写就空串",',
+  '"title":"一句话事件标题，≤30 字（kind=event 时必填）",',
+  '"date":"原文明写的日期，YYYY-MM-DD 或 YYYY-MM 或 YYYY；没写就空串，绝不推测",',
+  '"quote":"支撑这条的原话，必须从给定正文里逐字摘抄",',
+  '"note":"一句话补充，没有就空串"}',
+  "铁律：",
+  "1) quote 必须能在给定正文里原样找到，找不到这条就别输出。",
+  "2) 绝不新增原文里没有的时间、人物、关系、因果。",
+  "3) 只要他自己的事；同事朋友之间的琐碎分工（谁发手册、谁订设备）不要。",
+  "4) 没有可抽的就返回 []。"
+].join("\n");
+
+// 外部/弱模型产条目回原文比对：2026-11-06 千问那次定下的铁律，这里复用同一套校验。
+// 返回通过校验的条目（附命中的那份正文），一条都不放过就一个字都不写库。
+export function verifyNarrativeItems(items, docs) {
+  const out = [];
+  const bodies = (docs || []).map((d) => ({ id: String(d.doc_id || ""), title: String(d.title || ""), category: String(d.category || ""), body: String(d.body || "") }));
+  for (const it of Array.isArray(items) ? items : []) {
+    const quote = String((it && it.quote) || "").replace(/\s+/g, " ").trim();
+    const kind = it && it.kind === "person" ? "person" : (it && it.kind === "event" ? "event" : null);
+    if (!kind || quote.length < 4) continue;
+    const src = bodies.find((b) => String(b.body).replace(/\s+/g, " ").indexOf(quote) >= 0);
+    if (!src) continue;                       // 摘不出原话＝这条没有出处，丢
+    if (kind === "person" && !String(it.name || "").trim()) continue;
+    if (kind === "event" && !String(it.title || "").trim()) continue;
+    const date = /^(\d{4})(-(\d{2}))?(-(\d{2}))?$/.test(String(it.date || "").trim()) ? String(it.date).trim() : "";
+    out.push({
+      kind,
+      name: String(it.name || "").trim().slice(0, 40),
+      relation: String(it.relation || "").trim().slice(0, 40),
+      title: String(it.title || "").trim().slice(0, 80),
+      date,
+      quote: quote.slice(0, 300),
+      note: String(it.note || "").trim().slice(0, 120),
+      doc_id: src.id, doc_title: src.title, doc_category: src.category
+    });
+  }
+  return out;
+}
 
 // 一轮约 40 条子请求，候选预检判一条 ≈4 次（1 次上游 + 1 行用量台账 + 1 次健康度 KV + 1 次结论写库）。
 // 实测过两种偏科都不行：预检排在轮转里，前面几件"今天已做完"的事白吃 35 条，它每轮只能判 1–2 条，
@@ -469,9 +612,20 @@ async function jobProposalAudit(env, ctx, perTick = 10) {
     "SELECT id, fact_key, value, sources, evidence_json FROM pinned_proposal " +
     "WHERE status='pending' AND audit_json IS NULL ORDER BY id ASC LIMIT ?1"
   ).bind(take).all().then((r) => (r && r.results) || []).catch(() => []);
-  let audited = 0, capped = 0, failed = 0;
+  let audited = 0, capped = 0, failed = 0, byRule = 0;
   for (const p of rows) {
     if (ctx.state.halted) { capped++; break; }   // 子请求预算用完：剩下的下一条都不判
+    // 结构上就能判死的先判掉：证件号／时间范围／纯地名／网名人设这四类用正则就能抓住，
+    // 不配占用一次模型调用。省下的既是魔粒也是子请求。
+    const j0 = junkVerdict(p.value);
+    if (j0) {
+      try {
+        await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+          .bind(JSON.stringify(Object.assign({}, j0, { at: nowIso(), by: "rule" })), p.id).run();
+        audited++; byRule++;
+      } catch { failed++; }
+      continue;
+    }
     let srcs = [];
     try { const j = JSON.parse(String(p.evidence_json || "[]")); if (Array.isArray(j)) srcs = j; } catch {}
     const r = await ctx.call(env, {
@@ -487,19 +641,11 @@ async function jobProposalAudit(env, ctx, perTick = 10) {
       maxTokens: 120, temperature: 0, timeoutMs: 15000, role: "small", task: "audit"
     });
     if (!r || !r.ok) { if (r && r.over_limit) capped++; failed++; continue; }
-    const j = parseJsonObject(r.text) || {};
-    // 结论必须是三种之一，否则算这条没判出来：模型回一句大白话时，
-    // 兜底成 doubt 再写库就等于把"没判出来"变成了"存疑"——下一轮不会再重判，白占一条。
-    const verdict = ["adopt", "doubt", "drop"].includes(String(j.verdict)) ? String(j.verdict) : null;
-    if (!verdict) { failed++; continue; }
-    // 分数缺失时按结论给一个保守默认值，别让列表因为一个没回分的模型而排不动
-    const fallback = verdict === "adopt" ? 70 : verdict === "drop" ? 20 : 45;
-    const raw = Number(j.score);
-    const score = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : fallback;
-    const why = String(j.why || "").replace(/\s+/g, " ").slice(0, 40);
+    const v = auditVerdictFrom(r.text);
+    if (!v) { failed++; continue; }
     try {
       await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
-        .bind(JSON.stringify({ verdict, score, why, at: nowIso() }), p.id).run();
+        .bind(JSON.stringify({ ...v, at: nowIso() }), p.id).run();
       audited++;
     } catch { failed++; }
   }
@@ -507,7 +653,7 @@ async function jobProposalAudit(env, ctx, perTick = 10) {
   // budget_cut：这轮是"还有没判完的候选"就收手的（不是判完了）。预检本身每轮先跑、不占游标，
   // 这个标记主要给台账和面板看：它回答"为什么这轮只判了 6 条"——是预算切出来的量，不是模型挂了。
   return { status, calls: ctx.state.calls, rows: audited, budget_cut: capped > 0,
-    detail: JSON.stringify({ scanned: rows.length, audited, failed, capped }) };
+    detail: JSON.stringify({ scanned: rows.length, audited, failed, capped, by_rule: byRule }) };
 }
 
 // —— 任务 B：补全人生时间线。算已知年份锚点→找缺口→让模型写成好回答的提问 ——
@@ -852,6 +998,29 @@ export async function dailyOverview(env, opts = {}) {
   // 上一轮批量跑到哪、为什么没跑完：面板要能回答"是不是又被打断了"。
   let batchLast = null;
   try { batchLast = env.KV ? await env.KV.get("dq:batch:last", "json") : null; } catch {}
+  // 夜间五段活的产出：原先只写 KV，手机上看不见＝跑了等于没跑。
+  // 这里只回"建议"，不含任何已生效的改动；小抄与候选状态一律要他自己点。
+  let drainFindings = null;
+  try {
+    if (env.KV) {
+      const [fh, pm, im, nc, ev] = await Promise.all([
+        env.KV.get("dq:fact-health:" + day, "json"),
+        env.KV.get("dq:prop-merge:" + day, "json"),
+        env.KV.get("dq:intent-ms:" + day, "json"),
+        env.KV.get(NARRATIVE_CURSOR, "json"),
+        env.KV.get(DERIVED_LOCK + "narrative:" + day, "json")
+      ]);
+      if (fh || pm || im || nc) {
+        drainFindings = {
+          day,
+          fact_health: fh && Array.isArray(fh.findings) ? { n: fh.findings.length, findings: fh.findings.slice(0, 12) } : null,
+          prop_merge: pm && Array.isArray(pm.groups) ? { n: pm.groups.length, groups: pm.groups.slice(0, 10) } : null,
+          intent_ms: im || null,
+          narrative: { cursor: Number((nc && nc.i) || 0), topics: NARRATIVE_TOPICS.length, done: !!(ev && ev.done) }
+        };
+      }
+    }
+  } catch {}
 
   // 模型调用顺序：直接用 Router 的真实链（FREE_CHAIN），而不是额度计划的质量排序。
   // 这样看板展示的才和"实际先调谁"一致；额度数字从 plan.models 按 key 对应补上。
@@ -926,6 +1095,7 @@ export async function dailyOverview(env, opts = {}) {
     // 当前在冷却里的通道（键 → 截止时刻）：面板据此解释"为什么这一轮不是它先答"。
     cooling: coolingMap,
     batch_last: batchLast,
+    drain_findings: drainFindings,
     recommendations: plan.recommendations,
     time_slots: plan.time_slots,
     jobs,

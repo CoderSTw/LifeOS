@@ -9,12 +9,16 @@ import {
 const spec = JSON.parse(fs.readFileSync("tests/fixtures/retrieval_eval.json", "utf8"));
 const dailySpec = JSON.parse(fs.readFileSync("tests/fixtures/retrieval_daily.json", "utf8"));
 
-test("评测集是 40 问、5 类各 8 题", () => {
-  assert.equal(spec.cases.length, 40);
+test("评测集不少于 40 问、5 类各不少于 8 题（只许加不许减）", () => {
+  // 2026-11-19：原断言是"正好 40 / 每类正好 8"。这道守卫的目的写在文件头——
+  // 防止被悄悄删题/放水，而不是禁止扩容。当天把 Owner 有独立证据的真实问句
+  // （聊聊我学竹笛那段时间 / 我想起大二那天特别热 / 我和赵鑫在一起几年了）加了进来，
+  // 题数变 43。改成下界后：删题、放水照样挡得住，加题不再需要顺手改守卫。
+  assert.ok(spec.cases.length >= 40, "评测集被删题：" + spec.cases.length + " < 40");
   const counts = {};
   for (const c of spec.cases) counts[c.category] = (counts[c.category] || 0) + 1;
   assert.deepEqual(Object.keys(spec.categories).sort(), Object.keys(counts).sort());
-  for (const [cat, n] of Object.entries(counts)) assert.equal(n, 8, cat + " 应为 8 题");
+  for (const [cat, n] of Object.entries(counts)) assert.ok(n >= 8, cat + " 不该少于 8 题，实得 " + n);
 });
 
 test("每题都有唯一 id、问句和至少一个期望来源词", () => {

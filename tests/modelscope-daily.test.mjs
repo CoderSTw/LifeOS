@@ -19,7 +19,59 @@ function memKv() {
 }
 const cookieEnv = (extra = {}) => ({ MODELSCOPE_SESSION_COOKIE: "ms-" + "a".repeat(32), MODELSCOPE_API_KEY: "ms-" + "b".repeat(32), ...extra });
 const NOW = Date.parse("2026-11-18T10:00:00Z"); // 北京 18:00
+const NIGHT = Date.parse("2026-11-18T13:00:00Z"); // 北京 21:00
+const DAY = "2026-11-18";
 const ledger = (records) => ({ success: true, data: { records, total: records.length } });
+
+// 按 SQL 形状分派的内存库：只回桩数据，绝不连生产。writes 记下每一次 bind（含读），
+// 断言时按 SQL 过滤即可分辨"写了什么"和"只是读了一下"。
+function fakeDb(t = {}) {
+  const writes = [];
+  const DB = {
+    prepare(sql) {
+      const stmt = {
+        bind(...xs) { writes.push({ sql, xs }); return stmt; },
+        async run() { return { success: true }; },
+        async first() {
+          if (/FROM lifeos_(person|event)/.test(sql) && t.exists) return t.exists[0] || null;
+          return null;
+        },
+        async all() {
+          if (/instr\(content/.test(sql)) return { results: t.narrDocs || [] };
+          if (/FROM documents/.test(sql)) return { results: t.docs || [] };
+          if (/FROM pinned_facts/.test(sql)) return { results: t.facts || [] };
+          if (/audit_json IS NULL/.test(sql)) return { results: t.unaudited || [] };
+          if (/FROM pinned_proposal/.test(sql)) return { results: t.pending || [] };
+          if (/FROM lifeos_(person|event)/.test(sql)) return { results: t.exists || [] };
+          return { results: [] };
+        }
+      };
+      return stmt;
+    }
+  };
+  return { DB, writes };
+}
+const proposals = (n) => Array.from({ length: n }, (_, i) => ({
+  id: i + 1, fact_key: "别名" + (i + 1), value: "候选事实第" + (i + 1) + "条", sources: 2, evidence_json: "[]"
+}));
+// 按系统提示词分派的模型桩：一次测试里四段活各有各的回答
+function msStub(handlers = {}) {
+  const seen = [];
+  const fn = async (body) => {
+    const sys = String((body.messages && body.messages[0] && body.messages[0].content) || "");
+    const user = String((body.messages && body.messages[1] && body.messages[1].content) || "");
+    seen.push({ sys, user });
+    const ms = (text) => ({ ok: true, provider: "modelscope", text });
+    if (/值得写进他的一页小抄/.test(sys)) return ms(handlers.audit ? handlers.audit(user) : '{"verdict":"adopt","score":80,"why":"长期稳定"}');
+    if (/做体检/.test(sys)) return ms(handlers.health ? handlers.health(user) : "[]");
+    if (/可能是同一件事的不同说法/.test(sys)) return ms(handlers.merge ? handlers.merge(user) : "[]");
+    if (/概括这份档案/.test(sys)) return ms(handlers.digest ? handlers.digest(user) : "一句话摘要");
+    if (/用来补人物表和时间线/.test(sys)) return ms(handlers.narrative ? handlers.narrative(user) : "[]");
+    return ms(handlers.classify ? handlers.classify(user) : '{"intent":"ask","keywords":["测试"]}');
+  };
+  fn.seen = seen;
+  return fn;
+}
 
 try {
   await t("没配 Cookie 直接拒绝，不发请求", async () => {
@@ -83,12 +135,63 @@ try {
     }
   });
 
-  await t("花完：北京 22:00 之前跳过", async () => {
-    const out = await spendRemainder(cookieEnv(), Date.parse("2026-11-18T13:00:00Z")); // 北京 21:00
-    assert.equal(out.skipped, "before_22"); assert.equal(out.calls, 0);
+  await t("花完：北京 21:00 之前跳过（2026-11-19 起点从 22:00 提前到 21:00）", async () => {
+    const out = await spendRemainder(cookieEnv(), Date.parse("2026-11-18T12:00:00Z")); // 北京 20:00
+    assert.equal(out.skipped, "before_21"); assert.equal(out.calls, 0);
   });
 
-  await t("花完：22 点后、签到未成功就不花；只走魔搭，非魔搭立刻停", async () => {
+  await t("花完：北京 21:00 整就该开跑，不再被门禁挡掉", async () => {
+    const { KV } = memKv();
+    const out = await spendRemainder(cookieEnv({ KV }), Date.parse("2026-11-18T13:00:00Z"), { // 北京 21:00
+      force: true, balance: 4, reserve: 0, spendPerRun: 2,
+      callModel: async () => ({ ok: true, provider: "modelscope", text: "摘要" })
+    });
+    assert.equal(out.skipped, undefined, "21:00 不该再回 before_21");
+    assert.equal(out.calls, 2);
+  });
+
+  await t("花完：单轮上限 30（默认也是 30），传更大也压回 30", async () => {
+    const { KV } = memKv();
+    const { DB } = fakeDb({ unaudited: proposals(40) });
+    let called = 0;
+    const stub = msStub();
+    // subreqCap 放大是为了单独验"单轮上限"这一条；真实天花板另有专项测试
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 500, reserve: 0, spendPerRun: 99, subreqCap: 4000,
+      callModel: async (b) => { called++; return stub(b); }
+    });
+    assert.equal(out.calls, 30, "单轮最多 30 次");
+    assert.equal(called, 30);
+    assert.equal(out.cut, "per_run", "停下来的原因要如实记成单轮上限");
+    const dflt = await spendRemainder(cookieEnv({ KV: memKv().KV, DB: fakeDb({ unaudited: proposals(40) }).DB }), NIGHT, {
+      force: true, balance: 500, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    assert.equal(dflt.calls, 30, "不传 spendPerRun 时默认 30");
+  });
+
+  await t("花完：每轮留一行 modelscope_spend 台账，余额/花掉几粒可核验", async () => {
+    const { KV } = memKv();
+    const rows = [];
+    const env = cookieEnv({ KV, DB: { prepare(sql) { return {
+      bind(...xs) { rows.push({ sql, xs }); return this; },
+      async run() { return { success: true }; },
+      async all() { return { results: [] }; }
+    }; } } });
+    const out = await spendRemainder(env, Date.parse("2026-11-18T13:00:00Z"), {
+      force: true, balance: 5, reserve: 0, spendPerRun: 3,
+      callModel: async () => ({ ok: true, provider: "modelscope", text: "摘要" })
+    });
+    assert.equal(out.calls, 3);
+    const spendRows = rows.filter((r) => /modelscope_spend/.test(r.sql));
+    assert.equal(spendRows.length, 1, "一轮一行台账");
+    const detail = JSON.parse(spendRows[0].xs[5]);
+    assert.equal(detail.spent, 3);
+    assert.equal(detail.balance_before, 5);
+    assert.equal(detail.balance_after, 2);
+    assert.equal(spendRows[0].xs[3], 3, "calls 列要写真实次数");
+  });
+
+  await t("花完：21 点后、签到未成功就不花；只走魔搭，非魔搭立刻停", async () => {
     const night = Date.parse("2026-11-18T15:00:00Z"); // 北京 23:00
     // 签到失败（无 Cookie）→ 不花
     const skip = await spendRemainder({}, night, {
@@ -118,6 +221,249 @@ try {
     assert.equal(out.calls, 3, "perRun=3 就只跑 3 次");
     assert.equal(out.spent, 3, "每次 1 魔粒，共花 3");
     assert.equal(called, 3);
+  });
+
+  // —— 2026-11-19「第二条」：摘要池空了改跑已派生数据的活 ——
+  await t("榨干：摘要池空了绝不烧「榨干额度的意义」空句，也绝不捞微信/账单正文", async () => {
+    const { KV } = memKv();
+    const { DB, writes } = fakeDb({ unaudited: proposals(2) });
+    const stub = msStub();
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 20, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    assert.ok(out.calls > 0);
+    assert.ok(!stub.seen.some((x) => /避免过期浪费/.test(x.user) || /榨干/.test(x.sys)), "固定空句必须彻底删掉");
+    const docSql = writes.find((w) => /FROM documents/.test(w.sql));
+    assert.ok(docSql, "还是要先看一眼摘要池");
+    assert.ok(/微信/.test(docSql.sql) && /账单/.test(docSql.sql), "微信/账单原文绝不发给魔搭");
+    assert.ok(/system_status/.test(docSql.sql) && /manual/.test(docSql.sql), "内部快照/说明书不进摘要池");
+    assert.ok(!writes.some((w) => /UPDATE documents|DELETE FROM documents/.test(w.sql)), "档案只读");
+  });
+
+  await t("榨干①：夜里就地预检未判候选，只写 audit_json，绝不改 status", async () => {
+    const { KV } = memKv();
+    const { DB, writes } = fakeDb({ unaudited: proposals(3) });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 20, reserve: 0, subreqCap: 4000, callModel: msStub()
+    });
+    assert.equal(out.stages.audit.audited, 3);
+    assert.equal(out.marked, 3, "写库条数要进台账 rows_written");
+    const ups = writes.filter((w) => /UPDATE pinned_proposal SET audit_json/.test(w.sql));
+    assert.equal(ups.length, 3);
+    assert.equal(JSON.parse(ups[0].xs[0]).verdict, "adopt");
+    assert.ok(!writes.some((w) => /SET status|UPDATE pinned_facts|INSERT INTO pinned_facts/.test(w.sql)), "确认权只在人，绝不自动采纳");
+  });
+
+  await t("榨干①：模型回大白话＝没判出来，不写库、不兜底成 doubt", async () => {
+    const { KV } = memKv();
+    const { DB, writes } = fakeDb({ unaudited: proposals(2) });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 20, reserve: 0, subreqCap: 4000,
+      callModel: msStub({ audit: () => "这条我觉得挺好的，你看着办" })
+    });
+    assert.equal(out.stages.audit.audited, 0);
+    assert.equal(writes.filter((w) => /UPDATE pinned_proposal/.test(w.sql)).length, 0);
+  });
+
+  await t("榨干②：小抄体检只产出建议写 KV，编造的 key 丢弃，绝不动 pinned_facts", async () => {
+    const { KV, store } = memKv();
+    const facts = [
+      { fact_key: "出生|生日|生于", value: "你生于 1995-08-11" },
+      { fact_key: "出生日期|生日", value: "1995年8月11日出生" }
+    ];
+    const { DB, writes } = fakeDb({ facts });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 20, reserve: 0, subreqCap: 4000,
+      callModel: msStub({ health: () => JSON.stringify([
+        { key: "出生|生日|生于", issue: "duplicate", why: "与另一条同一天", merge_to: "出生日期|生日" },
+        { key: "出生日期|生日", issue: "duplicate", why: "重复挂载", merge_to: "出生|生日|生于" },
+        { key: "我编造的键", issue: "conflict", why: "不存在" },
+        { key: "出生|生日|生于", issue: "胡说", why: "非法 issue" }
+      ]) })
+    });
+    assert.equal(out.stages.fact_health.findings, 2, "编造 key 与非法 issue 必须丢掉");
+    const saved = JSON.parse(store.get("dq:fact-health:" + DAY));
+    assert.equal(saved.findings.length, 2);
+    assert.equal(saved.findings[0].issue, "duplicate");
+    assert.ok(!writes.some((w) => /pinned_facts/.test(w.sql) && /UPDATE|DELETE|INSERT/.test(w.sql)), "体检绝不下架/改写小抄");
+  });
+
+  await t("榨干③：候选归并分两档——同文不花模型，疑似同事才问魔搭；编造 id 丢弃", async () => {
+    const { KV, store } = memKv();
+    const pending = [
+      { id: 1, fact_key: "出生|生日|生于", value: "出生日期是一九九五年八月十一日", audit_json: '{"verdict":"adopt","score":80}' },
+      { id: 2, fact_key: "出生日期|生日", value: "他的出生日期是一九九五年八月十一", audit_json: null },
+      { id: 3, fact_key: "买房|房产", value: "2019 年在武汉购房", audit_json: '{"verdict":"adopt","score":60}' },
+      { id: 4, fact_key: "购房|房产", value: "2019年在武汉购房", audit_json: null },
+      { id: 5, fact_key: "职业|工作", value: "匡晓亮是音乐教育系毕业的声乐高级教师", audit_json: null },
+      { id: 6, fact_key: "职业|工作", value: "文化宫于娜负责开班准备和学员手册发放", audit_json: null }
+    ];
+    const { DB, writes } = fakeDb({ pending });
+    const stub = msStub({ merge: () => JSON.stringify([
+      { ids: [1, 2], keep: 1, why: "同一天生日" },
+      { ids: [1, 99], keep: 99, why: "编造的 id" }
+    ]) });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 60, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    const pm = out.stages.prop_merge;
+    assert.equal(pm.exact_groups, 1, "3/4 正文同文，确定性可判");
+    assert.equal(pm.clusters, 1, "5/6 别名同为职业但正文毫不相干，不该成簇白烧魔粒");
+    assert.equal(pm.groups, 2);
+    const mergeCalls = stub.seen.filter((x) => /可能是同一件事的不同说法/.test(x.sys));
+    assert.equal(mergeCalls.length, 1, "同文那一档一次模型都不该花");
+    assert.ok(!/匡晓亮/.test(mergeCalls[0].user), "不相干的两条不该被送去问模型");
+    const saved = JSON.parse(store.get("dq:prop-merge:" + DAY));
+    const auto = saved.groups.find((g) => g.auto);
+    assert.deepEqual(auto.ids, [3, 4]);
+    assert.equal(auto.keep, 3, "保留预检分数高的那条");
+    const judged = saved.groups.find((g) => !g.auto);
+    assert.deepEqual(judged.ids, [1, 2]);
+    assert.equal(judged.keep, 1);
+    assert.ok(!writes.some((w) => /UPDATE pinned_proposal|DELETE FROM pinned_proposal/.test(w.sql)), "归并只是建议，绝不自动执行");
+  });
+
+  await t("榨干④：意图复核魔搭对照真跑 20 条样本（绕开缓存），结果落 KV", async () => {
+    const { KV, store } = memKv();
+    const { DB } = fakeDb({});
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 60, reserve: 0, subreqCap: 4000, callModel: msStub()
+    });
+    assert.equal(out.stages.intent_ms.tested, 20, "样本集就是 20 条，不是计划书写的 40+");
+    assert.equal(out.stages.intent_ms.model_n, 20, "必须真打魔搭，不能吃白天别的模型的缓存结论");
+    assert.equal(out.stages.intent_ms.complete, true);
+    const saved = JSON.parse(store.get("dq:intent-ms:" + DAY));
+    assert.equal(saved.n, 20);
+    assert.ok(Number.isFinite(saved.acc));
+  });
+
+  await t("榨干：子请求天花板先到就收手，cut/subreq/stages 全写进台账", async () => {
+    const { KV } = memKv();
+    const { DB, writes } = fakeDb({ unaudited: proposals(40) });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 500, reserve: 0, callModel: msStub()   // 不传 subreqCap，用生产默认 28
+    });
+    assert.ok(out.calls > 0 && out.calls < 30, "默认天花板下不可能真跑满 30");
+    assert.equal(out.cut, "subrequest_cap");
+    assert.ok(out.subreq <= 28, "记账不能超上限");
+    const row = writes.filter((w) => /modelscope_spend/.test(w.sql)).pop();
+    const detail = JSON.parse(row.xs[5]);
+    assert.equal(detail.cut, "subrequest_cap");
+    assert.ok(detail.subreq > 0);
+    assert.ok(detail.stages && detail.stages.audit, "各阶段干了多少要能看见");
+  });
+
+  await t("榨干：四段活都没得干就如实记 no_work，一次模型都不烧", async () => {
+    const { KV, store } = memKv();
+    for (const stage of ["fact-health", "prop-merge", "intent"]) {
+      store.set("dq:ms:derived:" + stage + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
+    }
+    const { DB, writes } = fakeDb({});
+    const stub = msStub();
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 200, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    assert.equal(out.calls, 0);
+    assert.equal(out.no_work, true);
+    assert.equal(stub.seen.length, 0, "没活干就不该烧粒，更不该烧空句");
+    assert.equal(writes.filter((w) => /modelscope_spend/.test(w.sql)).length, 1, "calls=0 也要留证据");
+  });
+
+  await t("榨干：日锁生效，同一天第二轮不重复体检/归并/复核", async () => {
+    const { KV } = memKv();
+    const facts = [{ fact_key: "出生|生日", value: "1995-08-11" }];
+    const pending = [
+      { id: 1, fact_key: "生日|出生", value: "出生日期是一九九五年八月十一日", audit_json: null },
+      { id: 2, fact_key: "出生日期|生日", value: "他的出生日期是一九九五年八月十一", audit_json: null }
+    ];
+    const env = cookieEnv({ KV, DB: fakeDb({ facts, pending }).DB });
+    const stub = msStub();
+    const first = await spendRemainder(env, NIGHT, { force: true, balance: 200, reserve: 0, subreqCap: 4000, callModel: stub });
+    assert.ok(first.calls >= 22, "第一轮把三段活都干完");
+    const before = stub.seen.length;
+    const second = await spendRemainder(env, NIGHT, { force: true, balance: 200, reserve: 0, subreqCap: 4000, callModel: stub });
+    assert.equal(second.calls, 0);
+    assert.equal(second.no_work, true);
+    assert.equal(stub.seen.length, before, "第二轮一次模型都不该再打");
+  });
+
+  await t("榨干⑤：本人叙事只读提纯层，quote 回不了原文就整条丢，入库一律 pending", async () => {
+    const { KV, store } = memKv();
+    // 让前四段先靠日锁空转，单独验第五段
+    for (const st of ["fact-health", "prop-merge", "intent"]) {
+      store.set("dq:ms:derived:" + st + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
+    }
+    const narrDocs = [{
+      doc_id: "d1", title: "竹笛学习经历梳理", category: "分析报告",
+      body: "2019 年 3 月他跟赵鑫在金色港湾一起练竹笛，那段日子是他艺考前后最投入的时期。"
+    }];
+    const { DB, writes } = fakeDb({ narrDocs });
+    const stub = msStub({ narrative: () => JSON.stringify([
+      { kind: "person", name: "赵鑫", relation: "女朋友", title: "", date: "",
+        quote: "他跟赵鑫在金色港湾一起练竹笛", note: "" },
+      { kind: "event", name: "", title: "2019 年与赵鑫合练竹笛", date: "2019-03",
+        quote: "那段日子是他艺考前后最投入的时期", note: "" },
+      { kind: "event", name: "", title: "2018 年考上音乐学院", date: "2018",
+        quote: "2018 年他以专业第二考入音乐学院", note: "编的" }
+    ]) });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 60, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    const st = out.stages.narrative;
+    assert.equal(st.topic, "竹笛", "一轮只啃一个主题");
+    assert.equal(st.raw, 3);
+    assert.equal(st.dropped, 1, "摘不出原话的那条必须丢掉，一个字都不写库");
+    assert.equal(st.persons, 1); assert.equal(st.events, 1);
+    const nq = writes.find((w) => /instr\(content/.test(w.sql));
+    assert.ok(nq, "第五段确实去捞了正文窗口");
+    assert.ok(/canonical=1/.test(nq.sql) && /quality_state/.test(nq.sql), "只读 canonical 提纯层");
+    assert.ok(/微信/.test(nq.sql) && /账单/.test(nq.sql), "微信/账单原文绝不发给魔搭");
+    assert.ok(/substr\(content, max\(instr\(content/.test(nq.sql), "只取关键词附近窗口，不发整篇");
+    const pIns = writes.find((w) => /INSERT INTO lifeos_person/.test(w.sql));
+    const eIns = writes.find((w) => /INSERT INTO lifeos_event/.test(w.sql));
+    assert.ok(pIns && eIns, "人物与事件各插一条候选");
+    assert.ok(/'candidate','pending'/.test(pIns.sql), "人物只能进候选态，不许 active");
+    assert.ok(/'draft','夜间叙事抽取（AI）','low'/.test(eIns.sql), "事件必须标 draft + 出处 provenance");
+    assert.deepEqual(JSON.parse(pIns.xs.find((x) => /^\[/.test(String(x)))).map((x) => x.doc_id), ["d1"], "必须带出处 doc_id");
+    assert.ok(!writes.some((w) => /pinned_facts/.test(w.sql)), "绝不碰小抄");
+    assert.equal(JSON.parse(store.get("dq:ms:topic-cursor")).i, 1, "游标要前进，否则会卡在第 0 个主题白烧");
+  });
+
+  await t("榨干⑤：已存在的人物/事件不重复插，游标照样前进", async () => {
+    const { KV, store } = memKv();
+    for (const s2 of ["fact-health", "prop-merge", "intent"]) {
+      store.set("dq:ms:derived:" + s2 + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
+    }
+    const narrDocs = [{ doc_id: "d1", title: "T", category: "分析报告", body: "他跟赵鑫在金色港湾一起练竹笛。" }];
+    const { DB, writes } = fakeDb({ narrDocs, exists: [{ per_id: "PER-old", event_id: "EVT-old" }] });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 60, reserve: 0, subreqCap: 4000,
+      callModel: msStub({ narrative: () => JSON.stringify([
+        { kind: "person", name: "赵鑫", quote: "他跟赵鑫在金色港湾一起练竹笛" },
+        { kind: "event", title: "合练竹笛", quote: "他跟赵鑫在金色港湾一起练竹笛" }
+      ]) })
+    });
+    const st = out.stages.narrative;
+    assert.equal(st.dup, 2, "查得到就不该造第二条");
+    assert.equal(st.persons, 0); assert.equal(st.events, 0);
+    assert.ok(!writes.some((w) => /INSERT INTO lifeos_(person|event)/.test(w.sql)));
+    assert.equal(st.cursor, 1);
+  });
+
+  await t("榨干⑤：模型回大白话（不是 JSON）不写库、不崩", async () => {
+    const { KV, store } = memKv();
+    for (const s2 of ["fact-health", "prop-merge", "intent"]) {
+      store.set("dq:ms:derived:" + s2 + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
+    }
+    const narrDocs = [{ doc_id: "d1", title: "T", category: "分析报告", body: "他跟赵鑫在金色港湾一起练竹笛。" }];
+    const { DB, writes } = fakeDb({ narrDocs });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 60, reserve: 0, subreqCap: 4000,
+      callModel: msStub({ narrative: () => "这段主要讲他练竹笛很认真。" })
+    });
+    assert.equal(out.stages.narrative.persons, 0);
+    assert.equal(out.stages.narrative.events, 0);
+    assert.ok(!writes.some((w) => /INSERT INTO lifeos_(person|event)/.test(w.sql)));
   });
 
   console.log("modelscope-daily: " + n + " 项通过");

@@ -31,8 +31,8 @@ export const INTENT_LABELS = {
   remind: "记录 · 待办"
 };
 
-const IDEA_RE = /(我突然想到|我想到|想到|我觉得|我认为|我感觉|我意识到|我发现|原来|也许|或许|如果|是不是|应该|可能|我有个想法|一个想法|点子|复盘|反思|我不想|我不喜欢|不喜欢|讨厌|再也不|以后不|我猜|依我看|我看)/;
-const PAST_RE = /(昨天|前天|上周|上个月|去年|前年|大学时|小时候|当时|后来|那年|20\d{2}年|20\d{2}[-/])/;
+const IDEA_RE = /(我突然想到|我想到|突然想到|想到|我觉得|我认为|我感觉|我意识到|意识到|突然意识到|才发现|才意识到|我发现|原来|也许|或许|如果|是不是|我有个想法|一个想法|点子|复盘|反思|我不想|我不喜欢|不喜欢|讨厌|再也不|以后不|我猜|依我看|我看|很重要|最重要|在意|重视)/;
+const PAST_RE = /(昨天|前天|上周|上个月|去年|前年|大学时|小时候|当时|后来|那年|初一|初二|初三|初中|高中|20\d{2}年|20\d{2}[-/])/;
 const STATE_RE = /(很累|累|困|疲惫|没劲|烦|焦虑|难受|心情|状态|压力|失眠|睡不好|身体不舒服|不舒服)/;
 // 句末疑问标记：吗/呢/？ 结尾就是问句，绝不能默认记成日记（「你说世界上有鬼吗」教训）。
 const QUESTION_TAIL_RE = /(吗|呢|吧)[。！!]?$|[？?]$/;
@@ -139,7 +139,10 @@ export function selfContainedAsk(text) {
 
 // 陈述句里的事件标记（记一笔的强信号）
 const RECORD_MARK_RE = [
-  /^(今天|昨天|前天|刚才|刚刚|上周|这周|本周|上个月|最近|今晚|早上|中午|下午|晚上|周末)/,
+  // 含未来时间词：2026-11-19 实测「明天去拍情侣照」不含今天/昨晚，规则置信只有 0.55，
+  // 交给免费模型后被判成 remind，接着 handleReminder 又说「没找到提醒内容」。
+  // 「明天去…」是计划，是记录，不是待办；待办只认「提醒我/别忘了」。
+  /^(今天|昨天|前天|刚才|刚刚|明天|明早|明晚|明儿|后天|大后天|下周|下个星期|下个月|上周|这周|本周|上个月|最近|今晚|早上|中午|下午|晚上|周末)/,
   /(了|过|完)(。|！|$)/,
   /^(我|俺|咱)/,
   /(打算|准备|计划|决定|以后|下次)/
@@ -157,7 +160,10 @@ export function ruleClassify(text) {
   const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(rawText.trim());
   // 信息披露请求：不是"记一笔"，而是"要不要把某人的信息交出去"，要先确认
   // 「…的事 / …的经历 / 那段」是名词化的问句：他是在要我讲这段，不是要记一笔。
-  const nounQuery = /(的事|的经历|的故事|的情况|的过程|的时候|那段|那次|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
+  // 2026-11-19 实测：「段奇闻应该算是我谈的第一个女朋友，初吻也是她，在初二的时候」
+  // 因为句尾「的时候」被判成 query，整句只进了对话流水、没进档案。含"的时候"的陈述句太常见
+  // （初二的时候/午饭后的时候/调试的时候），不能拿它当问句信号，已移除。
+  const nounQuery = /(的事|的经历|的故事|的情况|的过程|那段|那次经历)/.test(String(text||"")) && String(text||"").length >= 6;
 
   const disclose = /(发给|转给|告诉|导出|截图|打印)/.test(String(text||"")) && /(电话|号码|身份证|银行卡|地址|住址|照片|聊天记录|体检报告|病历)/.test(String(text||""));
   if (noise) return { intent: "record", confidence: 0.99, noise: true, record_kind: rk.kind, record_date: rk.date, is_state: rk.state, why: { noise: true } };
@@ -173,6 +179,9 @@ export function ruleClassify(text) {
   // 通用知识类「怎么做饭 / 如何做表格」不是查档案。只有带个人指向时才可能是查询。
   const howTo = /(怎么做|如何做|怎么才能|怎样才|怎么弄)/.test(s) &&
     !/(我的|我今年|我去|我过去|我那次|我曾经|我这|我家)/.test(s);
+  // 「怎么把体检报告加入档案」问的是操作办法，不是要从档案里翻既有事实。
+  // 2026-11-19 实测这句被带上"我今年的"判成 query，白跑检索后回了段没用的东西。
+  const methodQuestion = /(怎么|如何|怎样|咋).{0,14}(加入|导入|上传|分析|使用|操作|录入|整理|弄)/.test(s);
   const writeChat = WRITE_RE.test(s);
   const hardTask = taskHardSignal(s);
   const softWrite = SOFT_WRITE_RE.test(s);
@@ -184,6 +193,16 @@ export function ruleClassify(text) {
   const personalRef = PERSONAL_REF.test(s);
   const recordMark = RECORD_MARK_RE.filter((re) => re.test(s)).length;
   const long = s.length >= 45;
+  // 「我是什么时间从卡巴离开的」：个人化的事实问句，不必花一次模型往返。
+  const personalFactQ = /(我|俺|咱)(是什么时间|是什么时候|什么时间|什么时候|哪一年|哪年|哪一天|哪天|多少岁|多大|几岁)/.test(s);
+
+  // 「我觉得抽烟不好」这类是他单方面表态，不是要和他辩观点：实测被判 ask 后只留在
+  // 对话流水里，档案根本没进去——可他真正要的就是"记下来"。
+  // 刻意只认 表态动词（觉得/认为/感觉/看/估计）与 决定动词（打算/计划/决定/以后/再也不/准备），
+  // 不含光杆「我想」，否则「我想你了」会被当成一条起居注存起来。
+  const opinionStatement = !isQuestion &&
+    (/^(我|俺|咱)(觉得|认为|感觉|看|估计)/.test(s.trim())
+      || /^(我|俺|咱)(打算|计划|决定|以后|今后|再也不会?|再也不|准备)/.test(s.trim()));
 
   // 判定顺序刻意是「任务 > 查询 > 聊观点 > 记一笔」：
   // 任务必须过硬信号（"把账单整理成表"），光「写份方案」先当聊天问清楚，问句式其次。
@@ -192,10 +211,19 @@ export function ruleClassify(text) {
   else if (softWrite && !isQuestion && !isAsk) intent = "ask";
   else if (writeChat) intent = "ask";
   else if (howTo) intent = "ask";
-  else if (isQuestion && (possess || personalRef || long || /档案|哪年|哪一年|哪一天|什么时候|多少|多大|几岁|多久|名字|谁/.test(s))) intent = "query";
+  else if (methodQuestion) intent = "ask";
+  else if (isQuestion && (possess || personalRef || personalFactQ || long || /档案|哪年|哪一年|哪一天|什么时候|多少|多大|几岁|多久|名字|谁/.test(s))) intent = "query";
   else if (isQuestion && isAsk) intent = "ask";
-  else if (isAsk && !recordMark) intent = "ask";
+  else if (isAsk && !recordMark && !opinionStatement) intent = "ask";
   else if (isQuestion) intent = "ask";
+
+  // 陈述句 = 记录，不再交给模型改命（2026-11-19 十条实测吞掉两条）：
+  // 「段奇闻应该算是我谈的第一个女朋友…」被判 query、「灵魂共鸣真的很重要」被判 ask，
+  // 两句都只留在对话流水里，档案里根本没进去。只要没有疑问词、不是在要建议/要我写东西/
+  // 派活儿，它就是一句记录，规则给 0.85 直接落库，省掉一次免费模型往返。
+  const requesty = /(帮我|给我|替我|告诉你|告诉我|讲讲|说说|解释|介绍|翻译|聊聊|推荐|来一?个)/.test(s);
+  const declarative = !isQuestion && !isAsk && !writeChat && !howTo && !methodQuestion && !softWrite && !hardTask && !requesty;
+  if (declarative) intent = "record";
 
   // 置信度：多条判据一致才高。低置信才值得花钱问免费模型。
   let confidence = 0.55;
@@ -203,14 +231,17 @@ export function ruleClassify(text) {
   else if (intent === "query" && isQuestion && possess) confidence = 0.88;
   else if (intent === "query" && personalQuery) confidence = 0.82;
   else if (intent === "query" && personalRef) confidence = 0.82;
+  else if (intent === "query" && personalFactQ) confidence = 0.85;
   else if (intent === "ask" && writeChat) confidence = 0.82;
   else if (intent === "ask" && softWrite) confidence = 0.8;
   else if (intent === "ask" && howTo) confidence = 0.8;
+  else if (intent === "ask" && methodQuestion) confidence = 0.85;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;
+  else if (intent === "record" && declarative) confidence = 0.85;
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
   else if (intent === "query" || intent === "ask") confidence = 0.72;
 
-  return { intent, confidence, record_kind: intent === "record" ? rk.kind : undefined, record_date: intent === "record" ? rk.date : undefined, is_state: intent === "record" ? rk.state : undefined, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, task: hits[0] === "task" } };
+  return { intent, confidence, record_kind: intent === "record" ? rk.kind : undefined, record_date: intent === "record" ? rk.date : undefined, is_state: intent === "record" ? rk.state : undefined, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, methodQuestion, declarative, task: hits[0] === "task" } };
 }
 
 // ---------------- 免费模型的分类提示词 ----------------
@@ -233,7 +264,9 @@ const CLASSIFY_SYSTEM = [
   "拿不准 query 还是 record 时选 record（多存一条无损，误判成查询会白跑检索）。",
   "普通知识/通用问题（什么是…、为什么…、怎么理解…）且没有“我的/我今年/我的档案”等个人指向时选 ask，不要选 query。",
   "「帮我写个方案/计划/总结/发言稿」要的是我现写一段内容，不是从他档案里翻既有事实 → ask；只有答案本来就存在于他的记录里才是 query。",
-  "拿不准 ask 还是 task 时：这句话要的是「一段回答」还是「一个文件/表格/成型的产出」？后者才是 task。"
+  "拿不准 ask 还是 task 时：这句话要的是「一段回答」还是「一个文件/表格/成型的产出」？后者才是 task。",
+  "用户在陈述自己经历、想法、身体感受或计划（哪怕句中有「应该/可能/很重要」这类词），一律 record，不要判 query 或 ask。",
+  "「怎么把体检报告加入档案/怎么分析」是在问操作方法 → ask；「结合我的体检报告和健康数据给个结论」是要我翻他的档案 → query（并只看档案里真实存在的报告）。"
 ].join("\n");
 
 // ---------------- 关键词抽取（不依赖模型，永远有一份兜底）----------------
@@ -245,16 +278,18 @@ const KW_DROP = ["的", "了", "是", "在", "有", "吗", "呢", "吧", "啊", 
 
 const KW_SPLIT = ["什么时候", "什么时间", "哪一年", "哪年", "几几年", "多大", "多少",
   "几个", "几岁", "什么", "怎么样", "怎么", "为什么", "哪些", "哪个", "哪里", "是否",
-  "有没有", "是不是", "能不能", "请问", "帮我", "我想知道", "我想", "告诉我", "查一下",
-  "查查", "找一下", "看看", "关于", "一下", "以及", "还有", "名字", "姓名", "情况",
-  "信息", "记一下", "记得", "想起来"];
+  "有没有", "是不是", "能不能", "可不可以", "能否", "请问", "帮我", "我想知道", "我想",
+  "告诉我", "查一下", "查查", "找一下", "看看", "关于", "一下", "以及", "还有", "名字",
+  "姓名", "情况", "信息", "记一下", "记得", "想起来"];
 
 export function fallbackKeywords(text) {
   let s = String(text || "");
-  const drop = KW_DROP.slice().sort((a, b) => b.length - a.length);
-  for (const w of drop) s = s.split(w).join("");
+  // 先切疑问短语再删虚词：反了的话「能不能」会先被删掉「能」变成「不能」，
+  // 关键词就成了「不结合体检报告」——实测 #9 检索词带否定前缀，召回直接跑偏。
   const split = KW_SPLIT.slice().sort((a, b) => b.length - a.length);
   for (const w of split) s = s.split(w).join(" ");
+  const drop = KW_DROP.slice().sort((a, b) => b.length - a.length);
+  for (const w of drop) s = s.split(w).join("");
   s = s.replace(/[^一-龥A-Za-z0-9]+/g, " ").trim();
   const parts = s.split(/\s+/).filter((x) => x.length >= 2);
   const out = [];
@@ -311,7 +346,10 @@ export async function classifyIntent(env, text, opts = {}) {
   //     并加了反方向门禁（规则笃定是查档案时，模型不许降回 ask）。
   //     口径每变一次键就必须换一次版本——实测「今天是几号」就是被 v8 缓存里的旧 query 结论供着，
   //     门禁当场形同虚设（缓存 TTL 1 小时，期间每次问都白跑检索）。
-  const cacheKey = "intent:v9:" + simpleHash(normalized);
+  // v10：陈述句直接落地为 record（不再交给模型改命），「的时候/那次」不再当问句信号。
+  //      十条真实语料实测：段奇闻那句被判 query、灵魂共鸣被判 ask，都没进档案。
+  // v11：「我是什么时间从卡巴离开的」这类个人事实问句规则直接定 query，省一次模型往返。
+  const cacheKey = "intent:v12:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -385,6 +423,27 @@ export async function classifyIntent(env, text, opts = {}) {
     finalIntent = "query";
     source = "query_kept";
   }
+  // 外部世界的问题不许去翻他档案（2026-11-19 线上实测）：
+  // 「qoder 今天开始免费会员不能签到领积分了吗」被免费模型判成 query，
+  // 检索一圈只捞到 Apple/Gmail 报告，最后回一句"档案里没有记录"——
+  // 用户要的是外部事实，档案里当然没有。两个信号任一条成立就拉回 ask：
+  //   ① 出现英文专有名词（qoder / iPhone / DeepSeek…）；
+  //   ② 问的是"今天/最近/今年"这类时效信息，且整句没有档案指向。
+  const externalSignal = /[A-Za-z][A-Za-z0-9_.-]{2,}/.test(normalized)
+    || /(今天|最近|今年|现在|这两天|本周|这周|最新).{0,16}(吗|呢|怎么样|如何|能不能|[？?])/.test(normalized);
+  if (finalIntent === "query" && rule.intent === "ask" && !archivePointerSignal(normalized)
+      && (selfContainedAsk(normalized) || externalSignal)) {
+    finalIntent = "ask";
+    source = "ask_gate";
+  }
+  // remind 硬门禁：模型看到「明天/下周三」爱判成待办，但句子里没有「提醒我/别忘了」这种
+  // 明确指令时，它只是一句计划——按记录处理。
+  // 2026-11-19 线上实测「明天去拍情侣照，这是第二年拍摄」：模型判 remind，
+  // handleReminder 拿不到标题日期，回一句「没找到提醒内容」，用户只看到一句废话。
+  if (finalIntent === "remind" && !parseReminder(normalized).matched) {
+    finalIntent = "record";
+    source = "remind_gate";
+  }
   const out = {
     intent: finalIntent,
     record_kind: finalIntent === "remind" ? "todo" : (rule.record_kind || (finalIntent === "record" ? "now" : undefined)),
@@ -406,7 +465,11 @@ export async function classifyIntent(env, text, opts = {}) {
 
 // 「我理解成…」这条理解文案：给用户一眼看得懂的复述，而不是英文标签。
 export function understandingLine(c, text) {
-  const kw = (c.keywords || []).slice(0, 4).join("、");
+  const raw = (c.keywords || []).filter(Boolean);
+  // 只展示完整词块，不展示切出来的二字碎片：「年体」「闻应」「不结合体检报告」这种
+  // 看着像乱码，也是他说「乱乱的」的一部分（2026-11-19）。
+  const full = raw.filter((k) => k.length >= 3 && !raw.some((o) => o !== k && o.length > k.length && o.includes(k)));
+  const kw = (full.length ? full : raw).slice(0, 2).join("、");
   if (c.intent === "remind") {
     const r = c.reminder || {};
     const topic = r.whenLabel || r.title || r.ask || "";

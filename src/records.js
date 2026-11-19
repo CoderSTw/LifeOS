@@ -5,6 +5,7 @@
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
 import { parseReminder, createReminder } from "./reminders.js";
+import { ensureDailyDocument } from "./v3-pipeline.js";
 
 export const RECORD_KINDS = ["past", "now", "idea", "todo"];
 
@@ -242,7 +243,16 @@ export async function createFactCandidate(env, { content, date, kind, inboxId, v
   const text = String(content || "").trim();
   if (!text) return { ok: false, code: "content_required" };
   // 问句/观点不该成为候选事实：交给上层按妙想处理，这里直接拒绝，双保险。
-  if (isQuestionLike(text) || isOpinionLike(text)) return { ok: false, code: "not_a_fact" };
+  // 但「段奇闻应该算是我谈的第一个女朋友」这种带「应该」的口述是回忆原话，
+  // 不是评价：句子里明确出现人物/亲属角色时仍然出卡（2026-11-19 十条实测）。
+  // 纯评价（「我妈很烦」「同事讨厌」）即使带人物也不出卡——那是情绪，不是事实。
+  if (isQuestionLike(text)) return { ok: false, code: "not_a_fact" };
+  if (/(很烦|真烦|烦死|讨厌|不喜欢|难受|焦虑|挺好|不错|很好|不好)/.test(text) && !CARD_MONEY_RE.test(text)) {
+    return { ok: false, code: "not_a_fact" };
+  }
+  if (isOpinionLike(text) && !(CARD_PERSON_RE.test(text) || CARD_ROLE_RE.test(text))) {
+    return { ok: false, code: "not_a_fact" };
+  }
   const d = date || beijingDate(Date.now());
   const k = kind === "past" ? "past" : "now";
   try {
@@ -316,6 +326,14 @@ export async function reclassifyRecord(env, { inboxId, kind, via }) {
   ]);
 
   const content = String(item.content || "");
+  // 输入契约：改判要真正进档案。以前这里只改标签、不建日常记录文档，
+  // 结果「改成记录」之后仍然问不回来（2026-11-19）。
+  try {
+    await ensureDailyDocument(env, {
+      inboxId: id, content, source: "mobile_reclassify",
+      occurredAt: null, now: new Date().toISOString()
+    });
+  } catch {}
   let message = "已重新记成" + recordKindLabel(k) + "。";
   if (k === "idea") {
     await saveIdea(env, { content, date: today, inboxId: id });
@@ -327,6 +345,11 @@ export async function reclassifyRecord(env, { inboxId, kind, via }) {
       await env.DB.prepare("UPDATE lifeos_inbox SET status='organized', processed_at=?1 WHERE inbox_id=?2")
         .bind(new Date().toISOString(), id).run();
       message = "已重新记成" + recordKindLabel(k) + "，状态只做观察，不进事实。";
+    } else if (!factCandidateWorthy(content)) {
+      // 日常记录默认不出确认卡：没有人物 / 金额 / 具体日期就不打扰。
+      await env.DB.prepare("UPDATE lifeos_inbox SET status='organized', processed_at=?1, needs_user_action=0 WHERE inbox_id=?2")
+        .bind(new Date().toISOString(), id).run();
+      message = "已重新记成" + recordKindLabel(k) + "，没有需要确认的事实。";
     } else {
       await createFactCandidate(env, { content, date: today, kind: k, inboxId: id, via });
       await env.DB.prepare("UPDATE lifeos_inbox SET status='awaiting_user', needs_user_action=1 WHERE inbox_id=?1")
@@ -411,4 +434,162 @@ export async function commitRecord(env, { text, kind, date, via }) {
   } catch (e) {
     return { ok: false, code: "write_failed", detail: String(e).slice(0, 160) };
   }
+}
+
+// 日常记录要不要出确认卡（2026-11-19 用户要求）：
+// 只有涉及人物、金额、具体日期这类可结构化的事实才出卡；
+// 普通"今天心情不错 / 去修了自行车"只留在日常记录里，不再每次都弹一张。
+// 相对时间（今天/明天/昨天）不算：几乎每句都有，算进去就等于每句都出卡。
+const CARD_MONEY_RE = /\d+(?:\.\d+)?\s*(?:元|块|万|千|百|万元|块钱|人民币|rmb)/i;
+const CARD_ABS_DATE_RE = /(?:19|20)\d{2}\s*[-/年.]\s*\d{1,2}/;
+const CARD_CN_DATE_RE = /\d{1,2}\s*月\s*\d{1,2}\s*[日号]/;
+const CARD_PERSON_RE = /(和|跟|与|同|陪|给|找|问|叫|请)\s*[\u4e00-\u9fa5]{2,4}?(?=[的了和，,。、过聊吃看去进出接办讲换说做]|$)/;
+const CARD_ROLE_RE = /(老婆|妻子|老公|丈夫|妈妈|爸爸|母亲|父亲|爸妈|父母|儿子|女儿|孩子|女朋友|男朋友|女友|男友|初恋|对象|同事|领导|老师|医生|护士|朋友|客户|同学|亲戚)/;
+
+export function factCandidateWorthy(text) {
+  const s = String(text || "");
+  return CARD_MONEY_RE.test(s) || CARD_ABS_DATE_RE.test(s) || CARD_CN_DATE_RE.test(s)
+    || CARD_PERSON_RE.test(s) || CARD_ROLE_RE.test(s);
+}
+
+// 回看：最近若干天的日常记录 + 本周条数 + 连续天数。
+// 数据只读 documents（日常记录、canonical、未软删），不碰 inbox 里的对话流水。
+function bjHHMM(iso) {
+  const t = Date.parse(String(iso || ""));
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t + 8 * 3600 * 1000);
+  const h = d.getUTCHours(), m = d.getUTCMinutes();
+  return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
+}
+
+// 文档正文头部是元信息（# 日常记录 / 记录时间 / 来源 / Inbox），回看只显示用户原话。
+function recordBodyText(row) {
+  const body = String(row.body_md || row.content || "");
+  const k = body.indexOf("- Inbox：");
+  if (k >= 0) {
+    const n = body.indexOf("\n\n", k);
+    if (n >= 0 && body.slice(n + 2).trim()) return body.slice(n + 2).trim().slice(0, 800);
+  }
+  const firstBlank = body.indexOf("\n\n");
+  return (firstBlank >= 0 ? body.slice(firstBlank + 2) : body).trim().slice(0, 800);
+}
+
+function shiftIsoDay(iso, delta) {
+  const t = Date.parse(iso + "T00:00:00Z");
+  if (!Number.isFinite(t)) return iso;
+  return new Date(t + delta * 86400000).toISOString().slice(0, 10);
+}
+
+function dayLabel(date, today) {
+  if (date === today) return "今天";
+  if (date === shiftIsoDay(today, -1)) return "昨天";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ""));
+  if (!m) return String(date || "");
+  const md = Number(m[2]) + "月" + Number(m[3]) + "日";
+  return m[1] === today.slice(0, 4) ? md : m[1] + "年" + md;
+}
+
+export async function recentRecords(env, { days = 30, limit = 300 } = {}) {
+  if (!env || !env.DB) return { ok: false, days: [], today: [], week_count: 0, streak_days: 0, total: 0 };
+  const today = beijingDate(Date.now());
+  const n = Math.max(1, Math.min(90, Number(days) || 30));
+  const earliest = shiftIsoDay(today, -(n - 1));
+  let rows = [], total = 0;
+  try {
+    const r = await env.DB.prepare(
+      "SELECT doc_id, title, body_md, content, time_range, created_at, occurred_at FROM documents " +
+      "WHERE category='日常记录' AND COALESCE(deleted_at,'')='' AND canonical=1 " +
+      "AND COALESCE(time_range, substr(created_at,1,10)) >= ?1 " +
+      "ORDER BY COALESCE(time_range, substr(created_at,1,10)) DESC, created_at DESC LIMIT ?2"
+    ).bind(earliest, Math.max(20, Math.min(600, Number(limit) || 300))).all();
+    rows = (r && r.results) || [];
+    const t = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' AND canonical=1"
+    ).first();
+    total = Number((t && t.n) || 0);
+  } catch (e) {
+    return { ok: false, code: "read_failed", days: [], today: [], week_count: 0, streak_days: 0, total: 0 };
+  }
+
+  const map = new Map();
+  for (const row of rows) {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(row.time_range || ""))
+      ? String(row.time_range)
+      : String(row.created_at || "").slice(0, 10);
+    if (!map.has(date)) map.set(date, []);
+    map.get(date).push({
+      doc_id: row.doc_id,
+      at: bjHHMM(row.created_at),
+      text: recordBodyText(row)
+    });
+  }
+  const dayList = Array.from(map.keys()).sort().reverse().map((date) => ({
+    date, label: dayLabel(date, today), items: map.get(date)
+  }));
+
+  // 本周从周一算（北京时间）。
+  const t0 = Date.parse(today + "T00:00:00Z");
+  const dow = new Date(t0).getUTCDay() || 7;          // 周日=7
+  const weekStart = shiftIsoDay(today, -(dow - 1));
+  let weekCount = 0;
+  dayList.forEach((d) => { if (d.date >= weekStart) weekCount += d.items.length; });
+
+  // 连续天数：今天没有就从昨天开始往回数，断了就停。
+  const set = new Set(dayList.map((d) => d.date));
+  let streak = 0;
+  let cur = set.has(today) ? today : shiftIsoDay(today, -1);
+  while (set.has(cur)) { streak++; cur = shiftIsoDay(cur, -1); }
+
+  return {
+    ok: true, today, week_start: weekStart, days: dayList,
+    today_items: (map.get(today) || []),
+    week_count: weekCount, streak_days: streak, total
+  };
+}
+
+// 撤销一条输入：只回滚这条自己派生的东西，软删日常记录文档，不物理删任何原文证据。
+// 输入契约（2026-11-19）：说得不对可以当场撤回，用户才敢下笔。
+export async function undoInboxRecord(env, { inboxId, text }) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const id0 = String(inboxId || "").trim();
+  let row = null;
+  try {
+    if (id0) {
+      row = await env.DB.prepare(
+        "SELECT inbox_id, content FROM lifeos_inbox WHERE inbox_id=?1"
+      ).bind(id0).first();
+    }
+    if (!row && text) {
+      row = await env.DB.prepare(
+        "SELECT inbox_id, content FROM lifeos_inbox WHERE content=?1 AND COALESCE(status,'')<>'deleted' " +
+        "ORDER BY received_at DESC LIMIT 1"
+      ).bind(String(text).trim().slice(0, 4000)).first();
+    }
+  } catch (e) {
+    return { ok: false, code: "lookup_failed", detail: String(e).slice(0, 160) };
+  }
+  if (!row || !row.inbox_id) {
+    return { ok: false, code: "not_found", message: "没找到这条，可能已经撤销过了。" };
+  }
+  const id = row.inbox_id;
+  const now = new Date().toISOString();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE lifeos_inbox SET status='deleted', needs_user_action=0, processed_at=?1 WHERE inbox_id=?2"
+      ).bind(now, id),
+      env.DB.prepare("DELETE FROM confirm_cards WHERE source_inbox_id=?1 AND status<>'accepted'").bind(id),
+      env.DB.prepare("DELETE FROM lifeos_idea WHERE source_inbox_id=?1").bind(id),
+      env.DB.prepare("DELETE FROM lifeos_observation WHERE source_inbox_id=?1").bind(id),
+      env.DB.prepare("UPDATE lifeos_reminder SET status='cancelled' WHERE source_inbox_id=?1 AND status='pending'").bind(id),
+      // 文档软删：deleted_at 立起来、canonical 落下，检索立刻看不到，数据仍在库里可恢复。
+      env.DB.prepare(
+        "UPDATE documents SET deleted_at=?1, canonical=0, quality_state='archived', updated_at=?1, updated=?1 " +
+        "WHERE logical_key=?2"
+      ).bind(now, "日常记录|" + id)
+    ]);
+  } catch (e) {
+    return { ok: false, code: "undo_failed", detail: String(e).slice(0, 160) };
+  }
+  return { ok: true, undone: true, inbox_id: id, message: "已撤销，这条不再进档案。" };
 }

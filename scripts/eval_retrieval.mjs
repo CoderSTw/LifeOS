@@ -28,16 +28,18 @@ const dailySpec = JSON.parse(fs.readFileSync(DAILY_FIXTURE, "utf8"));
 const dailyCases = dailySpec.cases || [];
 const dailyThresholds = dailySpec.thresholds || {};
 
-// 冻结集自检：40 问、5 类各 8 题。防止后来有人随手删题把门禁放水。
-if (cases.length !== 40) {
-  console.error(`评测集应为 40 问，实际 ${cases.length}`);
+// 冻结集自检：不少于 40 问、5 类各不少于 8 题。防止有人随手删题把门禁放水。
+// 2026-11-19 由「正好」改为「下界」：Owner 有独立证据的真实问句（竹笛/大二/赵鑫）要加进基线，
+// 加题不是放水，写死 40 反而会把补题动作逼成改数字。删题照样挡。
+if (cases.length < 40) {
+  console.error(`评测集不得少于 40 问（只许加不许减），实际 ${cases.length}`);
   process.exit(2);
 }
 const countsByCat = {};
 for (const c of cases) countsByCat[c.category] = (countsByCat[c.category] || 0) + 1;
 for (const [cat, n] of Object.entries(countsByCat)) {
-  if (n !== 8) {
-    console.error(`类别 ${cat} 应为 8 问，实际 ${n}`);
+  if (n < 8) {
+    console.error(`类别 ${cat} 不得少于 8 问，实际 ${n}`);
     process.exit(2);
   }
 }

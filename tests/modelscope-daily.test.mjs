@@ -588,5 +588,26 @@ try {
     assert.equal(r.no_work, false, "是预算收手，不是没活可干，两者不能混记");
   });
 
-  console.log("modelscope-daily: " + n + " 项通过");
+  await t("榨干：上游在冷却里就记 modelscope_cooling，与「没配 key」分得开", async () => {
+    const { KV } = memKv();
+    const rows = [];
+    const env = cookieEnv({ KV, DB: { prepare(sql) { return {
+      bind(...xs) { rows.push({ sql, xs }); return this; },
+      async run() { return { success: true }; },
+      async all() { return { results: [] }; },
+      async first() { return null; }
+    }; } } });
+    const out = await spendRemainder(env, NIGHT, {
+      force: true, balance: 299, reserve: 0,
+      callModel: async () => ({ ok: false, code: "pinned_cooling", attempts: [], cooling_until: "2026-11-20T15:50:00.000Z", detail: "魔搭 Qwen3.8-Flash-Next（免费） 正在冷却，还剩 480 秒" })
+    });
+    assert.equal(out.cut, "modelscope_cooling");
+    assert.equal(out.calls, 0);
+    assert.equal(out.fail.cooling_until, "2026-11-20T15:50:00.000Z");
+    assert.equal(out.no_work, false, "是上游在冷却，不是没活干，两种记法不能混");
+    const row = rows.filter((r) => /modelscope_spend/.test(r.sql)).pop();
+    assert.match(row.xs[6], /modelscope_cooling/);
+  });
+
+    console.log("modelscope-daily: " + n + " 项通过");
 } finally {}

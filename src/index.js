@@ -4932,31 +4932,50 @@ function pickEvidenceCore(support, cores) {
   return "";
 }
 
+function escapeRe(s) {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function evidenceAnswer(support, ent, opts) {
   const workQ = !!(opts && opts.workQ);
+  const E = escapeRe(ent);
+  let rel = null;
+  if (workQ) {
+    // 工作关系必须挨着实体的动词才算数。以前把「到/去/从/在」都算进来，
+    // 「收到「Google 谷歌应用出海计划」」这种邮件标题也满足「到…谷歌」，谷歌那条就串到 I/O 表格。
+    try {
+      rel = new RegExp("((离开|离职|辞职|入职|加入|任职|进了|待过|待了|干过)[^。]{0,6}" + E + ")|(" +
+        E + "[^。]{0,12}(工作|上班|兼职|入职|离职|辞职|任职|工资|职业|待过|待了|干过|教育))|(" +
+        "在[^。]{0,6}" + E + "[^。]{0,10}(上班|工作|干|待))");
+    } catch {}
+  }
   const cands = [];
   const seen = new Set();
   for (const p of support) {
     for (const s of sentencesAround(p.ctx || p.text, ent)) {
-      if (!s || seen.has(s)) continue;
-      seen.add(s);
-      // 问「哪年离开/入职/干了几年」时，句子必须真的在讲工作，
-      // 否则「谷歌/苹果收入表」这种只提了名字的记录也会被当成答案（2026-11-20 审计抓到）。
-      if (workQ && !/(工作|入职|离职|辞职|离开|上班|兼职|职业|公司|工资|任职|待了|待过)/.test(s)) continue;
-      const i = s.indexOf(ent);
-      const idxs = Array.from(s.matchAll(/(?:19|20)\d{2}/g)).map((m) => m.index);
+      if (!s) continue;
+      const i0 = s.indexOf(ent);
+      // 问「哪年离开/入职/干了几年」时，只截实体前后各一小段来判工作关系；
+      // 否则相邻的表格行里有「工作」也会被当成答案（2026-11-20 审计抓到谷歌那条）。
+      const sw = i0 >= 0 ? s.slice(Math.max(0, i0 - 60), i0 + 90) : s;
+      if (rel && !rel.test(sw)) continue;
+      const txt = workQ ? sw : s;
+      if (seen.has(txt)) continue;
+      seen.add(txt);
+      const i = txt.indexOf(ent);
+      const idxs = Array.from(txt.matchAll(/(?:19|20)\d{2}/g)).map((m) => m.index);
       const near = idxs.length && i >= 0 ? Math.min.apply(null, idxs.map((x) => Math.abs(x - i))) : 999;
       // 年份离实体越近越像「这件事的时间」；一句里堆了 4 个年份的是流水清单，压下去；
       // 「卡巴…（2016-2017）」这种紧挨着实体的年份区间最可信，加一档。
       const base = near === 999 ? 0 : 100 - Math.min(100, near);
-      const penalty = Math.min(30, Math.max(0, s.length - 80) / 5);
+      const penalty = Math.min(30, Math.max(0, txt.length - 80) / 5);
       // 清单类句子（涉及地点/涉及事件/联系人清单）里年份是罗列，不是这件事的时间。
-      const noise = /(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(s) ? 60 : 0;
+      const noise = /(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(txt) ? 60 : 0;
       let bonus = 0;
       try {
-        if (new RegExp(ent + ".{0,12}(?:19|20)\\d{2}\\s*[-–—~至]\\s*(?:19|20)\\d{2}").test(s)) bonus = 40;
+        if (new RegExp(E + ".{0,12}(?:19|20)\\d{2}\\s*[-–—~至]\\s*(?:19|20)\\d{2}").test(txt)) bonus = 40;
       } catch {}
-      cands.push({ s, title: (p.h && p.h.title) || "原文", score: base - penalty - noise + bonus });
+      cands.push({ s: txt, title: (p.h && p.h.title) || "原文", score: base - penalty - noise + bonus });
     }
   }
   if (!cands.length) return "";
@@ -4970,6 +4989,27 @@ function evidenceAnswer(support, ent, opts) {
   return "最相关的一句：\n" + cleanEvidence(top.s) + "（" + top.title + "）" +
     (rest.length ? "\n\n其他提及：\n" + rest.join("\n") : "") +
     (hasYear ? "\n原文没写到的月份/日期我不补；要看上下文就点开来源。" : "\n原文没写具体时间，我不猜。");
+}
+
+// 问「哪年离开某公司」但档案里只有这家公司的旁证（邮件、活动、收款）时：
+// 直说没有任职记录，再把提到它的原文摆两条——既不打空，也不让「参加活动」冒充「上过班」。
+function mentionOnlyAnswer(support, ent) {
+  const out = [];
+  const seen = new Set();
+  for (const p of support) {
+    for (const s of sentencesAround(p.ctx || p.text, ent)) {
+      const c = cleanEvidence(s);
+      if (!c || seen.has(c)) continue;
+      seen.add(c);
+      out.push({ t: c.slice(0, 110), title: (p.h && p.h.title) || "原文" });
+      if (out.length >= 2) break;
+    }
+    if (out.length >= 2) break;
+  }
+  return "档案里没有你和「" + ent + "」的任职/离开记录，所以给不出时间，也不猜。\n" +
+    (out.length
+      ? "原文提到「" + ent + "」的地方都不是任职：\n" + out.map((x) => "· " + x.t + "（" + x.title + "）").join("\n")
+      : "");
 }
 
 // 同义词表：档案里的书面表述常和用户口语不同。
@@ -6147,7 +6187,7 @@ async function aiChatStream(request, env) {
       const early = Array.from(new Set((followKw || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
       if (early.length) {
         const wq = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-        const hit = await env.KV.get("ev2:" + (wq ? "w" : "g") + ":" + early[0], "json");
+        const hit = await env.KV.get("ev4:" + (wq ? "w" : "g") + ":" + early[0], "json");
         if (hit && hit.answer) {
           return reply({
             ok: true, type: "query", intent: "query", understanding,
@@ -6169,16 +6209,21 @@ async function aiChatStream(request, env) {
       const workQ = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
       const evQ = entQ ? evidenceAnswer(supportQ, entQ, { workQ }) : "";
       if (!evQ) {
+        const moQ = entQ && workQ ? mentionOnlyAnswer(supportQ, entQ) : "";
+        if (moQ && env && env.KV) {
+          try { await env.KV.put("ev4:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: moQ, sources: supportQ.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        }
         return reply({
           ok: true, type: "query", intent: "query", understanding,
-          answer: "档案里没检索到和「" + (coresQ[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
-            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。",
-          sources: [], keywords: cls.keywords, retrieval_tier: "none", chunk_refs: [], grounded: false
+          answer: moQ || ("档案里没检索到和「" + (coresQ[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
+            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。"),
+          sources: moQ ? supportQ.map((p) => p.h).slice(0, 2) : [], keywords: cls.keywords,
+          retrieval_tier: "none", chunk_refs: [], grounded: false
         });
       }
       const srcQ = supportQ.map((p) => p.h);
       if (env && env.KV) {
-        try { await env.KV.put("ev2:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: evQ, sources: srcQ.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        try { await env.KV.put("ev4:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: evQ, sources: srcQ.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
       }
       return reply({
         ok: true, type: "query", intent: "query", understanding,
@@ -6636,7 +6681,7 @@ async function aiChatRouter(request, env) {
       const early2 = Array.from(new Set((followKw2 || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
       if (early2.length) {
         const wq2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-        const hit2 = await env.KV.get("ev2:" + (wq2 ? "w" : "g") + ":" + early2[0], "json");
+        const hit2 = await env.KV.get("ev4:" + (wq2 ? "w" : "g") + ":" + early2[0], "json");
         if (hit2 && hit2.answer) {
           return replyJson({
             ok: true, type: "query", intent: "query", understanding,
@@ -6656,16 +6701,21 @@ async function aiChatRouter(request, env) {
       const workQ2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
       const evQ2 = entQ2 ? evidenceAnswer(supportQ2, entQ2, { workQ: workQ2 }) : "";
       if (!evQ2) {
+        const moQ2 = entQ2 && workQ2 ? mentionOnlyAnswer(supportQ2, entQ2) : "";
+        if (moQ2 && env && env.KV) {
+          try { await env.KV.put("ev4:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: moQ2, sources: supportQ2.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        }
         return replyJson({
           ok: true, type: "query", intent: "query", understanding,
-          answer: "档案里没检索到和「" + (coresQ2[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
-            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。",
-          sources: [], keywords: cls.keywords, retrieval_tier: "none", chunk_refs: [], grounded: false
+          answer: moQ2 || ("档案里没检索到和「" + (coresQ2[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
+            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。"),
+          sources: moQ2 ? supportQ2.map((p) => p.h).slice(0, 2) : [], keywords: cls.keywords,
+          retrieval_tier: "none", chunk_refs: [], grounded: false
         });
       }
       const srcQ2 = supportQ2.map((p) => p.h);
       if (env && env.KV) {
-        try { await env.KV.put("ev2:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: evQ2, sources: srcQ2.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        try { await env.KV.put("ev4:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: evQ2, sources: srcQ2.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
       }
       return replyJson({
         ok: true, type: "query", intent: "query", understanding,

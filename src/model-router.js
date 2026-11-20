@@ -1018,7 +1018,11 @@ export async function callModel(env, args) {
   // 唯独夜间 spendRemainder 的 doCall 没传——所以它整晚按面板日常 ↑↓ 序跑，
   // workersai/radeon 排在前面就永远轮不到魔搭。故这里不依赖 drain：谁钉就听谁的，
   // 顺序、冷却、降级都不得越过这个目标。
-  // 冷却也不能把它埋掉：它是唯一目标，冷却了照试一次（1 子请求），失败把原因如实带回去。
+  // 冷却在这里要尊重：钉死模式下没有"被别的通道埋掉"这回事，目标就是唯一目标。
+  // 前一版故意越过冷却（"照试一次"），理由是怕魔搭被挪到链尾永远轮不到——那是 prefer 时代的顾虑。
+  // 2026-11-20 生产实测：上游 40 秒不响应，越过冷却就等于每轮空等 40 秒 × 54 轮，
+  // 除了把台账刷成一排 timeout，什么也换不来。现在冷却中直接不回请求、如实回一个原因码，
+  // 冷却到点的下一轮自然又去探一次。
   const pin = String(a.pinProvider || "").trim().toLowerCase();
   if (pin) {
     const full = buildChain(env, { freeOnly: true, scenario: "drain" });
@@ -1030,8 +1034,17 @@ export async function callModel(env, args) {
         detail: "钉定的通道不在已配置通道里（检查该 provider 的 API Key 与 MODEL 变量）"
       };
     }
+    const coolingUntil = Number(cool[hit.key]) || 0;
+    if (coolingUntil > Date.now()) {
+      return {
+        ok: false, code: "pinned_cooling", ms: 0, attempts: [], degraded: false, pin,
+        cooling_until: new Date(coolingUntil).toISOString(),
+        detail: "钉定的通道 " + hit.key + " 正在冷却，还剩 " +
+          Math.max(1, Math.round((coolingUntil - Date.now()) / 1000)) + " 秒；本轮不回请求"
+      };
+    }
     chain = [hit];
-    cooledKeys = Number(cool[hit.key]) > Date.now() ? [hit.key] : [];
+    cooledKeys = [];
   }
   const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 

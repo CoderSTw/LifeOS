@@ -265,12 +265,15 @@ function isMs(r) { return !!(r && r.ok && (!r.provider || r.provider === "models
 // 停下来时把真实原因留在预算对象上，最后随台账落库。
 // 只记一个词（non_modelscope）等于没记：分不清是通道没配、被冷却、还是被 prefer 降级。
 function noteNotMs(st, r) {
-  st.cut = st.cut || (r && r.code === "pinned_unavailable" ? "modelscope_unavailable" : "non_modelscope");
+  const code = (r && r.code) || "";
+  st.cut = st.cut || (code === "pinned_unavailable" ? "modelscope_unavailable"
+    : code === "pinned_cooling" ? "modelscope_cooling" : "non_modelscope");
   st.fail = {
     code: (r && r.code) || null,
     provider: (r && r.provider) || null,
     status: (r && (r.http_status || r.status)) || null,
     detail: String((r && (r.detail || r.error)) || "").slice(0, 140),
+    cooling_until: (r && r.cooling_until) || null,
     tried: ((r && r.attempts) || []).map((x) => String(x.key || x.provider || "") + ":" + String(x.status || x.code || "ok")).slice(0, 6)
   };
 }

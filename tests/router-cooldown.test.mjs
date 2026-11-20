@@ -193,8 +193,7 @@ try {
     invalidateFreeOrder(); invalidateCooldowns();
   });
 
-  await t("pinProvider：目标在冷却中也照试一次，不能被挪到链尾后永远轮不到", async () => {
-    // 这正是 2026-11-20 整晚的死因形态：魔搭被挪到链尾，前面 workersai 一成功就没人再试它。
+  await t("pinProvider：目标在冷却中就不回请求，如实回 pinned_cooling（不再空等 40 秒）", async () => {
     const { KV } = memKv();
     const env = {
       KV,
@@ -212,9 +211,34 @@ try {
       );
     };
     const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], pinProvider: "modelscope", freeOnly: true });
-    assert.equal(r.ok, true, "冷却不该成为不试的理由：" + JSON.stringify(r));
-    assert.equal(msHits, 1, "钉死的冷却目标照试一次");
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "pinned_cooling", "钉死模式下冷却必须被尊重：以前越过去照试，上游不回就是每轮空等 40 秒");
+    assert.equal(msHits, 0, "冷却中一次都不该发上游请求");
     assert.equal(otherHits, 0, "目标之外一条都不许试");
+    assert.ok(r.cooling_until, "要告诉他什么时候会再探一次");
+    invalidateFreeOrder(); invalidateCooldowns();
+  });
+
+  await t("pinProvider：冷却一过就必须又真打出去，不能永久判死一个池子", async () => {
+    const { KV } = memKv();
+    const env = {
+      KV,
+      MODELSCOPE_API_KEY: "ms-test-key-0123456789012345678901234567890"
+    };
+    invalidateFreeOrder(); invalidateCooldowns();
+    let hits = 0;
+    globalThis.fetch = async () => {
+      hits++;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "好" } }], usage: { prompt_tokens: 2, completion_tokens: 1 } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    // 已经过期的冷却记录不该继续挡住探测
+    await saveCooldowns(env, { "modelscope-free": Date.now() - 1000 });
+    const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], pinProvider: "modelscope", freeOnly: true });
+    assert.equal(r.ok, true, "过期的冷却不该继续拦：" + JSON.stringify(r));
+    assert.equal(hits, 1);
     invalidateFreeOrder(); invalidateCooldowns();
   });
 

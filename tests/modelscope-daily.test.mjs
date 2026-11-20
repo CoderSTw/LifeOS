@@ -353,7 +353,7 @@ try {
     assert.ok(detail.stages && detail.stages.audit, "各阶段干了多少要能看见");
   });
 
-  await t("榨干：四段活都没得干就如实记 no_work，一次模型都不烧", async () => {
+  await t("榨干：五段活都没得干就如实记 no_work，一次模型都不烧", async () => {
     const { KV, store } = memKv();
     for (const stage of ["fact-health", "prop-merge", "intent"]) {
       store.set("dq:ms:derived:" + stage + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
@@ -587,6 +587,32 @@ try {
     assert.ok(calls <= 3, "到点后不该继续排调用，实得 " + calls);
     assert.equal(r.no_work, false, "是预算收手，不是没活可干，两者不能混记");
   });
+
+  await t("榨干：钉死后上游不回＝modelscope_unresponsive（别再叫 non_modelscope）", async () => {
+    const { KV } = memKv();
+    const rows = [];
+    const env = cookieEnv({ KV, DB: { prepare(sql) { return {
+      bind(...xs) { rows.push({ sql, xs }); return this; },
+      async run() { return { success: true }; },
+      async all() { return { results: [] }; },
+      async first() { return null; }
+    }; } } });
+    const out = await spendRemainder(env, NIGHT, {
+      force: true, balance: 299, reserve: 0,
+      callModel: async () => ({ ok: false, code: "timeout", attempts: [
+        { key: "modelscope-free", ok: false, code: "timeout", ms: 40000 }
+      ], detail: "魔搭 Qwen3.8-Flash-Next（免费）=timeout" })
+    });
+    assert.equal(out.cut, "modelscope_unresponsive",
+      "2026-11-20 15:50 真实形态：钉死了、试了、超时了，不是落到别的池子");
+    assert.equal(out.calls, 0);
+    assert.equal(out.fail.code, "timeout");
+    assert.equal(out.fail.tried.length, 1);
+    assert.equal(out.no_work, false);
+    const row = rows.filter((r) => /modelscope_spend/.test(r.sql)).pop();
+    assert.match(row.xs[6], /modelscope_unresponsive/, "error 列要能看出是上游不回");
+  });
+
 
   await t("榨干：上游在冷却里就记 modelscope_cooling，与「没配 key」分得开", async () => {
     const { KV } = memKv();

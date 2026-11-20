@@ -266,8 +266,12 @@ function isMs(r) { return !!(r && r.ok && (!r.provider || r.provider === "models
 // 只记一个词（non_modelscope）等于没记：分不清是通道没配、被冷却、还是被 prefer 降级。
 function noteNotMs(st, r) {
   const code = (r && r.code) || "";
+  // 原因分档：钉住魔搭后「没配 key / 在冷却 / 真超时」和「跑到了别的池子」是四件事，
+  // 不能都写成 non_modelscope——那样看台账的人会以为还在降级，其实是上游不回。
   st.cut = st.cut || (code === "pinned_unavailable" ? "modelscope_unavailable"
-    : code === "pinned_cooling" ? "modelscope_cooling" : "non_modelscope");
+    : code === "pinned_cooling" ? "modelscope_cooling"
+    : code === "timeout" || /^http_5\d\d/.test(code) ? "modelscope_unresponsive"
+    : "non_modelscope");
   st.fail = {
     code: (r && r.code) || null,
     provider: (r && r.provider) || null,

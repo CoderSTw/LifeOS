@@ -232,4 +232,11 @@ async function digestCronTick(env, bjHour, bjMin, bjDay, ctx) {
   );
 }
 
-export { digestRoutes, digestMobilePage, digestCronTick };
+// 手机今天页数据源：GET /m/api/digest/today（mobileAuthorize 鉴权在 handleRequest 完成）
+async function digestMobileToday(env) {
+  const day = digestBeijingDay();
+  const sections = await digestReadDay(env, day);
+  return { ok: true, day, sections };
+}
+
+export { digestRoutes, digestMobilePage, digestCronTick, digestMobileToday };

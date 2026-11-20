@@ -2,10 +2,11 @@
 // 往事 / 当下 / 妙想 / 待办。
 // 只有往事/当下里的“事件”生成候选事实；状态、妙想、待办都不进事实账本。
 
-import { beijingDate } from "./health.js";
+import { beijingDate, healthTodaySummary } from "./health.js";
 import { callModel } from "./model-router.js";
 import { parseReminder, createReminder } from "./reminders.js";
 import { ensureDailyDocument } from "./v3-pipeline.js";
+import { latestSynthesis } from "./synthesis.js";
 
 export const RECORD_KINDS = ["past", "now", "idea", "todo"];
 
@@ -410,12 +411,41 @@ function hashHex(s) {
   return (h >>> 0).toString(16) + "-" + str.length.toString(16);
 }
 
+// GBK 字节被当成别的编码发上来时，落库就是这个形状：一长串西里尔／Latin-1 扩展／组合音标，
+// 却一个正经汉字都没有（实测样例是「我什么时候去拍情侣照？」被存成 ҽʲôʱȥգ）。
+// 2026-11-19 清点：chat_logs 12 行、lifeos_inbox 6 行是这个形状，
+// 源头是 shell 按本机 ANSI(936) 传参的临时脚本，不是仓库里的 fetch 路径。
+//
+// 为什么只挡 commitRecord、不挡 recordUtterance：输入契约（2026-11-19）要求
+// 每句话都先落 L0 输入账本，分类只决定附加动作、不决定存不存。所以乱码照样留在 L0
+// （可追溯、可回看），但不许再往下变成日常记录文档——否则它会进 documents、
+// 被候选抽取和摘要喂给模型，垃圾就正式进入派生层了。
+export function looksMojibake(text) {
+  const t = String(text || "");
+  if (!t) return false;
+  // 凡是既不是 ASCII、也不是汉字、又不是中文标点的字符，一律算可疑。
+  // 刻意不用固定区间白名单：GBK 误解码会散落到 Latin 扩展 B、希腊、西里尔、亚美尼亚、
+  // 阿拉伯等一堆角落——第一版只列了 00C0-024F 与 0400-04FF，第三条真实乱码样本因此漏判。
+  const bad = (t.match(/[^\x00-\x7F\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\x0a\x0d\x09]/g) || []).length;
+  const cjk = (t.match(/[\u4e00-\u9fff]/g) || []).length;
+  const latin = (t.match(/[A-Za-z]/g) || []).length;
+  // 三条同时成立才判：可疑字符够多、一个汉字都没有、可疑字符比正常拉丁字母多。
+  // 最后一条专门用来放过 "café résumé" 这类正常带重音的西文，别一刀切。
+  return bad >= 3 && cjk === 0 && bad > latin && bad >= t.length * 0.3;
+}
+
 export async function commitRecord(env, { text, kind, date, via }) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const content = String(text || "").trim();
   const k = String(kind || "").trim();
   if (!content) return { ok: false, code: "content_required" };
   if (!RECORD_KINDS.includes(k)) return { ok: false, code: "invalid_kind" };
+  // 编码坏了宁可不记，也别把乱码养成一条档案：这条一旦进 documents，
+  // 就会被候选抽取和摘要喂给模型，垃圾正式进入派生层。回一句人话让他重发。
+  // 只挡这里、不挡 L0 输入账本（recordUtterance）——每句话都先留档是 11-19 定的输入契约。
+  if (looksMojibake(content)) {
+    return { ok: false, code: "encoding_suspect", message: "这条像是编码坏了（GBK 被发成了 UTF-8），没有记进档案。请把这句话重发一次。" };
+  }
   const d = date || beijingDate(Date.now());
   try {
     const key = "reclass-" + hashHex(content + "|" + k);
@@ -450,6 +480,150 @@ export function factCandidateWorthy(text) {
   const s = String(text || "");
   return CARD_MONEY_RE.test(s) || CARD_ABS_DATE_RE.test(s) || CARD_CN_DATE_RE.test(s)
     || CARD_PERSON_RE.test(s) || CARD_ROLE_RE.test(s);
+}
+
+// 一句话更正已有档案（2026-11-19）：他回一句「不是2022年，是2021年」，
+// 系统要真的去改含这句的那条日常记录，而不是再存一条新的。
+// 只动文字，doc_id / 出处 / 原话历史都保留；doc_corrections 留痕，改错还能再改回来。
+async function sha256Hex(text) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text || "")));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch { return ""; }
+}
+
+export async function applyCorrection(env, { oldText, newText }) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const o = String(oldText || "").trim();
+  const n = String(newText || "").trim();
+  if (!o || !n) return { ok: false, code: "need_target" };
+  if (o === n) return { ok: false, code: "same_text" };
+  let rows = null;
+  try {
+    rows = await env.DB.prepare(
+      "SELECT doc_id,title,content,logical_key FROM documents " +
+      "WHERE category='日常记录' AND COALESCE(deleted_at,'')='' AND content LIKE ?1 " +
+      "ORDER BY created_at DESC LIMIT 5"
+    ).bind("%" + o + "%").all();
+  } catch (e) {
+    return { ok: false, code: "read_failed", detail: String(e).slice(0, 120) };
+  }
+  const list = (rows && rows.results) || [];
+  if (!list.length) return { ok: false, code: "no_target" };
+  const d = list[0];
+  const content = String(d.content || "").replace(o, n);
+  const title = String(d.title || "").includes(o) ? String(d.title).replace(o, n) : String(d.title || "");
+  const now = new Date().toISOString();
+  const bytes = new TextEncoder().encode(content).length;
+  const sha = await sha256Hex(content);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=? WHERE doc_id=?"
+      ).bind(title.slice(0, 60), content, bytes, sha || null, now, now, d.doc_id),
+      env.DB.prepare(
+        "INSERT INTO doc_corrections (doc_id, old_text, new_text, edited_at) VALUES (?1,?2,?3,?4)"
+      ).bind(d.doc_id, o.slice(0, 500), n.slice(0, 500), now)
+    ]);
+  } catch (e) {
+    return { ok: false, code: "write_failed", detail: String(e).slice(0, 160) };
+  }
+  return { ok: true, doc_id: d.doc_id, title, old_text: o, new_text: n, other_matches: Math.max(0, list.length - 1) };
+}
+
+// 他最近的近况（2026-11-19）：想法 + 日常记录 + 今日待办 + 昨晚健康。
+// 目的不是查档案，而是让每句回答都带上「他这个人最近在过什么日子」的背景——
+// 他说「片面」就是指这个：问健康只看健康，问记录只看那一条，彼此不串。
+// 只读、不写、不调模型；读不到就空着，不影响主链路。
+export async function recentLifeBlock(env, nowMs = Date.now()) {
+  if (!env || !env.DB) return "";
+  const today = beijingDate(nowMs);
+  const lines = [];
+  // 最近一次夜间综合：昨晚已经替他串好的东西，第二天对话直接能用。
+  try {
+    const syn = await latestSynthesis(env);
+    if (syn && syn.ok && (syn.points || []).length) {
+      lines.push("最近一次综合（" + (syn.day || "昨天") + "）：" + syn.points.slice(0, 3).join("；"));
+    }
+  } catch {}
+  try {
+    const ideas = await env.DB.prepare(
+      "SELECT content FROM lifeos_idea ORDER BY created_at DESC LIMIT 3"
+    ).all();
+    const is = ((ideas && ideas.results) || [])
+      .map((r) => String(r.content || "").replace(/\s+/g, " ").slice(0, 60)).filter(Boolean);
+    if (is.length) lines.push("最近的想法：" + is.join("；"));
+  } catch {}
+  try {
+    const docs = await env.DB.prepare(
+      "SELECT content FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+      "ORDER BY created_at DESC LIMIT 3"
+    ).all();
+    const rs = ((docs && docs.results) || []).map((r) => {
+      const t = String(r.content || "");
+      const i = t.indexOf("- Inbox：");
+      const body = i >= 0 ? t.slice(t.indexOf("\n\n", i) + 2) : t;
+      return body.replace(/\s+/g, " ").trim().slice(0, 60);
+    }).filter(Boolean);
+    if (rs.length) lines.push("最近记的事：" + rs.join("；"));
+  } catch {}
+  try {
+    const rem = await env.DB.prepare(
+      "SELECT title FROM lifeos_reminder WHERE due_date=?1 AND status='pending' LIMIT 3"
+    ).bind(today).all();
+    const ts = ((rem && rem.results) || []).map((r) => String(r.title || "")).filter(Boolean);
+    if (ts.length) lines.push("今天的待办：" + ts.join("；"));
+  } catch {}
+  try {
+    const hs = await healthTodaySummary(env, nowMs);
+    if (hs && hs.ok && hs.sleep_min != null) {
+      lines.push("昨晚睡眠：" + (hs.sleep_min / 60).toFixed(1) + " 小时" +
+        (hs.steps == null ? "" : "；昨天 " + hs.steps + " 步"));
+    }
+  } catch {}
+  if (!lines.length) return "";
+  return ("【他最近的近况｜只作背景，不要当成他这句话里说的新事实】\n" + lines.join("\n")).slice(0, 700);
+}
+
+// 记下这一刻就顺手帮他想一层（2026-11-19）：
+// 这句话里出现了谁、是什么时候、什么状态，以及和以前哪条是同一个主题。
+// 纯规则、0 模型、最多一次 LIKE；只做提示，不替他下结论。
+export async function recordInsight(env, content, date) {
+  const text = String(content || "").trim();
+  if (!text) return null;
+  const roleRe = /(老婆|妻子|老公|丈夫|妈妈|爸爸|母亲|父亲|爸妈|父母|女朋友|男朋友|女友|男友|初恋|对象|儿子|女儿|同事|领导|老师|医生|朋友|客户|同学|亲戚)/g;
+  const people = Array.from(new Set((text.match(roleRe) || [])));
+  const nameRe = /(?:和|跟|与|同|陪|叫|认识)\s*([\u4e00-\u9fa5]{2,4})(?=[的了和，,。、\s]|$|过|聊|吃|去|在|说)/g;
+  let m;
+  while ((m = nameRe.exec(text))) people.push(m[1]);
+  const uniq = Array.from(new Set(people)).slice(0, 3);
+  const moods = [[/疲惫|很累|累/, "疲惫"], [/焦虑|烦|压力/, "焦躁"], [/失眠|睡不好/, "睡眠差"],
+    [/开心|爽|兴奋/, "不错"], [/心情|状态/, "状态"]];
+  const mood = ((moods.find(([re]) => re.test(text)) || [])[1]) || "";
+  const marks = [];
+  if (/初二|初一|初三|初中|高中|大学|小时候/.test(text)) marks.push("学生时代");
+  if (/(19|20)\d{2}年|\d{1,2}月/.test(text)) marks.push("具体时间");
+  let related = [];
+  const key = uniq[0] || "";
+  if (key) {
+    try {
+      const r = await env.DB.prepare(
+        "SELECT title, content FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+        "AND content LIKE ?1 ORDER BY created_at DESC LIMIT 4"
+      ).bind("%" + key + "%").all();
+      related = ((r && r.results) || []).map((x) => {
+        const t = String(x.content || "");
+        const i = t.indexOf("- Inbox：");
+        return (i >= 0 ? t.slice(t.indexOf("\n\n", i) + 2) : t).replace(/\s+/g, " ").trim();
+      }).filter((t) => t && !t.includes(text.slice(0, 10))).slice(0, 2);
+    } catch {}
+  }
+  const parts = [];
+  if (uniq.length) parts.push("人物：" + uniq.join("、"));
+  if (marks.length) parts.push(marks.join("、"));
+  if (mood) parts.push("状态：" + mood);
+  if (related.length) parts.push("和之前这条同一主题：「" + related[0].slice(0, 30) + "」");
+  return parts.length ? { text: parts.join("；").slice(0, 120), people: uniq, mood, related } : null;
 }
 
 // 回看：最近若干天的日常记录 + 本周条数 + 连续天数。

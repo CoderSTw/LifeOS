@@ -414,6 +414,11 @@ try {
     assert.equal(st.raw, 3);
     assert.equal(st.dropped, 1, "摘不出原话的那条必须丢掉，一个字都不写库");
     assert.equal(st.persons, 1); assert.equal(st.events, 1);
+    assert.equal(st.proposed, 1, "抽到有关系的人物，要顺手投一条他能点「采纳」的候选");
+    const propIns = writes.find((w) => /INSERT INTO pinned_proposal/.test(w.sql));
+    assert.ok(propIns, "候选必须进 pinned_proposal 的 pending 池，而不是别的地方");
+    assert.ok(/女朋友/.test(propIns.xs[1]), "候选正文里要带关系：" + propIns.xs[1]);
+    assert.ok(!writes.some((w) => /INSERT INTO pinned_facts|UPDATE pinned_facts/.test(w.sql)), "只投候选，绝不写小抄");
     const nq = writes.find((w) => /instr\(content/.test(w.sql));
     assert.ok(nq, "第五段确实去捞了正文窗口");
     assert.ok(/canonical=1/.test(nq.sql) && /quality_state/.test(nq.sql), "只读 canonical 提纯层");
@@ -466,6 +471,121 @@ try {
     assert.equal(out.stages.narrative.persons, 0);
     assert.equal(out.stages.narrative.events, 0);
     assert.ok(!writes.some((w) => /INSERT INTO lifeos_(person|event)/.test(w.sql)));
+  });
+
+  await t("榨干：每一次模型调用都钉死魔搭，prefer 那种会自动降级的写法彻底退出", async () => {
+    const { KV } = memKv();
+    const seen = [];
+    const out = await spendRemainder(cookieEnv({ KV }), NIGHT, {
+      force: true, balance: 10, reserve: 0, spendPerRun: 2,
+      callModel: async (b) => { seen.push(b); return { ok: true, provider: "modelscope", text: "摘要" }; }
+    });
+    assert.equal(out.calls, 2);
+    assert.ok(seen.length >= 2, "该有调用发生");
+    for (const b of seen) {
+      assert.equal(b.pinProvider, "modelscope", "夜间榨干必须钉住魔搭，不许靠顺序赌它排第一");
+      assert.equal(b.freeOnly, true);
+      assert.equal(b.prefer, undefined, "prefer 失败会自动降级到整条免费链——正是要根除的那个行为");
+    }
+  });
+
+  await t("榨干：拿不到魔搭时停下来，并把真实原因写进台账而不是只留一个词", async () => {
+    const { KV } = memKv();
+    const rows = [];
+    const env = cookieEnv({ KV, DB: { prepare(sql) { return {
+      bind(...xs) { rows.push({ sql, xs }); return this; },
+      async run() { return { success: true }; },
+      async all() { return { results: [] }; },
+      async first() { return null; }
+    }; } } });
+    const out = await spendRemainder(env, NIGHT, {
+      force: true, balance: 300, reserve: 0,
+      callModel: async () => ({ ok: false, code: "pinned_unavailable", attempts: [], provider: null, detail: "没配 MODELSCOPE_API_KEY" })
+    });
+    assert.equal(out.calls, 0, "钉不到目标就一次都不算花过");
+    assert.equal(out.cut, "modelscope_unavailable");
+    assert.equal(out.fail.code, "pinned_unavailable");
+    assert.match(out.fail.detail, /MODELSCOPE/);
+    const row = rows.filter((r) => /modelscope_spend/.test(r.sql)).pop();
+    assert.ok(row, "即使 0 次也要留一行");
+    assert.ok(/modelscope_unavailable/.test(row.xs[6]), "error 列要能直接 SELECT 出原因：" + row.xs[6]);
+  });
+
+  await t("榨干④：样本游标跨轮续跑——修掉「每轮重烧前 9 条、第五段被饿死」", async () => {
+    const { KV, store } = memKv();
+    const { DB } = fakeDb({});
+    const env = cookieEnv({ KV, DB });
+    const stub = msStub();
+    // 第一轮只给 16 子请求：扣掉各段固定开销，20 条样本肯定跑不完
+    const r1 = await spendRemainder(env, NIGHT, { force: true, balance: 60, reserve: 0, subreqCap: 16, callModel: stub });
+    const s1 = r1.stages.intent_ms;
+    assert.ok(s1, "第一轮就该跑到意图段");
+    assert.ok(s1.tested > 0 && s1.tested < s1.total, "预算本该不够：" + s1.tested + "/" + s1.total);
+    assert.equal(s1.complete, false);
+    assert.equal(s1.from_cursor, 0, "第一轮从第 0 条开始");
+    const first = s1.tested;
+    assert.ok(store.has("dq:ms:intent-cursor"), "没跑完必须留游标");
+    const before = stub.seen.length;
+    // 第二轮放宽预算：必须从断点接着跑完，而不是又从第 0 条重烧
+    const r2 = await spendRemainder(env, NIGHT, { force: true, balance: 60, reserve: 0, subreqCap: 400, callModel: stub });
+    const s2 = r2.stages.intent_ms;
+    assert.equal(s2.from_cursor, first, "第二轮必须从第 " + first + " 条接着跑");
+    assert.ok(s2.tested >= s2.total, "第二轮该凑齐 20 条了，实得 " + s2.tested);
+    assert.equal(s2.complete, true);
+    assert.equal(stub.seen.length - before, s2.total - first, "只该测剩下的样本，一条都不能重烧");
+    assert.ok(!store.has("dq:ms:intent-cursor"), "跑完要删游标，别让明天从中间开始");
+    // 这段能收尾了，第五段才可能轮到——这正是 11-20 实测 lifeos_person 0 行的根因
+    assert.ok(r2.stages.narrative, "意图段完成后，第五段必须被走到");
+  });
+
+  await t("榨干：不自带超时的段拿到 40 秒（15:30 实测正好卡死在 15000）", async () => {
+    const { KV } = memKv();
+    // 用摘要分支验：它是唯一不自己声明 timeoutMs 的段，超时完全由夜间这一层决定。
+    const { DB } = fakeDb({ docs: [{ doc_id: "d1", title: "某份档案", body: "正文" }, { doc_id: "d2", title: "另一份", body: "正文" }] });
+    const seen = [];
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 10, reserve: 0, spendPerRun: 2,
+      callModel: async (b) => { seen.push(b); return { ok: true, provider: "modelscope", text: "摘要" }; }
+    });
+    assert.ok(seen.length >= 1, "该发生调用");
+    for (const b of seen) {
+      assert.ok(Number(b.timeoutMs) >= 40000, "夜间提示词四五千字，15 秒会正好截断：" + b.timeoutMs);
+      assert.equal(b.pinProvider, "modelscope", "放宽超时的前提仍然是只打魔搭，不许借机降级");
+      assert.equal(b.freeOnly, true);
+    }
+    assert.equal(out.calls, 2);
+  });
+
+  await t("榨干：段里自己写了超时就用它自己的（意图样本 9 秒，别一律拖到 40 秒）", async () => {
+    const { KV } = memKv();
+    const { DB } = fakeDb({});
+    const seen = [];
+    await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 30, reserve: 0, subreqCap: 400,
+      callModel: async (b) => { seen.push(b); return { ok: true, provider: "modelscope", text: "好" }; }
+    });
+    const intentCalls = seen.filter((b) => /分类意图|intent|判断这句/i.test(String((b.messages || [])[0] || {}).content || ""));
+    if (!intentCalls.length) {
+      // 兜不住具体提示词也要钉住"更短的自有超时没被覆盖成 40 秒"
+      const shortOnes = seen.filter((b) => Number(b.timeoutMs) < 40000);
+      assert.ok(shortOnes.length > 0, "意图段的自有短超时被夜间层覆盖了，白等 40 秒");
+      return;
+    }
+    for (const b of intentCalls) assert.ok(Number(b.timeoutMs) <= 20000, "意图样本不该等到 40 秒：" + b.timeoutMs);
+  });
+
+  await t("榨干：墙上时间到点就收手，绝不让两轮叠在一起跑", async () => {
+    const { KV } = memKv();
+    const { DB } = fakeDb({ unaudited: proposals(40) });
+    let calls = 0;
+    const stub = msStub();
+    const r = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 500, reserve: 0, subreqCap: 4000, wallMs: 1,
+      callModel: async (b) => { calls++; await new Promise((x) => setTimeout(x, 2)); return stub(b); }
+    });
+    assert.equal(r.cut, "wall_clock", "该因为时间预算收手，实得 " + r.cut);
+    assert.ok(calls <= 3, "到点后不该继续排调用，实得 " + calls);
+    assert.equal(r.no_work, false, "是预算收手，不是没活可干，两者不能混记");
   });
 
   console.log("modelscope-daily: " + n + " 项通过");

@@ -1006,9 +1006,33 @@ export async function callModel(env, args) {
       ),
     cool
   );
-  const chain = guarded.chain;
-  const cooledKeys = guarded.cooled_keys;
+  let chain = guarded.chain;
+  let cooledKeys = guarded.cooled_keys;
   let coolDirty = false;
+
+  // 夜间魔粒专用硬钉：这一次调用只准花魔搭的魔粒，一条都不许落到别的池子。
+  // 为什么不能用 prefer：prefer 失败后会自动降级到整条免费链。2026-11-20 实测整晚
+  // ms_quota_drain 全落在 workersai(1–2 次/轮) 和 radeon(4 次/轮)，魔搭一次都没被试到，
+  // 300 粒原地不动，还顺手烧了别人的免费额度——"降级"这件事对榨某个指定池子本身就是错的。
+  // 定位过程：白天批量链（daily-batch 的 makeFreeCaller）一直有传 scenario:"drain"，
+  // 唯独夜间 spendRemainder 的 doCall 没传——所以它整晚按面板日常 ↑↓ 序跑，
+  // workersai/radeon 排在前面就永远轮不到魔搭。故这里不依赖 drain：谁钉就听谁的，
+  // 顺序、冷却、降级都不得越过这个目标。
+  // 冷却也不能把它埋掉：它是唯一目标，冷却了照试一次（1 子请求），失败把原因如实带回去。
+  const pin = String(a.pinProvider || "").trim().toLowerCase();
+  if (pin) {
+    const full = buildChain(env, { freeOnly: true, scenario: "drain" });
+    const hit = full.find((c) => String(c.provider || "").toLowerCase() === pin
+      || String(c.key || "").toLowerCase() === pin);
+    if (!hit) {
+      return {
+        ok: false, code: "pinned_unavailable", ms: 0, attempts: [], degraded: false, pin,
+        detail: "钉定的通道不在已配置通道里（检查该 provider 的 API Key 与 MODEL 变量）"
+      };
+    }
+    chain = [hit];
+    cooledKeys = Number(cool[hit.key]) > Date.now() ? [hit.key] : [];
+  }
   const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 
   if (!chain.length) {

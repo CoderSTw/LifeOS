@@ -21,14 +21,15 @@ import { maskForRouter } from "./redact.js";
 import { parseReminder } from "./reminders.js";
 import { beijingDate } from "./health.js";
 
-export const INTENTS = ["query", "record", "ask", "task", "remind"];
+export const INTENTS = ["query", "record", "ask", "task", "remind", "correct"];
 
 export const INTENT_LABELS = {
   query: "查询",
   record: "记录",
   ask: "问答",
   task: "问答 · 执行",
-  remind: "记录 · 待办"
+  remind: "记录 · 待办",
+  correct: "更正"
 };
 
 const IDEA_RE = /(我突然想到|我想到|突然想到|想到|我觉得|我认为|我感觉|我意识到|意识到|突然意识到|才发现|才意识到|我发现|原来|也许|或许|如果|是不是|我有个想法|一个想法|点子|复盘|反思|我不想|我不喜欢|不喜欢|讨厌|再也不|以后不|我猜|依我看|我看|很重要|最重要|在意|重视)/;
@@ -41,6 +42,30 @@ const RECORD_LABELS = { past: "往事", now: "当下", idea: "妙想", todo: "�
 export function isQuestionText(text) {
   const s = String(text == null ? "" : text).trim();
   return QUESTION_TAIL_RE.test(s) || QUERY_RE.some((re) => re.test(s));
+}
+
+// 更正句：「不是 2022 年，是 2021 年」「把 X 改成 Y」「我说错了，是…」。
+// 以前这些会被当成一条新记录存进去——他说「不能通过我的输入来改正」就是这个
+// （2026-11-19）。这里只认明确的更正句式；普通否定（我不是不想去，是没时间）
+// 没有数字也没有更正词，不会命中。
+export function parseCorrection(text) {
+  const s = String(text || "").trim();
+  if (!s) return { matched: false };
+  let m = s.match(/^(?:把|将)(.{2,40}?)(?:改成|改为|更正为|纠正为|写成|记成)(.{1,60})$/);
+  if (m) {
+    const oldText = m[1].replace(/^(把|将)/, "").trim();
+    const newText = m[2].trim();
+    if (oldText && newText) return { matched: true, oldText, newText };
+  }
+  m = s.match(/不是(.{2,40}?)[，,。；;\s]*(?:而是|应该是|是)(.{1,60})$/);
+  if (m) {
+    const oldText = m[1].trim(), newText = m[2].trim();
+    if (/\d/.test(oldText + newText) || /(说错|记错|写错|更正|纠正|档案|记录)/.test(s)) {
+      return { matched: true, oldText, newText };
+    }
+  }
+  if (/(说错|记错|写错)了/.test(s)) return { matched: true, oldText: "", newText: "" };
+  return { matched: false };
 }
 
 export function detectRecordKind(text, nowMs = Date.now()) {
@@ -155,6 +180,11 @@ export function ruleClassify(text) {
   const rem = parseReminder(rawText);
   if (rem.matched) {
     return { intent: "remind", confidence: 0.92, reminder: rem, record_kind: "todo", record_date: rem.today, is_state: false, why: { remind: true } };
+  }
+  // 更正优先于一切：它必须去改已有档案，绝不能又存一条新记录。
+  const corr = parseCorrection(rawText);
+  if (corr.matched) {
+    return { intent: "correct", confidence: 0.92, correction: corr, why: { correct: true } };
   }
   // 纯应答/笑声：不该落库、也不该叫模型（实测「哈哈哈」曾花 8 秒还存了一条）
   const noise = /^[\s，。！？、~～]*(哈+|嗯+|哦+|噢+|啊+|好的?|行|可以|收到|知道了|在吗|在干嘛|晚安|早安|早|辛苦了?|OK|ok)[\s！!。~～，、]*$/.test(rawText.trim());
@@ -327,6 +357,7 @@ export async function classifyIntent(env, text, opts = {}) {
     record_kind: rule.record_kind,
     record_date: rule.record_date,
     is_state: rule.is_state,
+    correction: rule.correction,
     model: null,
     ms: 0
   };
@@ -346,10 +377,10 @@ export async function classifyIntent(env, text, opts = {}) {
   //     并加了反方向门禁（规则笃定是查档案时，模型不许降回 ask）。
   //     口径每变一次键就必须换一次版本——实测「今天是几号」就是被 v8 缓存里的旧 query 结论供着，
   //     门禁当场形同虚设（缓存 TTL 1 小时，期间每次问都白跑检索）。
-  // v10：陈述句直接落地为 record（不再交给模型改命），「的时候/那次」不再当问句信号。
+  // v12：陈述句直接落地为 record（不再交给模型改命），「的时候/那次」不再当问句信号。
   //      十条真实语料实测：段奇闻那句被判 query、灵魂共鸣被判 ask，都没进档案。
-  // v11：「我是什么时间从卡巴离开的」这类个人事实问句规则直接定 query，省一次模型往返。
-  const cacheKey = "intent:v12:" + simpleHash(normalized);
+  // v13：更正句（不是X是Y / 把X改成Y）单独成类，去改已有档案而不是再存一条。
+  const cacheKey = "intent:v13:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -386,6 +417,27 @@ export async function classifyIntent(env, text, opts = {}) {
   const kws = Array.isArray(j.keywords)
     ? j.keywords.map((x) => String(x).trim()).filter((x) => x.length >= 2 && x.length <= 14).slice(0, 6)
     : [];
+  // 第二意见（2026-11-19）：只有模型给出「会触发动作」的意图、且和规则判断不一致时，
+  // 才多问另一个免费模型一次。两个模型不一致时保守处理：规则说记录就记录，
+  // 否则按问答（宁可少跑一次检索，也不要乱查档案或乱建任务）。他说的「多模型发散」花在这里。
+  const modelIntent = String(j.intent);
+  let vote = null;
+  if (!opts.noSecond && !opts.force && ["query", "task", "remind"].includes(modelIntent) && modelIntent !== rule.intent) {
+    try {
+      const r2 = await opts.callModel(env, {
+        messages: [
+          { role: "system", content: CLASSIFY_SYSTEM },
+          { role: "user", content: String((routed && routed.masked) || normalized).slice(0, 600) }
+        ],
+        maxTokens: 120, temperature: 0, timeoutMs: 7000, freeOnly: true,
+        task: "classify_vote", role: "small", prefer: "radeon-deepseek"
+      });
+      if (r2 && r2.ok) {
+        const j2 = safeJson(r2.text);
+        if (j2 && INTENTS.includes(String(j2.intent))) vote = String(j2.intent);
+      }
+    } catch { /* 第二意见拿不到就按第一意见 + 门禁处理 */ }
+  }
   // 硬问句不被模型降级成 record：
   // 「我记得我考公考过几次来着」线上实测被 glm 判成 record，问题就被吞掉了。
   // 「你说世界上有鬼吗」被判 record 后存成一条“当下”，还生成了候选事实——问句永远不该进账本。
@@ -400,6 +452,10 @@ export async function classifyIntent(env, text, opts = {}) {
   // 真正的交付物（"把账单导出成 Excel"）有硬信号，保持 task 不变。
   let finalIntent = String(j.intent);
   let source = "model";
+  if (vote && vote !== modelIntent) {
+    finalIntent = rule.intent === "record" ? "record" : "ask";
+    source = "vote_split";
+  }
   if (finalIntent === "task" && !taskHardSignal(normalized)) {
     finalIntent = "ask";
     source = "task_gate";
@@ -452,9 +508,10 @@ export async function classifyIntent(env, text, opts = {}) {
     keywords: Array.from(new Set(kws.concat(fallbackKeywords(normalized)))).slice(0, 6),
     rewritten: String(j.rewritten || "").slice(0, 400),
     source,
-    confidence: 0.75,
+    confidence: source === "vote_split" ? 0.7 : 0.75,
     model: r.model || null,
     provider: r.provider || null,
+    vote: vote || null,
     ms
   };
   if (env && env.KV) {
@@ -474,6 +531,10 @@ export function understandingLine(c, text) {
     const r = c.reminder || {};
     const topic = r.whenLabel || r.title || r.ask || "";
     return topic ? "记录 · 待办 · " + topic : "记录 · 待办";
+  }
+  if (c.intent === "correct") {
+    const k = c.correction || {};
+    return k.oldText && k.newText ? "更正 · " + k.oldText + " → " + k.newText : "更正 · 等你说改哪条";
   }
   if (c.intent === "record") {
     return "记录 · " + (RECORD_LABELS[c.record_kind] || "当下");

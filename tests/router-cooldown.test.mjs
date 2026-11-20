@@ -149,6 +149,75 @@ try {
     invalidateCooldowns();
   });
 
+  await t("pinProvider：钉死魔搭时一条都不许落到别的池子（夜间榨干的硬约束）", async () => {
+    const { KV } = memKv();
+    const env = {
+      KV,
+      ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+      MODELSCOPE_API_KEY: "ms-test-key-0123456789012345678901234567890",
+      AI: { run: async () => { throw new Error("钉死模式下绝不该碰 Workers AI"); } }
+    };
+    invalidateFreeOrder();
+    invalidateCooldowns();
+    const urls = [];
+    globalThis.fetch = async (url) => {
+      urls.push(String(url));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "好" } }], usage: { prompt_tokens: 2, completion_tokens: 1 } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const r = await callModel(env, {
+      messages: [{ role: "user", content: "hi" }], pinProvider: "modelscope",
+      freeOnly: true, task: "ms_quota_drain"
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.attempts.length, 1, "钉死时链上只该有一条：" + JSON.stringify(r.attempts));
+    assert.equal(r.attempts[0].key, "modelscope-free");
+    assert.equal(r.provider, "modelscope");
+    assert.ok(urls.every((u) => /modelscope/i.test(u)), "不该出现别的域名：" + urls.join(","));
+    invalidateFreeOrder();
+    invalidateCooldowns();
+  });
+
+  await t("pinProvider：没配这个 provider 就如实回 pinned_unavailable，一次请求都不发", async () => {
+    const { KV } = memKv();
+    const env = { KV, ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890" };
+    invalidateFreeOrder(); invalidateCooldowns();
+    let hits = 0;
+    globalThis.fetch = async () => { hits++; return new Response("{}", { status: 200 }); };
+    const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], pinProvider: "modelscope", freeOnly: true });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "pinned_unavailable");
+    assert.equal(hits, 0, "钉不到目标就不该退回去烧别的池子");
+    invalidateFreeOrder(); invalidateCooldowns();
+  });
+
+  await t("pinProvider：目标在冷却中也照试一次，不能被挪到链尾后永远轮不到", async () => {
+    // 这正是 2026-11-20 整晚的死因形态：魔搭被挪到链尾，前面 workersai 一成功就没人再试它。
+    const { KV } = memKv();
+    const env = {
+      KV,
+      ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890",
+      MODELSCOPE_API_KEY: "ms-test-key-0123456789012345678901234567890"
+    };
+    invalidateFreeOrder(); invalidateCooldowns();
+    await saveCooldowns(env, { "modelscope-free": Date.now() + 10 * 60 * 1000 });
+    let msHits = 0, otherHits = 0;
+    globalThis.fetch = async (url) => {
+      if (/modelscope/i.test(String(url))) msHits++; else otherHits++;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "好" } }], usage: { prompt_tokens: 2, completion_tokens: 1 } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const r = await callModel(env, { messages: [{ role: "user", content: "hi" }], pinProvider: "modelscope", freeOnly: true });
+    assert.equal(r.ok, true, "冷却不该成为不试的理由：" + JSON.stringify(r));
+    assert.equal(msHits, 1, "钉死的冷却目标照试一次");
+    assert.equal(otherHits, 0, "目标之外一条都不许试");
+    invalidateFreeOrder(); invalidateCooldowns();
+  });
+
   await t("批量链也吃冷却：榨额度时不会反复撞同一个 429", async () => {
     const { KV } = memKv();
     const env = { KV, ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", AI: { run: async () => ({ response: "好" }) } };

@@ -19,6 +19,7 @@ import {
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
+import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -720,11 +721,28 @@ export async function correctionSave(env, body) {
   const oldText = s(body.old_text, 2000).trim();
   const newText = s(body.new_text, 2000).trim();
   if (!docId || !oldText || !newText) return fail("fields_required");
-  const d = await one(env, "SELECT doc_id FROM documents WHERE doc_id=?", docId);
+  // 2026-11-19 实测：这里原来只往 doc_corrections 写一行，正文根本没改——
+  // 用户改完再看还是旧内容，检索也还是旧内容。现在真正落盘，再留痕。
+  const d = await one(env,
+    "SELECT doc_id, title, content, body_md FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
   if (!d) return fail("doc_not_found", 404);
+  const content0 = String(d.content || "");
+  const body0 = String(d.body_md || "");
+  let content = content0, bodyMd = body0, applied = false;
+  if (content0.includes(oldText)) { content = content0.replace(oldText, newText); applied = true; }
+  if (body0.includes(oldText)) { bodyMd = body0.replace(oldText, newText); applied = true; }
+  if (!applied) return fail("old_text_not_found", 404);
+  const title = String(d.title || "").includes(oldText) ? String(d.title).replace(oldText, newText) : String(d.title || "");
+  const now = nowIso();
+  const bytes = new TextEncoder().encode(content).length;
+  const sha = await sha256Text(content);
+  await run(env,
+    "UPDATE documents SET title=?, content=?, body_md=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
+    "WHERE doc_id=?",
+    title.slice(0, 60), content, bodyMd, bytes, sha, now, now, docId);
   await run(env,
     "INSERT INTO doc_corrections (doc_id, old_text, new_text, edited_at) VALUES (?,?,?,?)",
-    docId, oldText, newText, nowIso());
+    docId, oldText, newText, now);
   return { ok: true, msg: "已更正并留痕，原话仍可查看" };
 }
 
@@ -2053,6 +2071,11 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "quotes/today" && method === "GET") return ok(await quoteOfDay(env, q("date")));
     if (action === "quotes/import" && method === "POST") return ok(await importQuotes(env, body.text));
     if (action === "ideas/recent" && method === "GET") return ok(await listRecentIdeas(env, q("limit") || 3));
+    // 当天的综合：只读最近一篇；POST 可以强制现在生成（测试/手动）。
+    if (action === "life/synthesis" && method === "GET") return ok(await latestSynthesis(env));
+    if (action === "life/synthesis" && method === "POST") {
+      return ok(await buildDailySynthesis(env, { day: body.date || beijingDate(Date.now()) }));
+    }
     if (action === "records/reclassify" && method === "POST") {
       return ok(await reclassifyRecord(env, { inboxId: body.inbox_id, kind: body.record_kind }));
     }
@@ -2062,8 +2085,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "records/undo" && method === "POST") {
       return ok(await undoInboxRecord(env, { inboxId: body.inbox_id, text: body.text }));
     }
-    if (action === "records/recent" && method === "GET") {
-      return ok(await recentRecords(env, { days: Number(q("days")) || 30 }));
+    if (action === "records/recent" && method === "GET") {      return ok(await recentRecords(env, { days: Number(q("days")) || 30 }));
     }
     if (action === "stats" && method === "GET") return ok(await archiveStats(env));
     if (action === "tree" && method === "GET") return ok(await archiveTree(env));

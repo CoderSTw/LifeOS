@@ -170,9 +170,13 @@ async function writeSpendRow(env, day, now, out) {
           // 2026-11-19 补：单轮到底为什么停（额度见底 / 单轮上限 / 子请求天花板 / 没活可干），
           // 以及这一轮各阶段各干了多少。以前只有 calls，"20 次就停"看起来像模型挂了，其实是被平台掐的。
           subreq: out.subreq ?? null, cut: out.cut ?? null,
-          no_work: !!out.no_work, stages: out.stages || null
+          no_work: !!out.no_work, stages: out.stages || null,
+          // 停下来那一刻的真实原因。2026-11-20 整晚 cut=non_modelscope 却查不到为什么，
+          // 因为没有这一列——只知道没花魔粒，不知道魔搭到底是被冷却、没配 key、还是根本没被试。
+          fail: out.fail || null
         }),
-        out.code || null,
+        // error 列写停机原因的一句话，便于直接 SELECT 出来看，不用逐行解析 detail
+        out.fail ? (out.cut + " " + (out.fail.code || "") + " " + (out.fail.provider || "")).trim() : (out.code || null),
         new Date(now).toISOString(), new Date(now).toISOString(), new Date(now).toISOString()
       ).run();
     }
@@ -217,13 +221,23 @@ const SUBREQ_CAP = 28;
 const DERIVED_LOCK = "dq:ms:derived:";   // + 阶段名 + ":" + 北京日
 
 function spendState(balance, perRun, reserve, cap) {
-  return { balance, perRun, reserve, cap, calls: 0, subreq: 0, cut: null };
+  // fail：停下来那一刻的真实原因（code / provider / http_status / 各通道尝试）。
+  // 以前只有 cut=non_modelscope 一个词，查不出是冷却、没配 key 还是被降级，
+  // 于是整晚每轮白烧 6 次别的池子而没人知道——2026-11-20 就是这么过的。
+  return { balance, perRun, reserve, cap, calls: 0, subreq: 0, cut: null, fail: null, t0: Date.now() };
 }
 // need：这一次干活预计还要花几条子请求（调用 2 + 可能的写库/写 KV 1~2）
 // 另外固定留 3 条收尾：读官方余额、写一行 modelscope_spend 台账、以及阶段日锁的读取。
 // 不留这 3 条就会出现"活干完了、台账写不进去"——那正是以前短轮次隐形的原因。
 const NARR_CURSOR = "dq:ms:topic-cursor";   // 第五段的主题游标：一轮啃一个主题
+const INTENT_CURSOR = "dq:ms:intent-cursor"; // 第四段的样本游标：没跑完就下一轮接着，别重烧
 const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子请求，不能提前花光
+
+// 夜间这一串调用的墙上时间预算。单轮最坏 9 次调用；40 秒超时看着不贵，
+// 但 10 分钟一节拍，真花到 400 秒就会跟下一轮叠在一起，两台实例并发跑同一段更难看。
+// 所以除了子请求上限，再压一条时间线：到点就停手，剩下的留给下一轮（各段都有游标）。
+const DRAIN_TIMEOUT_MS = 40000;
+const DRAIN_WALL_MS = 300000;
 
 // content_hash 是 NOT NULL 无默认的列，写候选行必须自己算一个。
 async function shaHex(text) {
@@ -236,6 +250,8 @@ function canSpend(s, need = 3) {
   if (s.calls >= s.perRun) { s.cut = s.cut || "per_run"; return false; }
   if (!(s.balance > s.reserve)) { s.cut = s.cut || "balance_floor"; return false; }
   if (s.subreq + need + TEARDOWN_RESERVE > s.cap) { s.cut = s.cut || "subrequest_cap"; return false; }
+  // 墙上时间也到了就收手：宁可这一轮少花几粒，也不要两轮叠跑
+  if (Date.now() - s.t0 > (s.wall || DRAIN_WALL_MS)) { s.cut = s.cut || "wall_clock"; return false; }
   return true;
 }
 // 与 daily-batch 的 makeFreeCaller 同一口径：试了几个通道 + 1 行台账 + 健康度真打的那几次 KV
@@ -245,6 +261,19 @@ function accountCall(s, r) {
 }
 // 只认魔搭：拿不到魔搭就停，绝不滑到别的模型凑数（Owner 硬规则）
 function isMs(r) { return !!(r && r.ok && (!r.provider || r.provider === "modelscope")); }
+
+// 停下来时把真实原因留在预算对象上，最后随台账落库。
+// 只记一个词（non_modelscope）等于没记：分不清是通道没配、被冷却、还是被 prefer 降级。
+function noteNotMs(st, r) {
+  st.cut = st.cut || (r && r.code === "pinned_unavailable" ? "modelscope_unavailable" : "non_modelscope");
+  st.fail = {
+    code: (r && r.code) || null,
+    provider: (r && r.provider) || null,
+    status: (r && (r.http_status || r.status)) || null,
+    detail: String((r && (r.detail || r.error)) || "").slice(0, 140),
+    tried: ((r && r.attempts) || []).map((x) => String(x.key || x.provider || "") + ":" + String(x.status || x.code || "ok")).slice(0, 6)
+  };
+}
 
 // —— 摘要池空了以后跑什么（Owner 2026-11-19「第二条」）——
 // 实测：非微信/账单的 274 篇档案已 100% 摘要完，摘要池天天是 0；
@@ -312,7 +341,7 @@ async function drainDerived(env, now, day, ctx) {
   // 统一出口：只有魔搭成功才计一次、扣一粒；不是魔搭就整段停手
   const call = async (body) => {
     const r = await doCall(body);
-    if (!isMs(r)) { out.halted = true; s.cut = s.cut || "non_modelscope"; return null; }
+    if (!isMs(r)) { out.halted = true; noteNotMs(s, r); return null; }
     s.calls++; s.balance -= 1;
     return r;
   };
@@ -329,6 +358,10 @@ async function drainDerived(env, now, day, ctx) {
   };
   const put = async (key, val, ttl) => {
     try { if (env.KV) { bump(1); await env.KV.put(key, JSON.stringify(val), { expirationTtl: ttl }); } } catch {}
+  };
+  // 跑完了就把游标删掉：留着会让第二天误从中间开始（游标里带 day 也会挡住，但删掉最干净）
+  const dropCursor = async (key) => {
+    try { if (env.KV) { bump(1); await env.KV.delete(key); } } catch {}
   };
 
   // ① 还没预检的候选事实：与白天 jobProposalAudit 同一提示词、同一判分口径，只写 audit_json。
@@ -529,28 +562,48 @@ async function drainDerived(env, now, day, ctx) {
     const noKv = Object.create(env || {});
     noKv.KV = null;
     const total = INTENT_SAMPLES.length;
-    let tested = 0, hit = 0, modelN = 0, complete = true;
+    // 游标必须落盘。2026-11-20 审出来的饿死 bug：这段以前每轮都从第 0 条重跑，
+    // 而日锁要求"单轮跑完 20 条"才落——20 条 × ≈3 子请求 ≈ 60，远超 SUBREQ_CAP 28，
+    // 于是每轮只能测 ~9 条、lock 永远拿不到、下一轮再从第 0 条开始。
+    // 后果有两层：这一段的准确率永远是同一批前 9 条的数（假完整），
+    // 而且排在它后面的第五段「本人叙事」被彻底饿死，一次都没跑过（实测 lifeos_person 0 行）。
+    let startAt = 0, tested = 0, hit = 0, modelN = 0, complete = true, ranThisRound = 0;
     const miss = [];
+    try {
+      bump(1);
+      const c = env.KV ? await env.KV.get(INTENT_CURSOR, "json") : null;
+      if (c && c.day === day) {
+        startAt = Math.max(0, Math.min(total, Number(c.i) || 0));
+        tested = Number(c.tested) || 0; hit = Number(c.hit) || 0;
+        modelN = Number(c.model_n) || 0;
+        if (Array.isArray(c.miss)) miss.push(...c.miss);
+      }
+    } catch {}
     const adapter = async (_e, body) => {
       const r = await doCall(body);
-      if (!isMs(r)) { out.halted = true; s.cut = s.cut || "non_modelscope"; return r; }
+      if (!isMs(r)) { out.halted = true; noteNotMs(s, r); return r; }
       s.calls++; s.balance -= 1; modelN++;
       return r;
     };
-    for (const smp of INTENT_SAMPLES) {
+    for (const smp of INTENT_SAMPLES.slice(startAt)) {
       if (!can(4)) { complete = false; break; }
       const c = await classifyIntent(noKv, smp.t, { callModel: adapter, force: true });
       if (out.halted) { complete = false; break; }
-      tested++;
+      ranThisRound++; tested++;
       const okIntent = c && c.intent === smp.want;
       const okKind = !smp.kind || (c && c.record_kind === smp.kind) || smp.want !== "record";
       if (okIntent && okKind) hit++;
       else if (miss.length < 10) miss.push({ t: smp.t, want: smp.want + (smp.kind ? "/" + smp.kind : ""), got: (c && c.intent) + (c && c.record_kind ? "/" + c.record_kind : ""), src: c && c.source });
     }
     const acc = tested ? Math.round((hit / tested) * 100) : 0;
+    startAt += ranThisRound;
+    // 游标每轮都要写：不写完就退出去，下一轮接着跑，而不是从头再烧一遍同样的样本。
+    if (!complete) await put(INTENT_CURSOR, { day, i: startAt, tested, hit, model_n: modelN, miss: miss.slice(0, 10) }, 60 * 60 * 24);
+    else await dropCursor(INTENT_CURSOR);
     if (tested) await put("dq:intent-ms:" + day, { at, acc, n: tested, hit, model_n: modelN, total, complete, miss: miss.slice(0, 10) }, 60 * 60 * 24 * 30);
     if (complete && tested >= total) await finish("intent", { acc, n: tested });
-    out.stages.intent_ms = { acc, tested, total, model_n: modelN, complete };
+    // from_cursor 让台账说清"这轮的 9 条是第 10–18 条，不是又测了一遍前 9 条"
+    out.stages.intent_ms = { acc, tested, total, model_n: modelN, complete, from_cursor: startAt - ranThisRound, ran: ranThisRound };
   }
 
   // ⑤ 本人叙事 + 人物层：档案里竹笛命中 100 篇、赵鑫 58 篇，而 lifeos_person 0 行、小抄 0 条。
@@ -584,7 +637,7 @@ async function drainDerived(env, now, day, ctx) {
         ).bind("%" + topic + "%").all();
         docs = (r && r.results) || [];
       } catch {}
-      const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0 };
+      const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0, proposed: 0 };
       if (!docs.length) st.skipped = "no_source";
       else if (can(4)) {
         const merged = docs.map((d) =>
@@ -636,9 +689,31 @@ async function drainDerived(env, now, day, ctx) {
                   "夜间叙事·" + topic, it.note || it.quote, it.doc_id, evidence, hash, at).run();
                 st.events++;
               }
+              // 关系事实同时投一份进 pinned_proposal：那里已经有他习惯的「采纳 / 驳回」按钮，
+              // 不必为这批候选另造一套审批界面。红线不变——模型只做候选，进的是 pending 池，
+              // 绝不写 pinned_facts、绝不自动生效。
+              if (it.kind === "person" && it.relation) {
+                const pv = "档案里记着 " + it.name + " 与你是「" + it.relation + "」关系（出处：" + (it.doc_title || "提纯层") + "）";
+                if (!junkVerdict(pv)) {
+                  try {
+                    bump(1);
+                    const seen = await env.DB.prepare("SELECT id FROM pinned_proposal WHERE value=?1 LIMIT 1").bind(pv).first();
+                    if (!seen) {
+                      bump(1);
+                      await env.DB.prepare(
+                        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) " +
+                        "VALUES (?1,?2,?3,?4,'pending',?5)"
+                      ).bind(it.name + "|关系|你和" + it.name, pv,
+                        JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]),
+                        1, at).run();
+                      st.proposed++;
+                    }
+                  } catch {}
+                }
+              }
             } catch {}
           }
-          out.marked += st.persons + st.events;
+          out.marked += st.persons + st.events + st.proposed;
         }
       }
       // 游标无论有没有产出都要前进，否则会永远卡在第 0 个主题上白烧魔粒
@@ -678,14 +753,27 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     return out;
   }
   const s = spendState(balance, perRun, reserve, cap);
+  // 单轮墙上预算做成可注入：否则测试要在CI里真等五分钟才能验到「到点收手」这一条。
+  s.wall = Number(opts.wallMs) > 0 ? Number(opts.wallMs) : DRAIN_WALL_MS;
   const bump = (n = 1) => { s.subreq += n; };
   if (!opts.force) bump(6);            // 签到那一串：KV 日键 + 账单读 + 可能的 login + 再读账单 + 写 KV + 一行台账
   if (opts.balance === undefined) bump(1);   // 官方余额接口
 
   const doCall = async (body) => {
-    const r = opts.callModel
-      ? await opts.callModel(body)
-      : await callModel(env, { ...body, maxTokens: body.maxTokens || 60, timeoutMs: 15000, prefer: "modelscope-free", freeOnly: true, task: "ms_quota_drain" });
+    // 钉死魔搭：这一轮的花费只准记在魔粒上。以前用 prefer，魔搭一排到后面就
+    // 静默改烧 workersai/radeon（2026-11-20 整晚：每轮 6 次全落在别的池子、300 粒没动）。
+    // 两条路共用同一个 req，桩测试才能直接断言"确实钉住了"，而不是只改生产分支。
+    // 夜间专用超时：白天批量那档用 15 秒（小提示词、量大、宁可快失败下一轮再来），
+    // 夜里这几段提示词动辄四五千字，魔搭免费档是偏慢的那一类。
+    // 2026-11-20 23:30 实测钉死魔搭后第一次真调用就是 `timeout / latency=15000`——
+    // 正好卡在上限上，说明真实耗时被 15 秒截断了，不是模型挂了那么绝对。
+    // 放宽到 40 秒：单轮仍受 SUBREQ_CAP 约束（最多约 9 次），最坏 9×40=360 秒，
+    // 稳在 10 分钟节拍之内，不会跟下一轮叠在一起。
+    const req = Object.assign({}, body, {
+      maxTokens: body.maxTokens || 60, timeoutMs: body.timeoutMs || DRAIN_TIMEOUT_MS,
+      pinProvider: "modelscope", freeOnly: true, task: "ms_quota_drain"
+    });
+    const r = opts.callModel ? await opts.callModel(req) : await callModel(env, req);
     accountCall(s, r);
     return r;
   };
@@ -718,7 +806,7 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
         { role: "system", content: "用一句不超过 30 个字的中文概括这份档案在讲什么。只输出那句话，不要引号。" },
         { role: "user", content: ("标题：" + (d.title || "") + "\n" + String(d.body || "")).slice(0, 1600) }
       ], maxTokens: 60, temperature: 0.2 });
-      if (!isMs(r)) { s.cut = s.cut || "non_modelscope"; break; }
+      if (!isMs(r)) { noteNotMs(s, r); break; }
       s.calls++;
       s.balance -= 1; // 该模型 1 魔粒/次（官方模型页与余额实测一致）
       const line = String(r.text || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").slice(0, 80);
@@ -749,7 +837,8 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     ok: true, day, calls: s.calls, marked, per_run: perRun,
     spent: Number.isFinite(after) ? before - after : before - s.balance,
     balance_before: before, balance_after: after,
-    subreq: s.subreq, cut: s.cut, stages, no_work: noWork
+    subreq: s.subreq, cut: s.cut, stages, no_work: noWork, fail: s.fail,
+    wall_ms: Date.now() - s.t0
   };
   // calls=0 也记一行：那正是"余额已见底/已花干净/没活可干"的证据，不该在台账上隐形。
   await writeSpendRow(env, day, now, out);

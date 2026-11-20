@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-19T09:38:45Z";
+export const MOBILE_BUILD = "2026-11-20T15:36:22Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -834,6 +834,12 @@ body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth,body:n
 #btnExercise.celebrate{animation:excheer .6s ease}
 @keyframes excheer{0%{transform:scale(1)}35%{transform:scale(1.18)}70%{transform:scale(.96)}100%{transform:scale(1)}}
 
+/* ---- 今天页简报（2026-11-19）：InstaBox 抓取端推送的外部信息源，存 KV digest:<day>:<source> ---- */
+.digest-src{font-size:11px;color:var(--ink3);font-weight:600;margin:10px 2px 2px;letter-spacing:.03em}
+.digest-item{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 12px;margin:8px 0}
+.digest-meta{font-size:11px;color:var(--ink3);margin-bottom:3px}
+.digest-title{display:block;color:var(--ink);font-weight:600;text-decoration:none;font-size:14px;line-height:1.45;word-break:break-all}
+.digest-brief{font-size:12.5px;color:var(--ink2);margin-top:4px;line-height:1.5}
 /* ===== 今天页（2026-11-13，只增加，不改主页） ===== */
 #btnToday{display:none}
 body.posture-cover #btnToday{display:flex}
@@ -1268,6 +1274,17 @@ dialog.ev-dialog::backdrop{
         <span class="tmeta">最近 3 条</span>
       </div>
       <div id="tideas"></div>
+    </section>
+
+    <section class="tsec" id="tdigestSec" hidden>
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12.5V19H4z"/><path d="M16.5 8.5H20V19h-3.5"/><path d="M7 9h6.5M7 12h6.5M7 15h4"/></svg></span>
+        <span class="tlabel">简报</span>
+        <span class="tmeta" id="tdigestMeta"></span>
+        <button id="tdigestOpen" class="mini-btn tint" type="button">完整页</button>
+      </div>
+      <div id="tdigestList"></div>
+      <div class="tempty" id="tdigestEmpty" hidden>今天还没有简报。早/午/晚的抓取轮次会自动补上。</div>
     </section>
 
     <div class="tstatus" id="tstatus"></div>
@@ -2162,6 +2179,7 @@ dialog.ev-dialog::backdrop{
     if (it === 'query') return { cls: 'query', label: '查询' };
     if (it === 'task') return { cls: 'kind-task', label: '任务' };
     if (it === 'ask') return { cls: 'ask', label: '问答' };
+    if (it === 'correct') return { cls: 'kind-task', label: '更正' };
     var u = String(info.understanding || '');
     if (/查|档案|检索|出处|哪年|什么时候|多少|谁|名字/.test(u) && !/记/.test(u)) return { cls: 'query', label: '查询' };
     return { cls: 'ask', label: '问答' };
@@ -3831,7 +3849,7 @@ dialog.ev-dialog::backdrop{
       if (jb) {
         jb.textContent = '';
         // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
-        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（每轮先跑）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', today_line:'今日一句话', modelscope_checkin:'魔粒签到（每日领 250）', modelscope_spend:'魔粒花完（夜间）' };
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检（每轮先跑）', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', synthesis:'当天综合', today_line:'今日一句话', modelscope_checkin:'魔粒签到（每日领 250）', modelscope_spend:'魔粒花完（夜间）' };
         var js = d.job_summary || [];
         if (!js.length) js = (d.jobs || []).map(function (j) { return { job: j.job, calls: j.calls || 0, rows: j.rows_written || 0, ok_runs: j.status === 'ok' || j.status === 'partial' ? 1 : 0, skipped_runs: j.status === 'skipped' ? 1 : 0 }; });
         if (!js.length) jb.appendChild(el('p', 'quiet', '还没有任务记录。'));
@@ -5227,7 +5245,50 @@ dialog.ev-dialog::backdrop{
     tLoadGaps();
     tLoadEvents();
     rvLoad();
+    tLoadDigest();
   }
+  // ---------- 今天页简报（2026-11-19）：读 /m/api/digest/today，按源分组渲染 ----------
+  function tPaintDigest(d) {
+    var sec = $('tdigestSec'), box = $('tdigestList'), meta = $('tdigestMeta'), empty = $('tdigestEmpty');
+    if (!sec || !box) return;
+    var sections = (d && d.sections) || [];
+    var total = sections.reduce(function (n, s) { return n + ((s.items || []).length); }, 0);
+    sec.hidden = total === 0;
+    if (empty) empty.hidden = total > 0;
+    if (meta) meta.textContent = total ? ('今日 ' + total + ' 条') : '';
+    box.textContent = '';
+    sections.forEach(function (s) {
+      if (!s.items || !s.items.length) return;
+      box.appendChild(el('div', 'digest-src', String(s.source)));
+      s.items.slice(0, 6).forEach(function (it) { box.appendChild(digestRow(it)); });
+      if (s.items.length > 6) {
+        var more = el('button', 'tmore', '还有 ' + (s.items.length - 6) + ' 条 ›');
+        more.type = 'button';
+        more.onclick = openDigestPage;
+        box.appendChild(more);
+      }
+    });
+  }
+  function digestRow(it) {
+    var row = el('div', 'digest-item');
+    var bits = [it.time, it.tag || it.category, it.author].filter(Boolean).join(' · ');
+    if (bits) row.appendChild(el('div', 'digest-meta', bits));
+    var a = el('a', 'digest-title', String(it.title || ''));
+    if (it.url) { a.href = it.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+    row.appendChild(a);
+    if (it.brief) row.appendChild(el('div', 'digest-brief', String(it.brief).slice(0, 140)));
+    return row;
+  }
+  function openDigestPage() {
+    try { window.open('/m/digest?key=' + encodeURIComponent(activeKey), '_blank'); } catch (e) {}
+  }
+  function tLoadDigest() {
+    if (!activeKey) return;
+    api('/m/api/digest/today').then(function (d) { tPaintDigest(d); })
+      .catch(function () { /* 简报读不到不影响今天页 */ });
+  }
+  var tdOpenBtn = $('tdigestOpen');
+  if (tdOpenBtn) tdOpenBtn.addEventListener('click', openDigestPage);
   function tPaintGaps(d) {
     var sec = $('tgapSec'), box = $('tgapList'), meta = $('tgapMeta');
     if (!sec || !box) return;

@@ -16,6 +16,7 @@ import { beijingDate } from "./health.js";
 import { insightGenerate, personaBirthYear } from "./lifeos-kit.js";
 import { extractFactFree } from "./records.js";
 import { classifyIntent } from "./intent.js";
+import { buildDailySynthesis } from "./synthesis.js";
 import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
@@ -814,6 +815,44 @@ export function parseCursor(raw) {
   return { cursor: Math.max(0, Number(parts[0]) || 0), stuck: Math.max(0, Number(parts[1]) || 0) };
 }
 
+// 任务：当天综合（2026-11-19）。
+// 把「今天记的事 + 想法 + 手表睡眠/步数」放在一起，出一份只带依据的 1–3 条结论。
+// 21:00（北京）以后自动跑一次；手动触发可强制。产出只进 documents 的派生层（category=综合），
+// 不改任何原话；第二天对话会自动带上（records.recentLifeBlock）。
+async function jobSynthesis(env, ctx) {
+  // 节流 10 分钟，避免每轮都算；是否要重算看「今天有没有新记录」。
+  const throttleKey = "dq:synthesis:try:" + ctx.day;
+  try { if (env.KV && !ctx.force && await env.KV.get(throttleKey)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"throttled"}' }; } catch {}
+  const bjHour = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
+  if (!ctx.force && bjHour < 21) {
+    return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ reason: "wait_evening", bj_hour: bjHour }) };
+  }
+  try { if (env.KV && !ctx.force) await env.KV.put(throttleKey, nowIso(), { expirationTtl: 600 }); } catch {}
+  // 已经不新了就别重跑：综合的 updated_at 晚于今天最后一条记录/想法，就跳过。
+  try {
+    const newestRec = await env.DB.prepare(
+      "SELECT MAX(created_at) AS m FROM documents WHERE category='日常记录' AND COALESCE(deleted_at,'')='' " +
+      "AND content LIKE ?1"
+    ).bind("%记录时间：" + ctx.day + "%").first();
+    const newestIdea = await env.DB.prepare(
+      "SELECT MAX(created_at) AS m FROM lifeos_idea WHERE record_date=?1 OR substr(created_at,1,10)=?1"
+    ).bind(ctx.day).first();
+    const syn = await env.DB.prepare(
+      "SELECT updated_at FROM documents WHERE logical_key=?1 LIMIT 1"
+    ).bind("综合|" + ctx.day).first();
+    const newest = [newestRec && newestRec.m, newestIdea && newestIdea.m].filter(Boolean).sort().pop() || "";
+    if (!ctx.force && syn && syn.updated_at && String(syn.updated_at) >= String(newest)) {
+      return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ reason: "up_to_date" }) };
+    }
+  } catch { /* 查不到新旧就照常重算 */ }
+  const out = await buildDailySynthesis(env, { day: ctx.day, call: ctx.call });
+  return {
+    status: out.ok ? "ok" : "error",
+    calls: 1, rows: out.ok && !out.skipped ? 1 : 0,
+    detail: JSON.stringify({ skipped: out.skipped || null, source: out.source || null, points: (out.points || []).length, records: out.records || 0, ideas: out.ideas || 0 }).slice(0, 400)
+  };
+}
+
 const JOBS = [
   // 攒下来的候选预检是这几天的正事，排在轮转外面每轮先跑：
   // 放进轮转时它每轮只能捡前面剩下的零头（实测 1–2 条），三百多条要拖一天多。
@@ -826,6 +865,7 @@ const JOBS = [
   { name: "record_extract", run: jobRecordExtract },
   { name: "intent_hardening", run: jobIntentHardening },
   { name: "doc_digest", run: jobDocDigest },
+  { name: "synthesis", run: jobSynthesis },
 ];
 
 // 跑一轮。opts.force 绕过「今天已自动跑过」的 KV 锁；opts.jobs 限定子集（单测/手动）。
@@ -876,7 +916,7 @@ export async function runDailyBatch(env, opts = {}) {
     const before = state.calls;
     let row = { status: "error", calls: 0, rows: 0, detail: "", error: null };
     try {
-      const out = await j.run(ctxEnv, { call, state, day, budget_left: () => Math.max(0, maxSubrequests - state.subreq) });
+      const out = await j.run(ctxEnv, { call, state, day, force: !!opts.force, budget_left: () => Math.max(0, maxSubrequests - state.subreq) });
       row = out;
     } catch (e) {
       row = { status: "error", calls: 0, rows: 0, detail: "", error: String(e).slice(0, 200) };

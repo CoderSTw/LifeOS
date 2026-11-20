@@ -24,7 +24,7 @@ import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders,
 // 魔搭魔粒每日自动化：北京 06:00 签到领 200(+50)，北京 21:00 后花完（Owner 2026-11-18 批准，11-19 提前到 21:00）
 import { checkin as modelscopeCheckin, spendRemainder as modelscopeSpend } from "./modelscope-daily.js";
 // 外部信息简报（InstaBox 抓取端）：KV 存储 + /api/digest/* + /m/digest 手机视图 + Cron 唤醒
-import { digestRoutes, digestMobilePage, digestCronTick } from "./digest.js";
+import { digestRoutes, digestMobilePage, digestCronTick, digestMobileToday } from "./digest.js";
 // AI 详答模式的联网检索：查外部世界，与档案检索（retrieveForChat）证据等级不同，
 // 结果必须带 URL 回查，且不进小抄/事实账本。
 import { webSearch, searchContext, webCites, searchProbe } from "./web-search.js";
@@ -35,7 +35,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, healthTodaySummary, beijingDate } from "./health.js";
-import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy } from "./records.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy, applyCorrection, recentLifeBlock, recordInsight } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -4813,6 +4813,165 @@ function bigramsOf(entities) {
   return Array.from(new Set(out)).slice(0, 6);
 }
 
+// 事实型问句的地基检查（2026-11-19）：把查询词剥成名词核，再看它到底在不在检索片段里。
+// 「我是什么时间从卡巴离开的」整包档案没有「卡巴」，模型却答「2022年7月9日」——必须挡住。
+const GROUND_STOP = new Set(["时间", "日期", "时候", "什么时候", "什么时间", "哪年", "哪一年",
+  "哪一天", "哪天", "几点", "多少", "多久", "多大", "几岁", "金额", "多少钱", "离开", "离职",
+  "辞职", "退休", "工作", "公司", "单位", "记录", "档案", "经历", "感觉", "事情", "信息"]);
+export function coreEntity(term) {
+  let s = String(term || "").trim();
+  s = s.replace(/^(从|在|是|和|跟|与|同|我|你|他|她|咱|把|给|到|去|来|离开|离职|辞职|入职|加入)+/, "");
+  s = s.replace(/(离开|离职|辞职|退休|上班|工作|去|来|到|的时候|时间|日期|的|了|吗|呢|吧)+$/, "");
+  return s.trim();
+}
+const DATE_Q_RE = /(什么时间|什么时候|哪一年|哪年|哪一天|哪天|几月|几点|多少|多久|多大|几岁|几年|多少年|金额|多少钱)/;
+
+// 名词核直接回原文找证据（2026-11-19）。例子：「卡巴」在检索排序里被回忆录挤掉，
+// 但交易分析里明确写着「卡巴教育与兼职期（2016-2017）」。这种原文证据比模型猜测可靠。
+async function lookupEntityDocs(env, entities, limit = 20) {
+  const out = [];
+  const seen = new Set();
+  for (const e of (entities || []).slice(0, 1)) {
+    // 同一个名词 15 分钟内再问，直接用上次的原文窗口，不再全表扫。
+    const ck = "ent:lookup:" + e;
+    if (env && env.KV) {
+      try {
+        const hit = await env.KV.get(ck, "json");
+        if (Array.isArray(hit)) return hit;
+      } catch {}
+    }
+    try {
+      // 只取实体前后 420 字：以前整篇 content 传给 Worker，庄/微信清洗版一篇就好几 MB，
+      // 既慢又白占内存（2026-11-20 实测 Q7 要 6–10 秒）。
+      // 同时取「最新」和「最早」两批：最新的多是聊天流水，最早的往往才是 11-04 导入的分析报告
+      // （「卡巴教育与兼职期（2016-2017）」就在交易分析里，只按最新排会永远排在 20 名之外）。
+      const SQL =
+        "SELECT doc_id, title, " +
+        "CASE WHEN instr(content, ?2) > 0 THEN substr(content, max(1, instr(content, ?2) - 160), 420) " +
+        "     ELSE substr(body_md, max(1, instr(body_md, ?2) - 160), 420) END AS seg " +
+        "FROM documents WHERE deleted_at IS NULL AND canonical=1 " +
+        "AND (content LIKE ?1 OR body_md LIKE ?1) " +
+        "ORDER BY CASE WHEN category='微信' THEN 1 ELSE 0 END ASC, created_at ";
+      const [newer, older] = await Promise.all([
+        env.DB.prepare(SQL + "DESC LIMIT ?3").bind("%" + e + "%", e, limit).all(),
+        env.DB.prepare(SQL + "ASC LIMIT ?3").bind("%" + e + "%", e, limit).all()
+      ]);
+      const rows = (((newer && newer.results) || []).concat((older && older.results) || []));
+      for (const row of rows) {
+        if (seen.has(row.doc_id)) continue;
+        seen.add(row.doc_id);
+        const seg = String(row.seg || "").replace(/\s+/g, " ").trim();
+        if (!seg) continue;
+        out.push({ title: row.title, tier: "L2", where: "原文命中", doc_id: row.doc_id, snippet: seg });
+      }
+    } catch { /* 单条查不到不影响主链路 */ }
+    if (env && env.KV && out.length) {
+      try { await env.KV.put(ck, JSON.stringify(out), { expirationTtl: 900 }); } catch {}
+    }
+  }
+  return out;
+}
+
+// 截出含名词核的原句（最多 3 句），给时间类问题当「原文答案」。
+function sentencesAround(text, entity) {
+  const t = String(text || "");
+  const out = [];
+  let idx = 0;
+  while (out.length < 3) {
+    const i = t.indexOf(entity, idx);
+    if (i < 0) break;
+    let a = Math.max(0, i - 80), b = Math.min(t.length, i + 120);
+    const left = t.lastIndexOf("。", i);
+    if (left >= 0 && i - left < 160) a = left + 1;
+    const right = t.indexOf("。", i);
+    if (right >= 0 && right - i < 200) b = right + 1;
+    out.push(t.slice(a, b).replace(/\s+/g, " ").trim());
+    idx = i + entity.length;
+  }
+  return out;
+}
+
+// 时间类问题优先看「上一问带过来的实体」，再过滤掉「那/这/几/什么」这类不能当名词核的碎片。
+function usefulCore(e) {
+  if (!e || e.length < 2 || GROUND_STOP.has(e)) return false;
+  if (/[那这他她它]/.test(e)) return false;
+  if (/(几|多少|什么|哪|多久)/.test(e)) return false;
+  return true;
+}
+
+// 检索命中的片段之外，再按名词核回原文补几段（排序会漏掉「交易分析」这种关键证据）。
+async function supportWithEntity(env, support, cores) {
+  const out = support.slice();
+  const extra = await lookupEntityDocs(env, cores);
+  const have = new Set(out.map((p) => (p.h && (p.h.doc_id || p.h.title)) || ""));
+  for (const x of extra) {
+    if (have.has(x.doc_id) || have.has(x.title)) continue;
+    out.push({ h: x, ctx: x.snippet, text: (x.title || "") + "\n" + x.snippet });
+  }
+  return out;
+}
+
+// 时间/事实类问题直接用原文作答（2026-11-19）：
+// 免费模型这个点经常空返回，而答案本来就写在原文里。把含名词核的原句摆出来，
+// 有年份就报年份，原文没写月份就明说没写——比让弱模型转述可靠。
+function cleanEvidence(s) {
+  return String(s || "")
+    .replace(/#{1,6}\s*/g, "")
+    .replace(/>\s*/g, "")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// 证据必须真的出现在片段里：名字核一个都找不到，就不许拿最像的段落凑答案。
+function pickEvidenceCore(support, cores) {
+  for (const e of cores || []) {
+    const alts = [e].concat(ENTITY_SYNONYMS[e] || []);
+    if (support.some((p) => alts.some((a) => String(p.ctx || p.text || "").includes(a)))) return e;
+  }
+  return "";
+}
+
+function evidenceAnswer(support, ent, opts) {
+  const workQ = !!(opts && opts.workQ);
+  const cands = [];
+  const seen = new Set();
+  for (const p of support) {
+    for (const s of sentencesAround(p.ctx || p.text, ent)) {
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      // 问「哪年离开/入职/干了几年」时，句子必须真的在讲工作，
+      // 否则「谷歌/苹果收入表」这种只提了名字的记录也会被当成答案（2026-11-20 审计抓到）。
+      if (workQ && !/(工作|入职|离职|辞职|离开|上班|兼职|职业|公司|工资|任职|待了|待过)/.test(s)) continue;
+      const i = s.indexOf(ent);
+      const idxs = Array.from(s.matchAll(/(?:19|20)\d{2}/g)).map((m) => m.index);
+      const near = idxs.length && i >= 0 ? Math.min.apply(null, idxs.map((x) => Math.abs(x - i))) : 999;
+      // 年份离实体越近越像「这件事的时间」；一句里堆了 4 个年份的是流水清单，压下去；
+      // 「卡巴…（2016-2017）」这种紧挨着实体的年份区间最可信，加一档。
+      const base = near === 999 ? 0 : 100 - Math.min(100, near);
+      const penalty = Math.min(30, Math.max(0, s.length - 80) / 5);
+      // 清单类句子（涉及地点/涉及事件/联系人清单）里年份是罗列，不是这件事的时间。
+      const noise = /(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(s) ? 60 : 0;
+      let bonus = 0;
+      try {
+        if (new RegExp(ent + ".{0,12}(?:19|20)\\d{2}\\s*[-–—~至]\\s*(?:19|20)\\d{2}").test(s)) bonus = 40;
+      } catch {}
+      cands.push({ s, title: (p.h && p.h.title) || "原文", score: base - penalty - noise + bonus });
+    }
+  }
+  if (!cands.length) return "";
+  cands.sort((a, b) => b.score - a.score);
+  const top = cands[0];
+  const rest = cands.slice(1)
+    .filter((c) => !/(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(c.s))
+    .slice(0, 2)
+    .map((c) => "· " + cleanEvidence(c.s) + "（" + c.title + "）");
+  const hasYear = /(?:19|20)\d{2}/.test(top.s);
+  return "最相关的一句：\n" + cleanEvidence(top.s) + "（" + top.title + "）" +
+    (rest.length ? "\n\n其他提及：\n" + rest.join("\n") : "") +
+    (hasYear ? "\n原文没写到的月份/日期我不补；要看上下文就点开来源。" : "\n原文没写具体时间，我不猜。");
+}
+
 // 同义词表：档案里的书面表述常和用户口语不同。
 // "买房"在档案里写作"购房/房产/不动产"，纯字面匹配召回不到关键段落。
 // 只覆盖最常见的人生事件，按需扩充即可。
@@ -5763,6 +5922,9 @@ async function aiChatStream(request, env) {
   if (ih) return reply(ih);
 
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
+  // 他最近的近况：想法 / 记录 / 待办 / 昨晚睡眠。让「查档案」和「聊天」都带一点上下文，
+  // 不再一问一体检、一句一条记录地各看各的（2026-11-19 他说「片面」）。
+  const lifeBlock = aiMode ? "" : await recentLifeBlock(env);
   // v3：一次分类同时拿到意图 + 检索词，替代原来「先判 RECORD/QUERY，再单独扩写检索词」两次调用。
   // 高置信走规则（0 token、0 网络），拿不准才问免费模型；这与 RouteLLM 的便宜优先同源。
   // AI 详答模式恒为 ask：省掉一次分类调用，也免得长问题被误判成 record 写进档案。
@@ -5804,16 +5966,20 @@ async function aiChatStream(request, env) {
     }
     captured = rec;
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
+    // 记完立刻回一句「我看到了什么」：谁、什么时候、什么状态、和以前哪条同主题。
+    const ins = rec.duplicate ? null : await recordInsight(env, content, rdate);
     return reply({
       ok: true, type: "record", intent: "record", understanding, record_kind: rk,
       duplicate: !!rec.duplicate, inbox_id: rec.inbox_id,
-      msg: rec.duplicate
+      insight: ins || undefined,
+      msg: (rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
         : (rec.buffered
             ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
             : (rec.doc_error
                 ? "已存进收件箱；归档暂时失败，稍后会自动重试。"
-                : "已记住；明天可以直接问回来。")),
+                : "已记住；明天可以直接问回来。")))
+        + (ins ? " 我看到了 " + ins.text + "。" : ""),
       buffered: !!rec.buffered, doc_id: rec.doc_id || null
     });
   }
@@ -5844,6 +6010,28 @@ async function aiChatStream(request, env) {
   try { await ensureCaptured(); }
   catch (e) { console.log("stream_capture_failed", String(e).slice(0, 200)); }
 
+  // 一句话更正（2026-11-19）：他要能靠说话改档案，而不是去设置里点。
+  // 「不是2022年，是2021年」→ 找到含这句的日常记录，原地改字 + 留痕；找不到就直说，不猜。
+  if (cls.intent === "correct") {
+    const corr = cls.correction || {};
+    const out = await applyCorrection(env, { oldText: corr.oldText, newText: corr.newText });
+    if (out.ok) {
+      return reply({
+        ok: true, type: "correct", intent: "correct", understanding,
+        answer: "已改：「" + out.old_text + "」→「" + out.new_text + "」，原话留痕，随时能再改回来。" +
+          (out.other_matches ? "（还有 " + out.other_matches + " 条也含这句，只改了最近那条。）" : ""),
+        sources: [], keywords: cls.keywords,
+        correction: { doc_id: out.doc_id, old: out.old_text, new: out.new_text }
+      });
+    }
+    const why = out.code === "no_target"
+      ? "档案里没有含「" + (corr.oldText || "这句") + "」的日常记录，我没敢乱改。回一句「把 X 改成 Y」，X 用原文里的一段。"
+      : out.code === "need_target"
+        ? "要改哪一条？说「把 X 改成 Y」，X 用原来那句话里的一段。"
+        : "更正没写进去（" + out.code + "），原话已收进流水，稍后再试。";
+    return reply({ ok: true, type: "correct", intent: "correct", understanding, answer: why, sources: [], keywords: cls.keywords });
+  }
+
   // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
   if (cls.intent === "ask") {
     // AI 详答档：联网 + 长文 + 120s，走同一份免费链（通用链只追加在末尾，不插队）。
@@ -5867,12 +6055,13 @@ async function aiChatStream(request, env) {
     }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
-      corePrefix, "", "【当前角色】" + maskNote, "",
+      corePrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
       "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
       "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
       "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
       "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
       "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
       "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
@@ -5880,11 +6069,14 @@ async function aiChatStream(request, env) {
     ].join("\n");
     const up0 = await callModelStream(env, {
       messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
-      maxTokens: 600, temperature: 0.4, prefer: pref
+      maxTokens: 600, temperature: 0.4, prefer: pref, timeoutMs: 18000
     });
     if (!up0.ok) {
-      return reply({ ok: true, type: "ask", intent: "ask", understanding,
-        answer: "模型暂时不可用，稍后再试。", sources: [], degraded: true });
+      // 模型全挂时别只回一句「不可用」：手里的近况和手表数字是现成的，先摆给他看。
+      const snapshot = String(lifeBlock || "").replace(/^【[^】]*】\n?/, "").trim();
+      return reply({ ok: true, type: "ask", intent: "ask", understanding, degraded: true,
+        answer: (snapshot ? "模型这次没接上，先给你看已有的：\n" + snapshot : "模型暂时不可用，稍后再试。"),
+        sources: [] });
     }
     // 不联网就说清楚：要的是最新情况时，不能让模型凭记忆硬答（2026-11-19）。
     // 但「我今年的体检报告怎么入库」问的是他自己的东西，不是外部时效信息，
@@ -5940,8 +6132,74 @@ async function aiChatStream(request, env) {
     }
   }
 
+  // 多轮：查询也要带最近几条对话，只用于理解「他/她/那件事」的指代（2026-11-19）。
+  // 以前 query 路径完全不带历史，追问一句「那他后来呢」就断线。
+  const qHistory = chatHistoryForModel(parsed.value.history, content, { turns: 6, chars: 800 });
+  const prevUser = (Array.isArray(parsed.value.history) ? parsed.value.history : [])
+    .filter((m) => m && m.role === "user" && String(m.content || "").trim() && String(m.content).trim() !== content)
+    .slice(-1)[0];
+  const followup = content.length <= 16 && /(他|她|它|那|这|还|然后|后来|呢)/.test(content);
+  const followKw = followup && prevUser ? extractEntities(String(prevUser.content || "")).slice(0, 4) : [];
+  const followLine = followup && prevUser ? "（接着上一问：「" + String(prevUser.content || "").slice(0, 80) + "」）\n" : "";
+  // 同一个名词 15 分钟内再问：直接给上次的原文答案，连检索都省掉（2026-11-20 审计）。
+  if (DATE_Q_RE.test(content) && env && env.KV) {
+    try {
+      const early = Array.from(new Set((followKw || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
+      if (early.length) {
+        const wq = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
+        const hit = await env.KV.get("ev2:" + (wq ? "w" : "g") + ":" + early[0], "json");
+        if (hit && hit.answer) {
+          return reply({
+            ok: true, type: "query", intent: "query", understanding,
+            answer: hit.answer, sources: hit.sources || [], keywords: cls.keywords,
+            evidence: true, grounded: true, cached: true
+          });
+        }
+      }
+    } catch {}
+  }
+
+  // 时间/事实类问题：不先检索、不叫模型，直接按名词核回原文找证据（2026-11-20 审计）。
+  // 检索排序会漏掉「交易分析」这种关键证据；模型又爱借别的事的日期。这条链路两头都堵住。
+  if (DATE_Q_RE.test(content)) {
+    const coresQ = Array.from(new Set((followKw || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
+    if (coresQ.length) {
+      const supportQ = await supportWithEntity(env, [], coresQ);
+      const entQ = pickEvidenceCore(supportQ, coresQ);
+      const workQ = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
+      const evQ = entQ ? evidenceAnswer(supportQ, entQ, { workQ }) : "";
+      if (!evQ) {
+        return reply({
+          ok: true, type: "query", intent: "query", understanding,
+          answer: "档案里没检索到和「" + (coresQ[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
+            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。",
+          sources: [], keywords: cls.keywords, retrieval_tier: "none", chunk_refs: [], grounded: false
+        });
+      }
+      const srcQ = supportQ.map((p) => p.h);
+      if (env && env.KV) {
+        try { await env.KV.put("ev2:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: evQ, sources: srcQ.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+      }
+      return reply({
+        ok: true, type: "query", intent: "query", understanding,
+        answer: evQ, sources: srcQ, keywords: cls.keywords,
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
+
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
-  const { terms, hits, contexts, chunkRefs, tier, trace } = await retrieveForChat(env, content, rewritten.concat(cls.keywords));
+  const { terms, hits, contexts, chunkRefs, tier, trace } = await retrieveForChat(env, content, rewritten.concat(cls.keywords, followKw));
+
+  // 事实型问题（时间/年份/金额）+ 名词核（2026-11-19）。
+  // 实测「我是什么时间从卡巴离开的」：检索给的是回忆录/时间线，里面没有卡巴，
+  // 模型就从「考公」小抄里借了 2022-07-09；而原文其实写着「卡巴教育与兼职期（2016-2017）」。
+  // 现在：按名词核直接回原文找证据；找不到就拒绝；找到就只用这些片段，别的事的日期不许借。
+  let ctxPairs = hits.map((h, i) => ({
+    h, ctx: contexts[i] || h.snippet || "",
+    text: (h.title || "") + "\n" + (contexts[i] || h.snippet || "")
+  }));
+  let modelPrefix = corePrefix;
   // 健康类问题：把昨天真实同步到的身体数据一起给模型（2026-11-19 实测）。
   // 之前问「结合体检报告和昨日的健康数据」时，档案片段里一个数字都没有，
   // 模型就自己编了「停经一年」这种话——他根本不是女性。数字只能来自 health_daily，不能猜。
@@ -5965,15 +6223,15 @@ async function aiChatStream(request, env) {
       }
     } catch { /* 健康读取失败不影响问答 */ }
   }
-  const context = (hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
+  const context = (ctxPairs.length
+    ? ctxPairs.map((p, i) => `【片段${i + 1}｜${p.h.tier || "L2"}｜来源：${p.h.title}${p.h.where ? " · " + p.h.where : ""}】\n${p.ctx}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）")
     + (healthBlock ? "\n\n" + healthBlock : "");
 
   const systemMsg = [
     "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
-    corePrefix, "", "【当前角色】" + maskNote, "",
+    modelPrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
     "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
     "下面是从他个人档案里检索到的原文片段，请只依据这些片段回答。",
     "要求：",
@@ -6000,13 +6258,18 @@ async function aiChatStream(request, env) {
     "    没有今年的体检报告就直说「档案里没找到 2026 年的体检报告」；不要编指标、诊断、病史或用药。",
     "    年份必须对上：2025 年的报告不能当成「今年的」。",
     "11. 绝不把别人的症状、指标或人群结论安到他身上（例如给男性用户写「停经」）。",
-    "    他只问「结合数据给个结论」时，先列真实数字和缺失项，再给一句常识性建议；不给诊断。"
+    "    他只问「结合数据给个结论」时，先列真实数字和缺失项，再给一句常识性建议；不给诊断。",
+    "12. 最近几句对话只用来理解「他/她/那件事」指的是谁，事实仍然只以片段为准。",
+    "    片段里没有的核心名词，不要用一个最接近的日期凑答案；说不确定比说错强。",
+    "13. 小抄（核心背景）里的日期只能用在同一个人、同一件事上。",
+    "    问的事小抄里没有，就说没有，绝不能把别的事的日期（比如考公最后一场）挪过来当答案。"
   ].join("\n");
 
   const up = await callModelStream(env, {
     messages: [
       { role: "system", content: systemMsg },
-      { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+      ...qHistory,
+      { role: "user", content: followLine + "档案片段：\n" + context + "\n\n用户的问题：" + content }
     ],
     maxTokens: 700, temperature: 0, prefer: pref
   });
@@ -6017,7 +6280,7 @@ async function aiChatStream(request, env) {
   const stQuery = await storedOf({ type: "query" });
   return pipeStream(up, {
     type: "query", intent: "query", understanding,
-    sources: hits, keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs,
+    sources: ctxPairs.map((p) => p.h), keywords: terms, retrieval_tier: tier, chunk_refs: chunkRefs,
     retrieval_trace: trace,
     ...(stQuery ? { stored: stQuery } : {})
   }, async () => {
@@ -6027,11 +6290,12 @@ async function aiChatStream(request, env) {
     // 2026-11-19 改：升级只用**免费**的 Radeon DeepSeek-V4-Flash（freeOnly 硬口径）。
     // 原先 prefer:"deepseek" 指的是付费档，且没传 freeOnly —— 付费模型被排到第一位，
     // 免费链根本没失败就扣了钱（11-18 16:07 那笔 ¥0.01 就是这么来的）。
-    if (!hits.length) return null;
+    if (!ctxPairs.length) return null;
     const r2 = await callModel(env, {
       messages: [
         { role: "system", content: systemMsg },
-        { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+        ...qHistory,
+        { role: "user", content: followLine + "档案片段：\n" + context + "\n\n用户的问题：" + content }
       ],
       maxTokens: 700, temperature: 0, prefer: "radeon-deepseek", freeOnly: true
     });
@@ -6123,6 +6387,9 @@ async function aiChatRouter(request, env) {
   const history = chatHistoryForModel(parsed.value.history, content, aiMode ? { turns: 12, chars: 4000 } : null);
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
+  // 他最近的近况：想法 / 记录 / 待办 / 昨晚睡眠。让「查档案」和「聊天」都带一点上下文，
+  // 不再一问一体检、一句一条记录地各看各的（2026-11-19 他说「片面」）。
+  const lifeBlock = aiMode ? "" : await recentLifeBlock(env);
   const maskKey = typeof parsed.value.mask === "string" ? parsed.value.mask.trim() : "default";
   let maskNote = MASKS[maskKey] || MASKS.default;
   if (maskKey === "clone") maskNote = await cloneStylePrompt(env);
@@ -6214,18 +6481,38 @@ async function aiChatRouter(request, env) {
     }
     captured = rec;
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
+    const ins2 = rec.duplicate ? null : await recordInsight(env, content, rdate);
     return replyJson({
       ok: true, type: "record", intent: "record", understanding, record_kind: rk,
-      msg: rec.duplicate
+      insight: ins2 || undefined,
+      msg: (rec.duplicate
         ? "这句刚才已经存过了，没有重复记录。"
         : (rec.buffered
             ? "数据库今天的写入额度用完了，这句话先落在云端缓冲里，恢复后会自动补进起居注（不会丢）。"
             : (rec.doc_error
                 ? "已存进收件箱；归档暂时失败，稍后会自动重试。"
-                : "已记住；明天可以直接问回来。")),
+                : "已记住；明天可以直接问回来。")))
+        + (ins2 ? " 我看到了 " + ins2.text + "。" : ""),
       duplicate: !!rec.duplicate, buffered: !!rec.buffered, inbox_id: rec.inbox_id,
       doc_id: rec.doc_id || null, op: rec.op,
       intent_source: cls.source, model_used: "none"
+    });
+  }
+
+  // ---------- 2a2) CORRECT：一句话改已有档案（与手机入口同一口径） ----------
+  if (cls.intent === "correct") {
+    try { await ensureCaptured(); } catch { /* 原话保不住也不能挡更正 */ }
+    const corr = cls.correction || {};
+    const out = await applyCorrection(env, { oldText: corr.oldText, newText: corr.newText });
+    return replyJson({
+      ok: true, type: "correct", intent: "correct", understanding,
+      answer: out.ok
+        ? "已改：「" + out.old_text + "」→「" + out.new_text + "」，原话留痕，随时能再改回来。"
+        : (out.code === "no_target"
+            ? "档案里没有含「" + (corr.oldText || "这句") + "」的日常记录，我没敢乱改。回一句「把 X 改成 Y」，X 用原文里的一段。"
+            : "更正没写进去（" + out.code + "）。"),
+      sources: [], keywords: cls.keywords,
+      ...(out.ok ? { correction: { doc_id: out.doc_id, old: out.old_text, new: out.new_text } } : {})
     });
   }
 
@@ -6265,12 +6552,13 @@ async function aiChatRouter(request, env) {
     }
     const askSystem = [
       "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
-      corePrefix, "", "【当前角色】" + maskNote, "",
+      corePrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
       "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
       "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
       "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
       "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
       "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
       "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
       "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
@@ -6278,14 +6566,16 @@ async function aiChatRouter(request, env) {
     ].join("\n");
     const r0 = await callModel(env, {
       messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
-      maxTokens: 600, temperature: 0.4, prefer: pref
+      maxTokens: 600, temperature: 0.4, prefer: pref, timeoutMs: 18000
     });
     const timeSensitive = /(今天|最近|今年|最新|现在|这两天|本周|这周|刚刚)/.test(content)
       && /(吗|呢|[？?])/.test(content)
       && !/(我的|我今年|档案|报告|记录|入库|上传)/.test(content);
+    const snapshot = String(lifeBlock || "").replace(/^【[^】]*】\n?/, "").trim();
     return replyJson({
       ok: true, type: "ask", intent: "ask", understanding,
-      answer: r0.ok ? String(r0.text || "").trim() : "模型暂时不可用，稍后再试。",
+      answer: r0.ok ? String(r0.text || "").trim()
+        : (snapshot ? "模型这次没接上，先给你看已有的：\n" + snapshot : "模型暂时不可用，稍后再试。"),
       sources: [], keywords: cls.keywords,
       ...(timeSensitive ? { note: "这句问的是最新情况。我现在不联网，答案可能过时；把它切到「AI 详答」再问一次会联网查。" } : {}),
       model_used: r0.model, model_label: r0.label, degraded: !!r0.degraded
@@ -6333,36 +6623,96 @@ async function aiChatRouter(request, env) {
   }
 
   // 检索词扩写：分类器已经给过关键词就不必再叫一次模型（省一次往返）。
+  // 查询也带最近对话（只理解指代）并把上一句的实体带进检索词（2026-11-19）。
+  const qHistory2 = chatHistoryForModel(parsed.value.history, content, { turns: 6, chars: 800 });
+  const prevUser2 = (Array.isArray(parsed.value.history) ? parsed.value.history : [])
+    .filter((m) => m && m.role === "user" && String(m.content || "").trim() && String(m.content).trim() !== content)
+    .slice(-1)[0];
+  const followup2 = content.length <= 16 && /(他|她|它|那|这|还|然后|后来|呢)/.test(content);
+  const followKw2 = followup2 && prevUser2 ? extractEntities(String(prevUser2.content || "")).slice(0, 4) : [];
+  const followLine2 = followup2 && prevUser2 ? "（接着上一问：「" + String(prevUser2.content || "").slice(0, 80) + "」）\n" : "";
+  if (DATE_Q_RE.test(content) && env && env.KV) {
+    try {
+      const early2 = Array.from(new Set((followKw2 || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
+      if (early2.length) {
+        const wq2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
+        const hit2 = await env.KV.get("ev2:" + (wq2 ? "w" : "g") + ":" + early2[0], "json");
+        if (hit2 && hit2.answer) {
+          return replyJson({
+            ok: true, type: "query", intent: "query", understanding,
+            answer: hit2.answer, sources: hit2.sources || [], keywords: cls.keywords,
+            evidence: true, grounded: true, cached: true
+          });
+        }
+      }
+    } catch {}
+  }
+  // 时间/事实类问题（与流式同一口径）：直接回原文找证据，不先检索、不叫模型。
+  if (DATE_Q_RE.test(content)) {
+    const coresQ2 = Array.from(new Set((followKw2 || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
+    if (coresQ2.length) {
+      const supportQ2 = await supportWithEntity(env, [], coresQ2);
+      const entQ2 = pickEvidenceCore(supportQ2, coresQ2);
+      const workQ2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
+      const evQ2 = entQ2 ? evidenceAnswer(supportQ2, entQ2, { workQ: workQ2 }) : "";
+      if (!evQ2) {
+        return replyJson({
+          ok: true, type: "query", intent: "query", understanding,
+          answer: "档案里没检索到和「" + (coresQ2[0] || content.slice(0, 12)) + "」直接有关的记录，所以这个问题我给不出可靠答案，也不猜。\n" +
+            "如果这事确实在档案里，换个说法（带上人名、公司名或年份）我再查一次。",
+          sources: [], keywords: cls.keywords, retrieval_tier: "none", chunk_refs: [], grounded: false
+        });
+      }
+      const srcQ2 = supportQ2.map((p) => p.h);
+      if (env && env.KV) {
+        try { await env.KV.put("ev2:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: evQ2, sources: srcQ2.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+      }
+      return replyJson({
+        ok: true, type: "query", intent: "query", understanding,
+        answer: evQ2, sources: srcQ2, keywords: cls.keywords,
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
+
   const rewritten = cls.source === "model" ? [] : await rewriteQuery(env, content);
   const { terms, hits, contexts, found, stage, chunkRefs, fts, tier, trace } =
-    await retrieveForChat(env, content, rewritten.concat(cls.keywords));
+    await retrieveForChat(env, content, rewritten.concat(cls.keywords, followKw2));
+
+  // 事实型问题 + 名词核（与流式入口同一口径）：先回原文找证据，找不到就拒绝；
+  // 找到就只用这些片段，小抄里别的事的时间不许挪用。
+  let ctxPairs2 = hits.map((h, i) => ({
+    h, ctx: contexts[i] || h.snippet || "",
+    text: (h.title || "") + "\n" + (contexts[i] || h.snippet || "")
+  }));
+  let modelPrefix2 = corePrefix;
 
   // 所有者收回了"让模型读档案"的授权时：不外发，直接给原文片段
   const allowArchive = String(env.AI_CHAT_ARCHIVE_TO_MODEL || "1") !== "0";
   if (!allowArchive) {
-    const digest = hits
-      .map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`)
+    const digest = ctxPairs2
+      .map((p, i) => `${i + 1}. ${p.h.title}\n   ${p.ctx}`)
       .join("\n\n");
     return replyJson({
       ok: true,
       type: "query",
       intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
       answer: "已关闭「让模型阅读档案」，以下为命中的原文摘录：\n\n" + digest,
-      sources: hits,
+      sources: ctxPairs2.map((p) => p.h),
       keywords: terms,
       retrieval_trace: trace
     });
   }
 
-  const context = hits.length
-    ? hits.map((h, i) => `【片段${i + 1}｜${h.tier}｜来源：${h.title}${h.where ? " · " + h.where : ""}】\n${contexts[i] || h.snippet}`).join("\n\n")
+  const context = ctxPairs2.length
+    ? ctxPairs2.map((p, i) => `【片段${i + 1}｜${p.h.tier || "L2"}｜来源：${p.h.title}${p.h.where ? " · " + p.h.where : ""}】\n${p.ctx}`).join("\n\n")
     : "（本次未检索到相关档案片段。只有当【核心背景】里正好列出了用户问的那个人或那件事时才可以据此回答；" +
       "没有就必须直说「档案里没有记录」，不得用小抄里的名字或日期去填空。）";
 
   // 系统提示词抽成变量：首答与「升级重答」必须同一口径，不然升级那次就在换题目。
   const querySystem = [
           "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
-          corePrefix,
+          modelPrefix2, lifeBlock,
           "【当前角色】" + maskNote,
           "",
           "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
@@ -6389,13 +6739,16 @@ async function aiChatRouter(request, env) {
           "   问「X是谁 / X是什么关系」时先看它：片段里写了 X 的身份就直接照原文说出来，",
           "   不要因为「X 不是用户本人」就回「没有记录」。",
           "9. 片段带 L1–L4 来源等级：L1 本人确认、L2 一手原话或凭证、L3 AI 派生、L4 参考资料。",
-          "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。"
+          "   冲突时以高等级为准；L3/L4 只能当线索，不能用来否定 L1/L2。",
+          "10. 小抄里的日期只能用在同一个人、同一件事上；问的事小抄里没有就说没有，",
+          "    绝不能把别的事的日期（比如考公最后一场）挪过来当答案。"
   ].join("\n");
 
   const answerRes = await callModel(env, {
     messages: [
       { role: "system", content: querySystem },
-      { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+      ...qHistory2,
+      { role: "user", content: followLine2 + "档案片段：\n" + context + "\n\n用户的问题：" + content }
     ],
     maxTokens: 700,
     // 事实类问答必须可复现：温度 0.3 时同一个问题三次会出现
@@ -6407,7 +6760,7 @@ async function aiChatRouter(request, env) {
 
   if (!answerRes.ok) {
     // 整条链都挂了也要给用户东西：退回原文摘录，并如实说明每一环为什么失败
-    const digest = hits.map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`).join("\n\n");
+    const digest = ctxPairs2.map((p, i) => `${i + 1}. ${p.h.title}\n   ${p.ctx}`).join("\n\n");
     const head = answerRes.code === "budget_exhausted"
       ? "今日付费预算已用完，请明天再试。以下为命中的原文摘录："
       : "模型暂时不可用（" + (answerRes.code || "all_failed") + "），以下为命中的原文摘录：";
@@ -6416,7 +6769,7 @@ async function aiChatRouter(request, env) {
       type: "query",
       intent: "query", understanding, chunk_refs: chunkRefs, retrieval_tier: tier,
       answer: head + "\n\n" + digest,
-      sources: hits,
+      sources: ctxPairs2.map((p) => p.h),
       keywords: terms,
       retrieval_trace: trace,
       degraded: true,
@@ -6435,7 +6788,8 @@ async function aiChatRouter(request, env) {
     const r2 = await callModel(env, {
       messages: [
         { role: "system", content: querySystem },
-        { role: "user", content: "档案片段：\n" + context + "\n\n用户的问题：" + content }
+        ...qHistory2,
+        { role: "user", content: followLine2 + "档案片段：\n" + context + "\n\n用户的问题：" + content }
       ],
       maxTokens: 700, temperature: 0, timeoutMs: 30000, prefer: "radeon-deepseek", freeOnly: true
     });
@@ -6761,8 +7115,10 @@ export default {
       // 11-18 那些 5 次/8 次的短轮不是模型挂了，是子请求被掐断（台账也写不进去，所以隐形）。
       // 现在 spendRemainder 自己记账（SUBREQ_CAP=28），记满就收手并把 cut 写进 modelscope_spend 台账；
       // 21:00–06:00 共 54 轮，每轮 6–10 次也有 324–540 的容量，覆盖 250 粒足够。
-      // 摘要池已 100% 耗尽，夜里改跑「已派生数据」的四段活（候选预检/小抄体检/候选归并/意图复核魔搭对照），
+      // 摘要池已 100% 耗尽，夜里改跑「已派生数据」的五段活（候选预检/小抄体检/候选归并/意图复核魔搭对照/本人叙事与人物），
       // 不再烧固定空句，也绝不把微信/账单原文发给魔搭（Owner「第二条」）。
+      // 2026-11-20 修：这条链以前只传 prefer，魔搭一被排到后面就静默降级到 workersai/radeon，
+      // 实测整晚 calls=0、cut=non_modelscope、300 粒原地没花。现在 doCall 钉死魔搭。
       if (bjHour >= 21 || bjHour < 6) {
         try {
           ctx.waitUntil(modelscopeSpend(env, Date.now(), { spendPerRun: 30 })
@@ -6944,6 +7300,8 @@ async function handleRequest(request, env, requestId) {
       // 智能对话 / 任务队列：浏览器里只有手机密钥（不是 D1 的 Bearer token），
       // 所以这里给出与 /api/* 同实现的别名，避免把 write 权限的 token 塞进前端。
       if (path.startsWith("/m/api/kit/")) return handleKit(request, env, url);
+      // 外部信息简报：今天页数据源（手机密钥鉴权，不占用 D1 Bearer）
+      if (path === "/m/api/digest/today" && method === "GET") return json(await digestMobileToday(env));
       if (path === "/m/api/ai-chat/stream" && method === "POST") return aiChatStream(request, env);
       if (path === "/m/api/ai-chat" && method === "POST") return aiChatRouter(request, env);
       // 额度看板：手机端只有手机密钥，拿不到 D1 的 Bearer token，所以给同样的别名

@@ -252,8 +252,19 @@ export function ruleClassify(text) {
   // 两句都只留在对话流水里，档案里根本没进去。只要没有疑问词、不是在要建议/要我写东西/
   // 派活儿，它就是一句记录，规则给 0.85 直接落库，省掉一次免费模型往返。
   const requesty = /(帮我|给我|替我|告诉你|告诉我|讲讲|说说|解释|介绍|翻译|聊聊|推荐|来一?个)/.test(s);
-  const declarative = !isQuestion && !isAsk && !writeChat && !howTo && !methodQuestion && !softWrite && !hardTask && !requesty;
+  // 「结合体检报告和昨天的数据给个结论」这种没有问号的分析请求，是在要答案，不是在记事情。
+  // 2026-11-20 审计：这句被陈述句规则判成 record，直接写进起居注（测试后已撤销）。
+  const analysisReq = /(结合|对比|分析一下|分析下|总结一下|评估|给个?(结论|建议|判断|分析|方案|思路)|给点建议|怎么样|该不该|要不要|有没有必要)/.test(s);
+  const declarative = !isQuestion && !isAsk && !writeChat && !howTo && !methodQuestion && !softWrite && !hardTask && !requesty && !analysisReq;
   if (declarative) intent = "record";
+  else if (analysisReq && !recordMark && !opinionStatement) intent = "ask";
+  // 「结合我的体检报告…给个结论」要走查档案：那条路有体检守卫，直接说清有没有本人报告 + 昨日数据。
+  // 走 ask 会白等免费模型 20~30 秒（2026-11-20 实测）。怎么入库/manual 问题仍归 ask。
+  // 守卫 declarative/opinionStatement：「我的体检报告去年就做好了」是陈述句，该落库成起居注，
+  // 不能被夺走 record 归属（2026-11-21 接管审计实测：修复前它被强制判 query）。
+  // declarative 已排除 analysisReq，「结合体检报告给个结论」仍是 query，不受影响。
+  if (/体检/.test(s) && /(我的|我今年|我去年|我自己|我前年|我上次)/.test(s)
+      && !howTo && !methodQuestion && !declarative && !opinionStatement) intent = "query";
 
   // 置信度：多条判据一致才高。低置信才值得花钱问免费模型。
   let confidence = 0.55;
@@ -266,6 +277,9 @@ export function ruleClassify(text) {
   else if (intent === "ask" && softWrite) confidence = 0.8;
   else if (intent === "ask" && howTo) confidence = 0.8;
   else if (intent === "ask" && methodQuestion) confidence = 0.85;
+  // 分析请求（结合/对比/给个结论）是明确要答案，别让免费小模型把它降回 record 写进档案。
+  else if (intent === "ask" && analysisReq && !recordMark) confidence = 0.84;
+  else if (intent === "query" && /体检/.test(s)) confidence = 0.86;
   else if (intent === "ask" && isAsk && !isQuestion) confidence = 0.8;
   else if (intent === "record" && declarative) confidence = 0.85;
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
@@ -380,7 +394,7 @@ export async function classifyIntent(env, text, opts = {}) {
   // v12：陈述句直接落地为 record（不再交给模型改命），「的时候/那次」不再当问句信号。
   //      十条真实语料实测：段奇闻那句被判 query、灵魂共鸣被判 ask，都没进档案。
   // v13：更正句（不是X是Y / 把X改成Y）单独成类，去改已有档案而不是再存一条。
-  const cacheKey = "intent:v13:" + simpleHash(normalized);
+  const cacheKey = "intent:v16:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");

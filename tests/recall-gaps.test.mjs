@@ -4,25 +4,32 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncRecallGaps } from "../src/recall-gaps.js";
 
-test("scoreCell：空白/稀薄/合格/丰富 四档边界", () => {
+test("scoreCell：空白/稀薄/合格/丰富 四档边界（只算维度匹配的证据）", () => {
   assert.equal(scoreCell({}).level, "blank");
-  assert.equal(scoreCell({ events: 1 }).level, "thin");
-  assert.equal(scoreCell({ memoirHits: 1 }).level, "ok"); // 原文提及权重 ×2
-  assert.equal(scoreCell({ events: 3, wechat: 3 }).level, "rich");
+  assert.equal(scoreCell({ dim_events: 1 }).level, "thin");
+  assert.equal(scoreCell({ memoir_hits: 1 }).level, "ok"); // 原文提及权重 ×2
+  assert.equal(scoreCell({ dim_events: 2, memoir_hits: 2 }).level, "rich");
+  // 阶段级旁证（微信/账单）单独只有 1 分：thin，不能把空白格子染绿
+  assert.equal(scoreCell({ wechat: 30, bills: 5 }).level, "thin");
 });
 
-test("buildMatrix：纯函数可测——童年听歌零数据=空白，大学恋爱有提及=ok", () => {
+test("buildMatrix：纯函数可测——童年听歌零匹配=空白，大学恋爱有提及=ok；阶段杂事不染绿别的维度", () => {
   const cells = buildMatrix({
-    eventYears: [{ y: "2016", n: 4 }],
+    eventRows: [
+      { date: "2016-03-05", title: "和女朋友去无锡", notes: "恋爱", category: "日常" },
+      { date: "2006-09-01", title: "小学转学", notes: "金色港湾", category: "日常" }
+    ],
     wechatYears: [],
     billYears: [],
     l0Texts: [{ content: "2016年在大学处了个女朋友，后来分手了" }]
   });
   assert.equal(cells.length, LIFE_STAGES.length * RECALL_DIMS.length);
   const kidMusic = cells.find((c) => c.stage === "童年" && c.dim === "music");
-  assert.equal(kidMusic.cover.level, "blank");
+  assert.equal(kidMusic.cover.level, "blank", "童年×听歌没有任何维度证据，必须空白");
+  const kidStudy = cells.find((c) => c.stage === "小学" && c.dim === "study");
+  assert.equal(kidStudy.cover.level, "blank", "小学转学事件不含学习关键词，不得算学习记录");
   const univLove = cells.find((c) => c.stage === "大学" && c.dim === "love");
-  assert.ok(univLove.cover.score >= 2, "大学×恋爱 必须吃到 L0 提及");
+  assert.ok(univLove.cover.score >= 3, "大学×恋爱：L0 提及 2 分 + 事件正文命中 1 分");
   const kidLove = cells.find((c) => c.stage === "童年" && c.dim === "love");
   assert.equal(kidLove.cover.level, "blank", "L0 文本没有童年锚，童年×恋爱仍是空白");
 });

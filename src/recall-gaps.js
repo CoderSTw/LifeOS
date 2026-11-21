@@ -38,15 +38,27 @@ export const RECALL_DIMS = [
   { key: "travel", cn: "旅行移动", pats: ["旅游", "火车", "飞机", "海南", "青岛", "北京", "山东", "去了趟"] }
 ];
 
-// 覆盖打分：一个格子有四个独立证据源，任何一个有数就不算空白。
-// 注意微信/账单按 occurred_at 对齐——时间戳缺失时按年归不到（这是已知数据债，
-// 2026-11-21 覆盖矩阵实测：396 篇微信里 2023 年前全部归 0），所以格子宁可多问。
-export function scoreCell({ events, memoirHits, wechat, bills }) {
-  const s = (Number(events) || 0) + (Number(memoirHits) || 0) * 2 + (Number(wechat) || 0) + (Number(bills) || 0);
-  if (s >= 6) return { level: "rich", score: s };
+// 覆盖打分：只算「真正匹配这个维度」的证据。
+// 2026-11-21 第一版用阶段级事件总数，童年有 2 条杂事就把「听歌历程」染成有记录——
+// 用户点名要看的就是这种格子，必须按维度关键词逐条匹配，否则整张表全是绿的、板块失去意义。
+//   dimEvents   事件正文含该维度关键词（且落在阶段年份内）
+//   memoirHits  L0 原文同时含维度关键词与阶段锚（×2：口述原文是最强证据）
+//   微信/账单只做阶段级旁证（低权重），它们按年对齐、分不出主题。
+export function scoreCell(cell) {
+  const c = cell || {};
+  const s = (Number(c.dim_events) || 0) + (Number(c.memoir_hits) || 0) * 2
+    + ((Number(c.wechat) || 0) + (Number(c.bills) || 0) > 0 ? 1 : 0);
+  if (s >= 4) return { level: "rich", score: s };
   if (s >= 2) return { level: "ok", score: s };
   if (s >= 1) return { level: "thin", score: s };
   return { level: "blank", score: 0 };
+}
+
+// 一条记录（事件/文本）里是否提到这个维度。
+function textHasDim(text, pats) {
+  const t = String(text || "");
+  for (const p of pats) { if (t.includes(p)) return true; }
+  return false;
 }
 
 // 阶段年份是否落在事件/文档的年份桶里。
@@ -56,33 +68,35 @@ function inStage(yearStr, st) {
 }
 
 // 纯函数：由原始行算出矩阵。单测直接喂行，不碰数据库。
-// usageRows: [{y, n}] 事件按年；wxRows/blRows: [{y, n}]；l0Rows: 原文内容行。
-export function buildMatrix({ eventYears, wechatYears, billYears, l0Texts }) {
+// eventRows: [{date,title,notes,category}]（已限定近 600 条）；
+// wechatYears/billYears: [{y,n}]；l0Texts: [{content}]。
+export function buildMatrix({ eventRows, wechatYears, billYears, l0Texts }) {
   const yearCount = (rows) => {
     const m = {};
     for (const r of rows || []) if (r && r.y) m[String(r.y).slice(0, 4)] = Number(r.n) || 0;
     return m;
   };
-  const evY = yearCount(eventYears), wxY = yearCount(wechatYears), blY = yearCount(billYears);
+  const wxY = yearCount(wechatYears), blY = yearCount(billYears);
   const sumBy = (m, st) => Object.entries(m).reduce((s, [y, n]) => s + (inStage(y, st) ? n : 0), 0);
   const texts = (l0Texts || []).map((t) => String((t && t.content) || t || ""));
+  const events = (eventRows || []).filter((e) => e && e.date);
   const cells = [];
   for (const st of LIFE_STAGES) {
-    const stageEv = sumBy(evY, st);
+    const stageEvents = events.filter((e) => inStage(e.date, st));
     for (const d of RECALL_DIMS) {
-      // L0 提及：该阶段任一年份词或阶段名与主题词同时出现在一段 80 字窗口里太贵，
-      // 退而求其次：正文含主题词 且 含阶段锚（年份、阶段名、或"X岁"由 cue 年推）。
+      const dimEvents = stageEvents.filter((e) =>
+        textHasDim((e.title || "") + " " + (e.notes || "") + " " + (e.category || ""), d.pats)).length;
+      // L0 提及：正文含主题词 且 含阶段锚（阶段名或任一年份）。
       const memoirHits = texts.filter((t) => {
-        let hitDim = false;
-        for (const p of d.pats) { if (t.includes(p)) { hitDim = true; break; } }
-        if (!hitDim) return false;
+        if (!textHasDim(t, d.pats)) return false;
         if (t.includes(st.name)) return true;
         for (let y = st.y0; y <= st.y1; y++) { if (t.includes(String(y))) return true; }
         return false;
       }).length;
       const cell = {
         stage: st.name, dim: d.key, dim_cn: d.cn, cue: st.cue,
-        events: stageEv, memoir_hits: memoirHits,
+        dim_events: dimEvents, stage_events: stageEvents.length,
+        memoir_hits: memoirHits,
         wechat: sumBy(wxY, st), bills: sumBy(blY, st)
       };
       cell.cover = scoreCell(cell);
@@ -115,10 +129,12 @@ export async function syncRecallGaps(env, opts = {}) {
   const now = Number(opts.now) || Date.now();
   const day = beijingDate(now);
   const at = new Date(now).toISOString();
-  let eventYears = [], wechatYears = [], billYears = [], l0Texts = [];
+  let eventRows = [], wechatYears = [], billYears = [], l0Texts = [];
   try {
-    eventYears = (await env.DB.prepare(
-      "SELECT substr(date,1,4) AS y, COUNT(*) AS n FROM lifeos_event WHERE COALESCE(deleted_at,'')='' AND date IS NOT NULL GROUP BY y"
+    // 带正文的事件行（600 条上限足够覆盖 1995–2026 全部现存 130 条），
+    // 打分时按维度关键词逐条匹配——总数聚合会掩盖「这个主题一条都没有」的事实。
+    eventRows = (await env.DB.prepare(
+      "SELECT date, title, notes, category FROM lifeos_event WHERE COALESCE(deleted_at,'')='' AND date IS NOT NULL ORDER BY date DESC LIMIT 600"
     ).all()).results || [];
   } catch {}
   try {
@@ -137,7 +153,7 @@ export async function syncRecallGaps(env, opts = {}) {
       "SELECT substr(content,1,40000) AS content FROM documents WHERE COALESCE(deleted_at,'')='' AND batch_id='memoir_l0_20261121'"
     ).all()).results || [];
   } catch {}
-  const cells = buildMatrix({ eventYears, wechatYears, billYears, l0Texts });
+  const cells = buildMatrix({ eventRows, wechatYears, billYears, l0Texts });
   const blanks = cells.filter((c) => c.cover.level === "blank" || c.cover.level === "thin");
   // 只补真正没问过的（question 唯一），已回答的不再骚扰
   let inserted = 0;

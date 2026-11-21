@@ -3090,7 +3090,7 @@ dialog.ev-dialog::backdrop{
           var td = el('span', 'recall-td');
           var lv = LV[(cell && cell.cover.level) || 'blank'];
           td.style.background = lv.c;
-          td.title = sn + ' × ' + dn + '：' + lv.t + (cell ? ('（事件' + cell.events + ' 原文' + cell.memoir_hits + ' 微信' + cell.wechat + ' 账单' + cell.bills + '）') : '');
+          td.title = sn + ' × ' + dn + '：' + lv.t + (cell ? ('（主题事件' + cell.dim_events + '/阶段' + cell.stage_events + ' 原文提及' + cell.memoir_hits + ' 微信' + cell.wechat + ' 账单' + cell.bills + '）') : '');
           tr.appendChild(td);
         });
         tbl.appendChild(tr);

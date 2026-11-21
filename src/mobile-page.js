@@ -127,6 +127,14 @@ body{
 .meta{font-size:11px;color:var(--ink3);margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
 .meta .und{margin:0;gap:5px}
 .meta .und-tag{padding:2px 9px;font-size:11px;line-height:1.45}
+.recv-line{font-size:11px;line-height:1.5;color:var(--ink3);background:var(--soft);border-radius:10px;padding:5px 10px;margin:0 0 7px;display:flex;align-items:flex-start;gap:6px}
+.recv-line b{color:var(--ink2);font-weight:600;flex:none}
+.recv-line span{word-break:break-word}
+.sys-hl{padding:9px 11px;border-radius:12px;background:var(--card);border:1px solid var(--line);margin-bottom:6px;font-size:12px;line-height:1.55}
+.sys-hl:first-child{color:var(--ink2);font-weight:600}
+.sys-job{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line);font-size:11px}
+.sys-job:last-child{border-bottom:0}
+.sys-job b{color:var(--blue);font-weight:600}
 /* 等待中的三点动画 */
 .detail-more{margin-top:6px;border-left:2px solid var(--line);padding-left:10px}
 .detail-more summary{cursor:pointer;color:var(--ink3);font-size:13px;list-style:none}
@@ -1233,7 +1241,7 @@ dialog.ev-dialog::backdrop{
       <div class="tstats" id="texercise"></div>
     </section>
 
-    <section class="tsec">
+    <section class="tsec" id="ttodoSec">
       <div class="tsec-h">
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.4 12.4l2.4 2.4 4.8-5"/></svg></span>
         <span class="tlabel">待办</span>
@@ -1296,6 +1304,16 @@ dialog.ev-dialog::backdrop{
       </div>
       <div id="tdigestList"></div>
       <div class="tempty" id="tdigestEmpty" hidden>今天还没有简报。早/午/晚的抓取轮次会自动补上。</div>
+    </section>
+
+    <section class="tsec" id="tsysSec">
+      <button class="tsec-h" id="tsysToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg></span>
+        <span class="tlabel">系统健康</span>
+        <span class="tmeta" id="tsysMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body"><div id="tsysLines"></div><div id="tsysJobs" style="margin-top:6px"></div></div>
     </section>
 
     <div class="tstatus" id="tstatus"></div>
@@ -1661,6 +1679,8 @@ dialog.ev-dialog::backdrop{
       </div>
       </div>
     </div>
+
+    <div class="set-group">高级 · 实验室</div>
 
     <p id="conn" class="conn-line">未连接</p>
     <p id="verLine" class="ver"></p>
@@ -2373,6 +2393,15 @@ dialog.ev-dialog::backdrop{
       var inner2 = el('div', 'detail-body', rawText.slice(cut).trim());
       det2.appendChild(sum2); det2.appendChild(inner2); body.appendChild(det2);
     } else { body.textContent = rawText; }
+    }
+    // 1-1 极致极清回执（2026-11-21）：把「我把它理解成什么」用一行人话写在答案上方。
+    // 以前只有底栏一个色块标签，understanding 文本存了却从不显示；详答态连标签口径都模糊。
+    // 现在普通态/详答态都给一条明确回执，判错了点标签即可改判（菜单逻辑不变）。
+    if (info.understanding && !revoked) {
+      var recv = el('div', 'recv-line');
+      recv.appendChild(el('b', '', '我理解成'));
+      recv.appendChild(el('span', '', String(info.understanding)));
+      b.appendChild(recv);
     }
     b.appendChild(body);
 
@@ -4565,11 +4594,14 @@ dialog.ev-dialog::backdrop{
   // 2026-11-06 修复：旧 applyPanels 只 appendChild 各个 fold，标题不参与重排，
   // 结果三个分组标题被挤到前面连成一串、条目全平铺在后面（Owner 截图圈出的那块）。
   var GROUP_NODES = Array.prototype.slice.call($('setDrawer').querySelectorAll('.set-group'));
+  // 1-5 设置拆分（2026-11-21）：用户设置留前四组；额度/意图/榨额度/模型/编排
+  // 这些「开发者控制台」统一进第五组「高级 · 实验室」，普通用户不再和日常设置混看。
   var PANEL_GROUPS = [
-    ['常用', ['guideFold', 'quotaFold', 'healthFold']],
+    ['常用', ['guideFold', 'healthFold', 'moduleFold']],
     ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
-    ['事实与洞察', ['factFold', 'insightFold', 'timelineFold', 'exportFold']],
-    ['界面与接入', ['moduleFold', 'uiFold', 'keyFold']]
+    ['事实与洞察', ['factFold', 'exportFold']],
+    ['界面与接入', ['keyFold']],
+    ['高级 · 实验室', ['quotaFold', 'insightFold', 'timelineFold', 'uiFold']]
   ];
   function previewNote() {
     $('uiStatus').textContent = '预览中，点「保存到云端」才会生效。';
@@ -5256,8 +5288,42 @@ dialog.ev-dialog::backdrop{
     tLoadGaps();
     tLoadEvents();
     tLoadSyn();
+    tLoadSys();
     rvLoad();
     tLoadDigest();
+  }
+  // ---------- 系统健康看板（2026-11-21）：三句话说清后台干了什么，fold 展开才看作业明细 ----------
+  function tLoadSys() {
+    var sec = document.getElementById('tsysSec');
+    if (!sec) return;
+    kit('system-health').then(function (d) {
+      if (!d || !d.ok) { sec.hidden = true; return; }
+      var lines = d.lines || [];
+      var box = document.getElementById('tsysLines');
+      if (box) {
+        box.textContent = '';
+        lines.forEach(function (x, i) { box.appendChild(el('div', 'sys-hl', String(x))); });
+      }
+      var meta = document.getElementById('tsysMeta');
+      if (meta) meta.textContent = (d.spend && d.spend.ran ? ('花 ' + d.spend.calls + ' 次') : '未花');
+      var jobs = document.getElementById('tsysJobs');
+      if (jobs) {
+        jobs.textContent = '';
+        (d.jobs || []).forEach(function (j) {
+          if (!j.calls && !j.rows) return;
+          var row = el('div', 'sys-job');
+          row.appendChild(el('span', '', j.job));
+          row.appendChild(el('b', '', (j.calls || 0) + ' 次 / ' + (j.rows || 0) + ' 条'));
+          jobs.appendChild(row);
+        });
+      }
+      sec.hidden = false;
+    }).catch(function () { sec.hidden = true; });
+    var toggle = document.getElementById('tsysToggle');
+    if (toggle) toggle.addEventListener('click', function () {
+      var open = sec.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
   }
   // ---------- 今天页「综合」（2026-11-20）：读前一晚生成的多维综合，最多三条 ----------
   function tLoadSyn() {
@@ -5698,6 +5764,14 @@ dialog.ev-dialog::backdrop{
     var need = total > 0 || cardTotal > 0 || !!h.sleep_missing;
     var bd = btnToday.querySelector('.dot-badge');
     if (bd) bd.hidden = !need;
+
+    // 1-2 默认只显示有数据的板块（2026-11-21）：空板块自动收起，今天页不再是「摆满空盒子的柜子」。
+    // 健康/今日一句永远显示（是底座）；记录/待办/确认/妙想按数据显隐。
+    function showIf(id, has) { var n = document.getElementById(id); if (n) n.hidden = !has; }
+    showIf('ttodoSec', total > 0);
+    showIf('tcardSec', cardTotal > 0);
+    showIf('tideasSec', ideas.length > 0);
+    // 记录板块由 paintRec 异步填充，隐藏逻辑放在那里（见下）。
   }
 
   // ---------- 回看：今天页只露三条，全部记录在弹层里按天排开 ----------
@@ -5741,6 +5815,9 @@ dialog.ev-dialog::backdrop{
       box.appendChild(more);
     }
     empty.hidden = items.length > 0;
+    // 1-2 无数据的记录板块整体收起，别让它空占一屏。
+    var sec = document.getElementById('trecSec');
+    if (sec) sec.hidden = items.length === 0;
   }
   function rvPaint(d) {
     var stats = $('reviewStats'), body = $('reviewBody');

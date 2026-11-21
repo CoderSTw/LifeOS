@@ -42,8 +42,6 @@ import {
   cancelReminderByTitle, todayReminders, completeReminder, undoReminder
 } from "./reminders.js";
 import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
-import { HEALTH_DIAG_B64 } from "./health-diag-shortcut.js";
-import { HEALTH_DIAG2_B64 } from "./health-diag2-shortcut.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
 import { MANUAL } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
@@ -64,6 +62,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 // v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
+import { systemHealth } from "./system-health.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
@@ -7448,28 +7447,6 @@ async function handleRequest(request, env, requestId) {
         }
       });
     }
-    if (path === "/shortcuts/lifeos-health-diag.shortcut" && method === "GET") {
-      const bin = Uint8Array.from(atob(HEALTH_DIAG_B64), (c) => c.charCodeAt(0));
-      return new Response(bin, {
-        status: 200,
-        headers: {
-          "content-type": "application/octet-stream",
-          "content-disposition": 'attachment; filename="LifeOS-health-diag.shortcut"',
-          "cache-control": "no-store"
-        }
-      });
-    }
-    if (path === "/shortcuts/lifeos-health-diag2.shortcut" && method === "GET") {
-      const bin = Uint8Array.from(atob(HEALTH_DIAG2_B64), (c) => c.charCodeAt(0));
-      return new Response(bin, {
-        status: 200,
-        headers: {
-          "content-type": "application/octet-stream",
-          "content-disposition": 'attachment; filename="LifeOS-health-diag2.shortcut"',
-          "cache-control": "no-store"
-        }
-      });
-    }
     if (path.startsWith("/m/api/")) {
       const ma = await mobileAuthorize(env, request);
       if (!ma.ok) {
@@ -7487,6 +7464,10 @@ async function handleRequest(request, env, requestId) {
       if (path.startsWith("/m/api/kit/")) return handleKit(request, env, url);
       // 外部信息简报：今天页数据源（手机密钥鉴权，不占用 D1 Bearer）
       if (path === "/m/api/digest/today" && method === "GET") return json(await digestMobileToday(env));
+      // 系统健康看板（2026-11-21）：只读、不调模型，把后台干了多少活用三句话说清。
+      if (path === "/m/api/system-health" && method === "GET") {
+        return json(await systemHealth(env, url.searchParams.get("day")));
+      }
       if (path === "/m/api/ai-chat/stream" && method === "POST") return aiChatStream(request, env);
       if (path === "/m/api/ai-chat" && method === "POST") return aiChatRouter(request, env);
       // 额度看板：手机端只有手机密钥，拿不到 D1 的 Bearer token，所以给同样的别名

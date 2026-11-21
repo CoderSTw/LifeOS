@@ -46,7 +46,7 @@
 - 理解层：`intent.js`（四类意图 record/query/ask/task + 门禁改判）、`assistant-tools.js`、`credibility.js`、`personal-facts.js`（身份事实确定性兜底，禁模型填空）。
 - 批处理：`daily-batch.js`（proposal_audit + 轮转队列；cron 只剩 `*/10` 一个，时间分派靠 KV 日锁）、`modelscope-daily.js`（魔搭签到/花魔粒）、`quotes.js`。
 - 检索：`chunk-index.js`、`deck-search.js`、`rank-fusion.js`、`retrieval-contract.js`、`redact.js`。
-- 健康：`health.js`、`health-diag*-shortcut.js`、`health-shortcut.js`、`time.js`（北京时/严格日历日口径）。
+- 健康：`health.js`、`health-shortcut.js`、`time.js`（北京时/严格日历日口径）。诊断用 `health-diag*-shortcut.js` 已于 2026-11-21 清理（残留调试文件，主上传链路 `health-shortcut.js` 保留）。
 
 ### 手机端
 - `src/mobile-page.js`：**单文件应用**，HTML 模板 `MOBILE_HTML` 常量 + 一个巨型 IIFE。修改后用 `node scripts/check-inline-js.mjs` 校验内联 JS 语法与关键标记。

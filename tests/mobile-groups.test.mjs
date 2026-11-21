@@ -47,9 +47,14 @@ test("后台任务面板改名为「电脑任务」（任务执行唯一的 UI �
   assert.doesNotMatch(html, /<span>后台任务<\/span>/);
 });
 
-test("设置分组标题仍在（常用/档案与数据/事实与洞察/界面与接入）", () => {
+test("设置分组标题仍在（常用/档案与数据/事实与洞察/界面与接入/高级·实验室）", () => {
   const html = drawerHtml();
-  ["常用", "档案与数据", "事实与洞察", "界面与接入"].forEach((t) => {
+  ["常用", "档案与数据", "事实与洞察", "界面与接入", "高级 · 实验室"].forEach((t) => {
     assert.match(html, new RegExp('<div class="set-group">' + t + '</div>'));
   });
+  // 1-5 拆分：开发者工具（每日额度/界面编排）归到实验室组，不再和常用混在一起。
+  const lab = html.indexOf("高级 · 实验室");
+  assert.ok(lab > 0, "必须有独立的实验室分组");
+  assert.match(html, /id="quotaFold"/);
+  assert.match(html, /id="uiFold"/);
 });

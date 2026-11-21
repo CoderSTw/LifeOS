@@ -6,6 +6,7 @@
 //   node scripts/eval_retrieval.mjs --gate       # 部署门禁（不达标 exit 1）
 //   node scripts/eval_retrieval.mjs --json       # 机器可读
 //   node scripts/eval_retrieval.mjs --base http://127.0.0.1:8787
+//   node scripts/eval_retrieval.mjs --local          # 打本地 dev 服务器，验本地改动（不打线上）
 import fs from "node:fs";
 import path from "node:path";
 
@@ -17,7 +18,11 @@ const argv = process.argv.slice(2);
 const GATE = argv.includes("--gate");
 const JSON_OUT = argv.includes("--json");
 const baseArg = argv.indexOf("--base");
-const BASE_URL = baseArg >= 0 ? String(argv[baseArg + 1] || BASE) : BASE;
+// --local：验本地改动用，固定打 127.0.0.1:8787，避免误把本地代码评测打到线上旧版本。
+// 2026-11-21 补：检索链改造 +175 行曾因门禁默认打线上而零自动化证据。
+const LOCAL = argv.includes("--local");
+const BASE_URL = LOCAL ? "http://127.0.0.1:8787"
+  : (baseArg >= 0 ? String(argv[baseArg + 1] || BASE) : BASE);
 
 const DAILY_FIXTURE = path.join(ROOT, "tests", "fixtures", "retrieval_daily.json");
 const spec = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));

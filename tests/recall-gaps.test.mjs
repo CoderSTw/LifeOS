@@ -7,13 +7,13 @@ import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncReca
 test("scoreCell：空白/稀薄/合格/丰富 四档边界（只算维度匹配的证据）", () => {
   assert.equal(scoreCell({}).level, "blank");
   assert.equal(scoreCell({ dim_events: 1 }).level, "thin");
-  assert.equal(scoreCell({ memoir_hits: 1 }).level, "ok"); // 原文提及权重 ×2
-  assert.equal(scoreCell({ dim_events: 2, memoir_hits: 2 }).level, "rich");
-  // 阶段级旁证（微信/账单）单独只有 1 分：thin，不能把空白格子染绿
-  assert.equal(scoreCell({ wechat: 30, bills: 5 }).level, "thin");
+  assert.equal(scoreCell({ memoir_near: 1 }).level, "ok"); // L0 原文邻近 ×2：最强证据
+  assert.equal(scoreCell({ dim_events: 2, memoir_near: 2 }).level, "rich");
+  // 微信/账单是阶段级旁证，不参与打分
+  assert.equal(scoreCell({ wechat: 30, bills: 5 }).level, "blank");
 });
 
-test("buildMatrix：纯函数可测——童年听歌零匹配=空白，大学恋爱有提及=ok；阶段杂事不染绿别的维度", () => {
+test("buildMatrix：邻近窗口锚定——童年听歌零匹配=空白；阶段杂事不染绿别的维度", () => {
   const cells = buildMatrix({
     eventRows: [
       { date: "2016-03-05", title: "和女朋友去无锡", notes: "恋爱", category: "日常" },
@@ -21,17 +21,18 @@ test("buildMatrix：纯函数可测——童年听歌零匹配=空白，大学�
     ],
     wechatYears: [],
     billYears: [],
-    l0Texts: [{ content: "2016年在大学处了个女朋友，后来分手了" }]
+    // 原文：恋爱细节紧挨「2016/大学」锚；听歌细节在「2024」段（与童年无关）
+    l0Texts: [{ content: "2016年在大学处了个女朋友，后来分手了。" + "x".repeat(2000) + "2024年我常听周杰伦的歌" }]
   });
   assert.equal(cells.length, LIFE_STAGES.length * RECALL_DIMS.length);
   const kidMusic = cells.find((c) => c.stage === "童年" && c.dim === "music");
   assert.equal(kidMusic.cover.level, "blank", "童年×听歌没有任何维度证据，必须空白");
+  const univMusic = cells.find((c) => c.stage === "大学" && c.dim === "music");
+  assert.equal(univMusic.cover.level, "blank", "听歌只出现在 2024 窗口，大学×听歌不能被远处文字点亮");
   const kidStudy = cells.find((c) => c.stage === "小学" && c.dim === "study");
   assert.equal(kidStudy.cover.level, "blank", "小学转学事件不含学习关键词，不得算学习记录");
   const univLove = cells.find((c) => c.stage === "大学" && c.dim === "love");
-  assert.ok(univLove.cover.score >= 3, "大学×恋爱：L0 提及 2 分 + 事件正文命中 1 分");
-  const kidLove = cells.find((c) => c.stage === "童年" && c.dim === "love");
-  assert.equal(kidLove.cover.level, "blank", "L0 文本没有童年锚，童年×恋爱仍是空白");
+  assert.equal(univLove.cover.level, "rich", "大学×恋爱：事件 1 分 + L0 邻近 2 分");
 });
 
 test("gapQuestion：话术具体到能回答，且带阶段窗口", () => {

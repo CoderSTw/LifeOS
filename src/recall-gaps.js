@@ -46,9 +46,10 @@ export const RECALL_DIMS = [
 //   微信/账单只做阶段级旁证（低权重），它们按年对齐、分不出主题。
 export function scoreCell(cell) {
   const c = cell || {};
-  const s = (Number(c.dim_events) || 0) + (Number(c.memoir_hits) || 0) * 2
-    + ((Number(c.wechat) || 0) + (Number(c.bills) || 0) > 0 ? 1 : 0);
-  if (s >= 4) return { level: "rich", score: s };
+  // 微信/账单是阶段级旁证、分不出主题维度，不参与打分（第一版让旁证把全表抬成 rich）。
+  // L0 原文邻近命中 ×2：口述里"那几年+这个话题"同时出现是最强证据，没有原文只有一条事件就是 thin。
+  const s = (Number(c.dim_events) || 0) + (Number(c.memoir_near) || 0) * 2;
+  if (s >= 3) return { level: "rich", score: s };
   if (s >= 2) return { level: "ok", score: s };
   if (s >= 1) return { level: "thin", score: s };
   return { level: "blank", score: 0 };
@@ -67,9 +68,31 @@ function inStage(yearStr, st) {
   return Number.isFinite(y) && y >= st.y0 && y <= st.y1;
 }
 
+// L0 原文邻近匹配：先给整个阶段拼一份「锚点窗口串」（阶段名/年份 ±400 字），
+// 维度判定退化成窗口串 includes。为什么必须邻近：口述原文一份就 8–10 万字，
+// 「含主题词」+「全文任意位置出现过年份」几乎恒真——第一版这么算，64 格全 rich。
+function stageWindow(texts, st) {
+  const anchors = [st.name];
+  for (let y = st.y0; y <= st.y1; y++) anchors.push(String(y));
+  const WIN = 400;
+  const parts = [];
+  for (const t of texts) {
+    for (const a of anchors) {
+      let from = 0;
+      for (;;) {
+        const ai = t.indexOf(a, from);
+        if (ai < 0) break;
+        parts.push(t.slice(Math.max(0, ai - WIN), Math.min(t.length, ai + a.length + WIN)));
+        from = ai + a.length;
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
 // 纯函数：由原始行算出矩阵。单测直接喂行，不碰数据库。
 // eventRows: [{date,title,notes,category}]（已限定近 600 条）；
-// wechatYears/billYears: [{y,n}]；l0Texts: [{content}]。
+// wechatYears/billYears: [{y,n}]（旁证，不参与打分）；l0Texts: [{content}]。
 export function buildMatrix({ eventRows, wechatYears, billYears, l0Texts }) {
   const yearCount = (rows) => {
     const m = {};
@@ -83,20 +106,15 @@ export function buildMatrix({ eventRows, wechatYears, billYears, l0Texts }) {
   const cells = [];
   for (const st of LIFE_STAGES) {
     const stageEvents = events.filter((e) => inStage(e.date, st));
+    const win = stageWindow(texts, st);
     for (const d of RECALL_DIMS) {
       const dimEvents = stageEvents.filter((e) =>
         textHasDim((e.title || "") + " " + (e.notes || "") + " " + (e.category || ""), d.pats)).length;
-      // L0 提及：正文含主题词 且 含阶段锚（阶段名或任一年份）。
-      const memoirHits = texts.filter((t) => {
-        if (!textHasDim(t, d.pats)) return false;
-        if (t.includes(st.name)) return true;
-        for (let y = st.y0; y <= st.y1; y++) { if (t.includes(String(y))) return true; }
-        return false;
-      }).length;
+      const memoirNearDocs = textHasDim(win, d.pats) ? 1 : 0;
       const cell = {
         stage: st.name, dim: d.key, dim_cn: d.cn, cue: st.cue,
         dim_events: dimEvents, stage_events: stageEvents.length,
-        memoir_hits: memoirHits,
+        memoir_near: memoirNearDocs,
         wechat: sumBy(wxY, st), bills: sumBy(blY, st)
       };
       cell.cover = scoreCell(cell);

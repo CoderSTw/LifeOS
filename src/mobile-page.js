@@ -957,6 +957,12 @@ button.tsec-h:active{opacity:.7}
 /* iOS 聚焦输入框时，字号 <16px 会自动放大整页；这里固定 16px 防缩放 */
 .gap-a{width:100%;margin-top:8px;padding:9px 11px;border:0;border-radius:12px;background:var(--sub);color:var(--ink);font-family:inherit;font-size:16px}
 .gap-actions{display:flex;gap:7px;margin-top:7px}
+.recall-tbl{display:flex;flex-direction:column;gap:3px;margin:8px 0 4px}
+.recall-tr{display:flex;align-items:center;gap:3px}
+.recall-th{flex:0 0 34px;font-size:10px;color:var(--ink3);text-align:right;padding-right:3px}
+.recall-td{flex:1 1 0;height:18px;border-radius:4px;opacity:.88}
+.recall-gap{padding:10px 0;border-bottom:1px solid var(--line)}
+.recall-gap:last-child{border-bottom:0}
 .ev-row{display:flex;align-items:flex-start;gap:10px;padding:10px 0;cursor:pointer}
 .ev-row+.ev-row{border-top:1px solid var(--line)}
 .ev-d{flex:0 0 88px;font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums;line-height:1.45;padding-top:1px}
@@ -1604,6 +1610,15 @@ dialog.ev-dialog::backdrop{
     </div>
 
     <div class="set-group">档案与数据</div>
+    <div class="fold" id="recallFold">
+      <button class="fold-h" type="button" aria-expanded="false"><span>回忆录查漏补缺</span><span class="caret" aria-hidden="true"></span></button>
+      <div class="fold-body"><div class="fold-inner">
+        <p class="subtle">你的口述原文 × 事件 × 微信 × 账单 拼成一张人生覆盖表：格子越绿记得越全，越红越该补。点空白格下面的问题，答一句就进档案（和「想问你几件事」同一个入口）。</p>
+        <div id="recallStats" class="subtle">展开时加载…</div>
+        <div id="recallGrid"></div>
+        <div id="recallGaps"></div>
+      </div></div>
+    </div>
     <div class="fold" id="archiveFold">
       <button class="fold-h" type="button" aria-expanded="false"><span>档案库</span><span class="caret" aria-hidden="true"></span></button>
       <div class="fold-body"><div class="fold-inner">
@@ -3039,9 +3054,88 @@ dialog.ev-dialog::backdrop{
       ' · ' + (d.categories || []).length + ' 类 · 待确认 ' + d.pending_cards +
       ' 条 · 小抄 ' + d.pinned_facts + ' 条 · 索引 ' + (d.indexed_facts || 0) + ' 条';
   }
+  // ---------- 回忆录查漏补缺：阶段×维度覆盖矩阵 + 空白格引导输入 ----------
+  // 后端 recall-gaps.js 把「哪段人生×哪个主题没记录」算成矩阵，空白/稀薄格
+  // 自动生成 lifeos_gap(kind='recall')；这里渲染矩阵并直接回答（复用 gaps/answer）。
+  var recallLoaded = false;
+  function loadRecall(force) {
+    if (recallLoaded && !force) return;
+    var stats = $('recallStats'), grid = $('recallGrid'), gaps = $('recallGaps');
+    if (!stats || !grid) return;
+    stats.textContent = '正在对照你的原文、事件、微信和账单…';
+    kit('recall/matrix').then(function (d) {
+      if (!d || !d.ok || !d.cells) { stats.textContent = '覆盖矩阵读取失败，稍后再试'; return; }
+      recallLoaded = true;
+      var LV = { blank: { c: '#e5484d', t: '空白' }, thin: { c: '#f5a623', t: '很少' }, ok: { c: '#46a758', t: '有记录' }, rich: { c: '#2f9e6e', t: '较全' } };
+      // 统计
+      var blanks = d.cells.filter(function (c) { return c.cover.level === 'blank'; }).length;
+      var thins = d.cells.filter(function (c) { return c.cover.level === 'thin'; }).length;
+      stats.textContent = d.cells.length + ' 个格子里：空白 ' + blanks + ' · 很少 ' + thins + ' · 今天新问 ' + (d.inserted || 0) + ' 条';
+      // 矩阵：行=阶段，列=维度（8×8 太挤，列头只放图标字）
+      var dims = [];
+      for (var i = 0; i < d.cells.length; i++) { if (dims.indexOf(d.cells[i].dim_cn) < 0) dims.push(d.cells[i].dim_cn); }
+      var stages = [];
+      for (var j = 0; j < d.cells.length; j++) { if (stages.indexOf(d.cells[j].stage) < 0) stages.push(d.cells[j].stage); }
+      var tbl = el('div', 'recall-tbl');
+      var head = el('div', 'recall-tr');
+      head.appendChild(el('span', 'recall-th', ''));
+      dims.forEach(function (n) { head.appendChild(el('span', 'recall-th', n.slice(0, 2))); });
+      tbl.appendChild(head);
+      stages.forEach(function (sn) {
+        var tr = el('div', 'recall-tr');
+        tr.appendChild(el('span', 'recall-th', sn));
+        dims.forEach(function (dn) {
+          var cell = null;
+          for (var k = 0; k < d.cells.length; k++) { if (d.cells[k].stage === sn && d.cells[k].dim_cn === dn) { cell = d.cells[k]; break; } }
+          var td = el('span', 'recall-td');
+          var lv = LV[(cell && cell.cover.level) || 'blank'];
+          td.style.background = lv.c;
+          td.title = sn + ' × ' + dn + '：' + lv.t + (cell ? ('（事件' + cell.events + ' 原文' + cell.memoir_hits + ' 微信' + cell.wechat + ' 账单' + cell.bills + '）') : '');
+          tr.appendChild(td);
+        });
+        tbl.appendChild(tr);
+      });
+      grid.textContent = '';
+      grid.appendChild(tbl);
+      grid.appendChild(el('p', 'subtle', '绿=有记录 黄=很少 红=空白（悬停/长按格子看构成）。微信和账单要按年份对齐才计分——2023 年前的微信缺事发时间，所以那段格子偏暗；补一句时间或口述都能点亮。'));
+      // 待回答的查漏问题
+      if (gaps) {
+        gaps.textContent = '';
+        var pend = (d.pending || []).slice(0, 8);
+        if (!pend.length) gaps.appendChild(el('p', 'quiet', '查漏问题都回答完了——空白格会在你补原文或新数据进来后自动重算。'));
+        pend.forEach(function (g) {
+          var box = el('div', 'recall-gap');
+          box.appendChild(el('div', 'gap-q', String(g.question || '')));
+          var inp = el('input', 'gap-a');
+          inp.type = 'text';
+          inp.placeholder = '想起来多少写多少，一句话也算…';
+          var send = el('button', 'mini-btn on', '记下'); send.type = 'button';
+          function answer() {
+            var v = String(inp.value || '').trim();
+            if (!v) { setConn('先写一句再记。'); return; }
+            send.disabled = true;
+            post('gaps/answer', { id: g.id, text: v }).then(function (r) {
+              if (r && r.ok) { recallLoaded = false; if (box.parentNode) box.parentNode.removeChild(box); setConn(r.message || '已记入档案'); }
+              else { send.disabled = false; setConn((r && r.message) || '这条没记上'); }
+            }).catch(function () { send.disabled = false; setConn('这条没记上，稍后再试'); });
+          }
+          send.onclick = answer;
+          inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
+          var skip = el('button', 'mini-btn', '这段不想补'); skip.type = 'button';
+          skip.onclick = function () {
+            post('gaps/dismiss', { id: g.id }).then(function () { if (box.parentNode) box.parentNode.removeChild(box); }).catch(function () { setConn('没跳过，稍后再试'); });
+          };
+          var acts = el('div', 'gap-actions');
+          acts.appendChild(send); acts.appendChild(skip);
+          box.appendChild(inp); box.appendChild(acts);
+          gaps.appendChild(box);
+        });
+      }
+    }).catch(function (e) { stats.textContent = '读取失败：' + ((e && e.message) || ''); });
+  }
+
   function loadArchive() {
-    kit('stats').then(renderArchiveStats).catch(function () {});
-    kit('tree').then(function (d) {
+    kit('stats').then(renderArchiveStats).catch(function () {});    kit('tree').then(function (d) {
       archiveData = d;
       // 默认全折叠：点目录才展开，不一次性铺满
       renderTree();
@@ -3682,6 +3776,7 @@ dialog.ev-dialog::backdrop{
   var FOLD_LOADERS = {
     quotaFold: function () { loadDaily(); },
     archiveFold: loadArchive,
+    recallFold: function () { loadRecall(); },
     bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels

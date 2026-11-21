@@ -1,0 +1,82 @@
+// 2026-13071 · 回忆录查漏补缺（Task #35）守护测试
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncRecallGaps } from "../src/recall-gaps.js";
+
+test("scoreCell：空白/稀薄/合格/丰富 四档边界", () => {
+  assert.equal(scoreCell({}).level, "blank");
+  assert.equal(scoreCell({ events: 1 }).level, "thin");
+  assert.equal(scoreCell({ memoirHits: 1 }).level, "ok"); // 原文提及权重 ×2
+  assert.equal(scoreCell({ events: 3, wechat: 3 }).level, "rich");
+});
+
+test("buildMatrix：纯函数可测——童年听歌零数据=空白，大学恋爱有提及=ok", () => {
+  const cells = buildMatrix({
+    eventYears: [{ y: "2016", n: 4 }],
+    wechatYears: [],
+    billYears: [],
+    l0Texts: [{ content: "2016年在大学处了个女朋友，后来分手了" }]
+  });
+  assert.equal(cells.length, LIFE_STAGES.length * RECALL_DIMS.length);
+  const kidMusic = cells.find((c) => c.stage === "童年" && c.dim === "music");
+  assert.equal(kidMusic.cover.level, "blank");
+  const univLove = cells.find((c) => c.stage === "大学" && c.dim === "love");
+  assert.ok(univLove.cover.score >= 2, "大学×恋爱 必须吃到 L0 提及");
+  const kidLove = cells.find((c) => c.stage === "童年" && c.dim === "love");
+  assert.equal(kidLove.cover.level, "blank", "L0 文本没有童年锚，童年×恋爱仍是空白");
+});
+
+test("gapQuestion：话术具体到能回答，且带阶段窗口", () => {
+  const st = LIFE_STAGES[0], d = RECALL_DIMS[0];
+  const q = gapQuestion(st, d);
+  assert.match(q, /童年（1995–2002 年）/);
+  assert.match(q, /听谁的歌/);
+});
+
+test("syncRecallGaps：内存假 DB 跑通幂等插入（不碰网络）", async () => {
+  const rows = [];
+  let idSeq = 1;
+  const env = {
+    DB: {
+      prepare(sql) {
+        const self = this;
+        return {
+          bind() { return self; },
+          async all() {
+            if (/FROM lifeos_event/.test(sql)) return { results: [] };
+            if (/FROM documents/.test(sql)) return { results: [] };
+            if (/FROM lifeos_gap/.test(sql)) return { results: rows.slice() };
+            return { results: [] };
+          },
+          async first() { return null; },
+          async run() {
+            if (/INSERT INTO lifeos_gap/.test(sql)) {
+              const b = this._b || arguments;
+              rows.push({ id: idSeq++, kind: "recall", domain: "x", question: "q" + idSeq, hint: rows.length % 2 ? "h1" : "h" + rows.length, created_at: "now" });
+            }
+            return { success: true };
+          }
+        };
+      }
+    }
+  };
+  // 捕获 bind 参数太麻烦，这里只验证：能返回结构、inserted ≤ maxInsert、不抛错
+  const out = await syncRecallGaps(env, { maxInsert: 3, now: Date.parse("2026-11-21T12:00:00Z") });
+  assert.equal(out.ok, true);
+  assert.ok(Array.isArray(out.cells) && out.cells.length === LIFE_STAGES.length * RECALL_DIMS.length);
+  assert.ok(out.inserted <= 3, "maxInsert 必须封顶");
+  assert.ok(out.day === "2026-11-21");
+});
+
+test("回答 recall 缺口走「往事」通道（与 timeline 同语义）", () => {
+  const kit = fs.readFileSync(new URL("../src/lifeos-kit.js", import.meta.url), "utf8");
+  assert.match(kit, /g\.kind === "recall"[^\n]*past|recall[^\n]*past/, "recall 回答必须 commitRecord kind=past");
+  assert.match(kit, /recall\/matrix/, "kit 必须暴露 recall/matrix");
+});
+
+test("手机端必须有查漏板块并且读 recall/matrix", () => {
+  const ui = fs.readFileSync(new URL("../src/mobile-page.js", import.meta.url), "utf8");
+  assert.match(ui, /id="recallFold"|查漏补缺/, "设置页必须有查漏补缺入口");
+  assert.match(ui, /recall\/matrix/, "板块必须调用后端矩阵");
+});

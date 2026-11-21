@@ -18,6 +18,7 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
+import { syncRecallGaps } from "./recall-gaps.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -955,7 +956,7 @@ export async function gapAnswer(env, body) {
   if (!text) return fail("text_required");
   const g = await one(env, "SELECT id, kind, status FROM lifeos_gap WHERE id=?", id);
   if (!g) return fail("not_found", 404);
-  const kind = g.kind === "timeline" ? "past" : "now";
+  const kind = g.kind === "timeline" || g.kind === "recall" ? "past" : "now";
   const commit = await commitRecord(env, { text, kind, date: body.date || undefined, via: "几件事" });
   if (!commit || commit.ok === false)
     return ok({ ok: false, code: (commit && commit.code) || "record_failed", message: (commit && commit.message) || "这条没能记上。" });
@@ -2110,6 +2111,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "proposals" && method === "GET") return ok(await proposalsList(env));
     if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
+    if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));

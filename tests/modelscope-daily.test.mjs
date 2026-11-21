@@ -135,9 +135,19 @@ try {
     }
   });
 
-  await t("花完：北京 21:00 之前跳过（2026-11-19 起点从 22:00 提前到 21:00）", async () => {
+  await t("花完：北京 20:00 跳过（窗口 21:00–06:00 之外）", async () => {
     const out = await spendRemainder(cookieEnv(), Date.parse("2026-11-18T12:00:00Z")); // 北京 20:00
     assert.equal(out.skipped, "before_21"); assert.equal(out.calls, 0);
+  });
+
+  await t("花完：北京 02:00（跨零点后半窗）放行，不再被 before_21 弹回", async () => {
+    const { KV } = memKv();
+    const out = await spendRemainder(cookieEnv({ KV }), Date.parse("2026-11-18T18:00:00Z"), { // 北京 02:00
+      force: true, balance: 4, reserve: 0, spendPerRun: 2,
+      callModel: async () => ({ ok: true, provider: "modelscope", text: "摘要" })
+    });
+    assert.equal(out.skipped, undefined, "02:00 在 21–06 窗口内，不该被挡");
+    assert.equal(out.calls, 2);
   });
 
   await t("花完：北京 21:00 整就该开跑，不再被门禁挡掉", async () => {

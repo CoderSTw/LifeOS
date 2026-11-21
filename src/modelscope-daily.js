@@ -796,7 +796,12 @@ async function drainDerived(env, now, day, ctx) {
 export async function spendRemainder(env, now = Date.now(), opts = {}) {
   const hour = new Date(now + 8 * 3600 * 1000).getUTCHours();
   const day = beijingDate(now);
-  if (hour < 21 && !opts.forceHour) return { ok: true, skipped: "before_21", day, calls: 0, spent: 0 };
+  // 2026-11-21 修：以前的门禁是 hour<21 就跳，可 cron 侧窗口写的是 21:00–06:00（含跨零点）。
+  // 结果北京 00:00–05:59 每一轮都被这里弹回 before_21、连台账都不写——夜里后半个窗口是死代码，
+  // 摘要池掏空后本该跑的派生段（含唯一写 lifeos_person 的叙事段⑤）永远够不着。
+  // 改成回绕判定：21–23 与 0–5 都放行，与 index.js cron ④ 的 bjHour>=21||bjHour<6 同口径。
+  const inNight = hour >= 21 || hour < 6;
+  if (!inNight && !opts.forceHour) return { ok: true, skipped: "before_21", day, calls: 0, spent: 0 };
   if (!opts.force) {
     const check = await checkin(env, now);
     if (!check.ok) {

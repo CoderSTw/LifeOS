@@ -181,6 +181,10 @@ export async function benchmarkNarrative(env, keys, opts = {}) {
       // 2026-11-21 诊断：人物层为何 0 —— 必须能看到模型原始回复，
       // 否则「raw=0」分不清是空数组（模型主动不抽）还是解析失败（格式不对）。
       reply_head: r.ok ? String(r.text || "").trim().slice(0, 300) : null,
+      // 完整回复长度 + 是否有闭合方括号：定位 raw=0 是解析失败还是真空数组。
+      reply_len: r.ok ? String(r.text || "").length : 0,
+      reply_closed: r.ok ? /\]/.test(String(r.text || "")) : false,
+      reply_full: r.ok && opts.showFullReply ? String(r.text || "").slice(0, 4000) : null,
       detail: r.ok ? null : String(r.detail || "").slice(0, 180)
     });
   }

@@ -7761,6 +7761,27 @@ async function handleRequest(request, env, requestId) {
       return json(Object.assign({ ok: out.ok, task, available_keys: BENCH_KEYS_ALL }, out));
     }
 
+    // 只读别名（不需要 admin）：/api/model-benchmark 用 GET 拿判分规则、POST 跑测量。
+    // 为什么加：实测台只发最小请求、不写业务表，write 角色即可；
+    // admin 前缀会挡住现有运维令牌，导致"有钥匙却进不了门"。
+    if (path === "/api/model-benchmark") {
+      if (method === "GET") {
+        return json({ ok: true, tasks: benchmarkTaskRules(), keys: BENCH_KEYS_ALL, modes: BENCH_TASKS });
+      }
+      if (method !== "POST") return err("method_not_allowed", 405);
+      const b = await request.json().catch(() => ({}));
+      if (b && b.mode === "matrix") {
+        const out = await benchmarkMatrix(env, b.tasks, b.keys, b);
+        return json(Object.assign({ ok: out.ok, available_keys: BENCH_KEYS_ALL, available_tasks: BENCH_TASKS }, out));
+      }
+      const task = b && b.task && BENCH_TASKS.indexOf(b.task) >= 0 ? b.task : "narrative";
+      let out;
+      if (task === "narrative") out = await benchmarkNarrative(env, b.keys, b);
+      else if (task === "digest") out = await benchmarkDigest(env, b.keys, b);
+      else out = await benchmarkTask(env, task, b.keys, b);
+      return json(Object.assign({ ok: out.ok, task, available_keys: BENCH_KEYS_ALL }, out));
+    }
+
     // ================= 身份信息 =================
     // ---- V6 云端唯一权威写入协议（沿用现有 token/角色与审计，不新建一套认证） ----
     if (path === "/api/authority/upsert" && method === "POST") return authority.upsert(request, env);

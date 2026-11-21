@@ -7254,7 +7254,7 @@ export default {
               // 同步执行：waitUntil 在部署切换时会被掐断，任务会永远卡在 running、结果也写不回来。
               // 上限 60 秒（一轮 10 分钟足够），跑完立刻把真实结果写回 system_tasks.result。
               try {
-                const out = await forceNarrative(env, { wallMs: 60000 });
+                const out = await forceNarrative(env, { wallMs: 180000 });
                 await env.DB.prepare("UPDATE system_tasks SET status='done', result=? WHERE id=?")
                   .bind(JSON.stringify(out), fr.id).run();
                 run.cursor = (run.cursor ? run.cursor + "; " : "") + "force_narrative=done:" + fr.id;
@@ -7376,7 +7376,7 @@ async function forceNarrative(env, opts = {}) {
   } catch { /* KV 挂了不阻断本次补跑 */ }
   const out = await modelscopeSpend(env, Date.now(), {
     force: true, forceHour: true, spendPerRun: 30, subreqCap: 28,
-    wallMs: Number(opts.wallMs) > 0 ? Number(opts.wallMs) : 60000
+    wallMs: Number(opts.wallMs) > 0 ? Number(opts.wallMs) : 180000
   });
   let persons = null, events = null;
   try {

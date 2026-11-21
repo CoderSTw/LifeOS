@@ -76,6 +76,8 @@ python Phase4/tools/d1q.py "SELECT COUNT(*) n FROM lifeos_event"
 | 改文档 | `PUT /api/documents/:id`（**必须带 `expected_version`**） |
 | 版本历史 | `GET /api/documents/:id/versions` |
 | MCP | `POST /mcp`（14 个工具） |
+| 手机端系统健康 | `GET /m/api/system-health`（三格数字：额度/人物层/待拍板，只读） |
+| 手机端个人健康 | `GET /m/api/personal-health`（最近一件值得调整的事，只读、不调模型） |
 | 健康检查 | `GET /health`（公开） |
 
 ---

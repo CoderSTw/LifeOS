@@ -238,7 +238,10 @@ const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子�
 // 夜间这一串调用的墙上时间预算。单轮最坏 9 次调用；40 秒超时看着不贵，
 // 但 10 分钟一节拍，真花到 400 秒就会跟下一轮叠在一起，两台实例并发跑同一段更难看。
 // 所以除了子请求上限，再压一条时间线：到点就停手，剩下的留给下一轮（各段都有游标）。
-const DRAIN_TIMEOUT_MS = 40000;
+// 2026-11-21 强制补跑三次实测：4 篇文档缩到 2600 字、输出 320 token，仍在 40 秒准时 timeout
+//（推理端点本身 0.3 秒可达，是模型生成/排队慢）。放宽到 90 秒再验一次；
+// 单轮仍有子请求上限和墙上预算兜底，不会无限等。
+const DRAIN_TIMEOUT_MS = 90000;
 const DRAIN_WALL_MS = 300000;
 // 小抄体检一块几条。19 条一整块要模型吐 700 token，实测在魔搭免费档 40 秒都回不完；
 // 6 条一块（约 200 token 输出）跟成功那次摘要同量级。块数多 = 调用次数多，正好是要花掉的魔粒。
@@ -424,9 +427,12 @@ async function drainDerived(env, now, day, ctx) {
       const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0, proposed: 0 };
       if (!docs.length) st.skipped = "no_source";
       else if (narrCan(4)) {
+        // 2026-11-21 强制补跑实测：4 篇 × 1400 字 + 700 token 输出在魔搭免费档 40 秒必超时，
+        // 叙事段 raw=0、人物层继续为 0，还触发 3 分钟冷却。这里砍到 4 篇 × 约 650 字 + 320 token，
+        // 宁可每条候选短一点，也要先把「人物层从 0 长出候选」这条链路真正跑通。
         const merged = docs.map((d) =>
-          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "")
-        ).join("\n---\n").slice(0, 5200);
+          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "").slice(0, 600)
+        ).join("\n---\n").slice(0, 2600);
         const res = await call({
           messages: [
             { role: "system", content: NARRATIVE_SYSTEM },

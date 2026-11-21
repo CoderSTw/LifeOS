@@ -47,6 +47,8 @@
 - 批处理：`daily-batch.js`（proposal_audit + 轮转队列；cron 只剩 `*/10` 一个，时间分派靠 KV 日锁）、`modelscope-daily.js`（魔搭签到/花魔粒）、`quotes.js`。
 - 检索：`chunk-index.js`、`deck-search.js`、`rank-fusion.js`、`retrieval-contract.js`、`redact.js`。
 - 健康：`health.js`、`health-shortcut.js`、`time.js`（北京时/严格日历日口径）。诊断用 `health-diag*-shortcut.js` 已于 2026-11-21 清理（残留调试文件，主上传链路 `health-shortcut.js` 保留）。
+- 看板：`src/system-health.js`（只读三格数字：额度/人物层/待拍板）、`src/personal-health.js`（只读规则，回答「最近哪件事值得调整」，不调模型不写库、数据不够就直说）。路由 `/m/api/system-health`、`/m/api/personal-health`。
+- 人物层强制补跑：写一行 `system_tasks(type='force_narrative', status='pending')`，cron `*/10` 领取后**同步**跑 `forceNarrative`（上限 60 秒），结果写回 `result` 列；有 KV 日锁防重复烧。不要用 `waitUntil`——部署切换会掐断，任务会永远卡 `running`。
 
 ### 手机端
 - `src/mobile-page.js`：**单文件应用**，HTML 模板 `MOBILE_HTML` 常量 + 一个巨型 IIFE。修改后用 `node scripts/check-inline-js.mjs` 校验内联 JS 语法与关键标记。

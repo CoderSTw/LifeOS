@@ -1239,8 +1239,8 @@ dialog.ev-dialog::backdrop{
       <div class="tstate" id="tstate" hidden></div>
     </section>
 
-    <section class="tsec open" id="tphSec" hidden>
-      <button class="tsec-h" id="tphToggle" type="button" aria-expanded="true">
+    <section class="tsec" id="tphSec" hidden>
+      <button class="tsec-h" id="tphToggle" type="button" aria-expanded="false">
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17Z"/><path d="M12 15.5 9.5 12l2.5-3.5 2.5 3.5z"/></svg></span>
         <span class="tlabel">值得调整</span>
         <span class="tmeta" id="tphMeta"></span>

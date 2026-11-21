@@ -63,6 +63,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import { systemHealth } from "./system-health.js";
+import { personalHealth } from "./personal-health.js";
 import { reconcileSources } from "./cross-source.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
@@ -7238,6 +7239,35 @@ export default {
       const bjHour = bj.getUTCHours(), bjMin = bj.getUTCMinutes();
       const bjDay = bj.toISOString().slice(0, 10);
 
+      // ⓪ 管理端一次性强制任务（2026-11-21）：从 system_tasks 领取 force_narrative，
+      //    不依赖手机密钥/明文凭证；领取用 status 条件更新保证只跑一次，结果写回 result 可核验。
+      try {
+        if (env.DB && env.DB.prepare) {
+          const fr = await env.DB.prepare(
+            "SELECT id FROM system_tasks WHERE type='force_narrative' AND status='pending' ORDER BY id DESC LIMIT 1"
+          ).first();
+          if (fr && fr.id) {
+            const claim = await env.DB.prepare(
+              "UPDATE system_tasks SET status='running', claimed_by='cron', claimed_at=? WHERE id=? AND status='pending'"
+            ).bind(new Date().toISOString(), fr.id).run();
+            if (claim && claim.changes > 0) {
+              // 同步执行：waitUntil 在部署切换时会被掐断，任务会永远卡在 running、结果也写不回来。
+              // 上限 60 秒（一轮 10 分钟足够），跑完立刻把真实结果写回 system_tasks.result。
+              try {
+                const out = await forceNarrative(env, { wallMs: 60000 });
+                await env.DB.prepare("UPDATE system_tasks SET status='done', result=? WHERE id=?")
+                  .bind(JSON.stringify(out), fr.id).run();
+                run.cursor = (run.cursor ? run.cursor + "; " : "") + "force_narrative=done:" + fr.id;
+              } catch (e) {
+                await env.DB.prepare("UPDATE system_tasks SET status='failed', result=? WHERE id=?")
+                  .bind(JSON.stringify({ error: String(e).slice(0, 300) }), fr.id).run();
+                run.cursor = (run.cursor ? run.cursor + "; " : "") + "force_narrative=failed:" + fr.id;
+              }
+            }
+          }
+        }
+      } catch (e) { run.error = (run.error ? run.error + "; " : "") + "forceTask:" + String(e).slice(0, 120); }
+
       // ① 北京 06:00 那一轮：魔搭签到 + 大预算批处理（替代原 0 22 cron）。
       // 用 KV 日锁确保只跑一次（10 分钟粒度下 06:00 与 06:10 都可能被判成"6 点"，锁住第二次）。
       let bigRun = false;
@@ -7333,6 +7363,32 @@ export default {
     }
   }
 };
+
+// 人物层强制补跑（2026-11-21）：白天也能主动触发第五段叙事抽取。
+// 时间门用 forceHour 绕过，签到检查用 force 跳过；只走魔搭免费池，日锁防重复烧。
+// 这是"我理解成 → 我看见结果"闭环的手动入口：跑完直接回读 lifeos_person 真实行数。
+async function forceNarrative(env, opts = {}) {
+  const day = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const lockKey = "dq:force:narrative:" + day;
+  try {
+    if (env.KV && await env.KV.get(lockKey)) return { ok: true, skipped: "already_forced_today", day };
+    if (env.KV) await env.KV.put(lockKey, String(Date.now()), { expirationTtl: 60 * 60 * 26 });
+  } catch { /* KV 挂了不阻断本次补跑 */ }
+  const out = await modelscopeSpend(env, Date.now(), {
+    force: true, forceHour: true, spendPerRun: 30, subreqCap: 28,
+    wallMs: Number(opts.wallMs) > 0 ? Number(opts.wallMs) : 60000
+  });
+  let persons = null, events = null;
+  try {
+    if (env.DB && env.DB.prepare) {
+      const p = await env.DB.prepare("SELECT COUNT(*) AS n FROM lifeos_person WHERE COALESCE(deleted_at,'')=''").first();
+      const e = await env.DB.prepare("SELECT COUNT(*) AS n FROM lifeos_event WHERE COALESCE(deleted_at,'')=''").first();
+      persons = p ? Number(p.n) : null;
+      events = e ? Number(e.n) : null;
+    }
+  } catch { /* 回读失败不影响主结果 */ }
+  return { ok: true, day, run: out, persons, events };
+}
 
 async function handleRequest(request, env, requestId) {
     const url = new URL(request.url);
@@ -7474,6 +7530,12 @@ async function handleRequest(request, env, requestId) {
         const raw = url.searchParams.get("topics") || "";
         const topics = raw ? raw.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
         return json(await reconcileSources(env, topics));
+      }
+      // 人物层强制补跑：手动把当天免费额度花在"本人叙事 → 人物候选"上，不等 21:00。
+      if (path === "/m/api/narrative/force" && method === "POST") return json(await forceNarrative(env));
+      // 个人健康（2026-11-21）：只读规则看板，回答「最近哪件事值得调整」，不调模型、不写库。
+      if (path === "/m/api/personal-health" && method === "GET") {
+        return json(await personalHealth(env, url.searchParams.get("day")));
       }
       if (path === "/m/api/ai-chat/stream" && method === "POST") return aiChatStream(request, env);
       if (path === "/m/api/ai-chat" && method === "POST") return aiChatRouter(request, env);
@@ -7673,6 +7735,9 @@ async function handleRequest(request, env, requestId) {
     } else {
       return err("not_found", 404);
     }
+
+    // 人物层强制补跑（admin）：与 /m/api/narrative/force 同一实现，给有 D1 Bearer 的管理端用。
+    if (path === "/api/admin/narrative/force" && method === "POST") return json(await forceNarrative(env));
 
     // ================= 身份信息 =================
     // ---- V6 云端唯一权威写入协议（沿用现有 token/角色与审计，不新建一套认证） ----

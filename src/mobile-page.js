@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-21T10:54:52Z";
+export const MOBILE_BUILD = "2026-11-21T11:52:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -135,6 +135,24 @@ body{
 .sys-job{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line);font-size:11px}
 .sys-job:last-child{border-bottom:0}
 .sys-job b{color:var(--blue);font-weight:600}
+/* 系统健康：三格数字，一眼看完，不靠读段落 */
+.hm-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:0 0 9px}
+.hm-metric{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:9px 6px 8px;text-align:center;min-width:0}
+.hm-num{font-size:19px;line-height:1.15;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-label{font-size:10px;line-height:1.3;color:var(--ink3);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-metric.good .hm-num{color:var(--green)}
+.hm-metric.warn .hm-num{color:var(--yellow)}
+.hm-metric.bad .hm-num{color:var(--red)}
+/* 个人健康：一条建议，标题 / 依据 / 动作三段，长文自动收口 */
+.ph-focus{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:11px 12px;margin:0 0 4px}
+.ph-title{font-size:14px;font-weight:650;line-height:1.42;color:var(--ink);word-break:break-word}
+.ph-why{font-size:12px;line-height:1.55;color:var(--ink2);margin-top:5px;word-break:break-word}
+.ph-action{font-size:12px;line-height:1.55;color:var(--blue);font-weight:600;margin-top:7px;word-break:break-word}
+.ph-focus.good .ph-title{color:var(--green)}
+.ph-focus.warn .ph-title{color:var(--yellow)}
+.ph-focus.neutral .ph-title{color:var(--ink2)}
+.ph-more-row{padding:8px 11px;border-radius:11px;background:var(--card);border:1px solid var(--line);margin-bottom:6px;font-size:11px;line-height:1.5;color:var(--ink2)}
+.ph-more-row b{display:block;font-size:12px;color:var(--ink);font-weight:600;margin-bottom:2px}
 /* 等待中的三点动画 */
 .detail-more{margin-top:6px;border-left:2px solid var(--line);padding-left:10px}
 .detail-more summary{cursor:pointer;color:var(--ink3);font-size:13px;list-style:none}
@@ -1221,6 +1239,17 @@ dialog.ev-dialog::backdrop{
       <div class="tstate" id="tstate" hidden></div>
     </section>
 
+    <section class="tsec open" id="tphSec" hidden>
+      <button class="tsec-h" id="tphToggle" type="button" aria-expanded="true">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17Z"/><path d="M12 15.5 9.5 12l2.5-3.5 2.5 3.5z"/></svg></span>
+        <span class="tlabel">值得调整</span>
+        <span class="tmeta" id="tphMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="ph-focus" id="tphFocus"></div>
+      <div class="tsec-body"><div id="tphMore"></div></div>
+    </section>
+
     <section class="tsec" id="trecSec">
       <div class="tsec-h">
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h11.5L20 8v11.5H5z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg></span>
@@ -1313,6 +1342,7 @@ dialog.ev-dialog::backdrop{
         <span class="tmeta" id="tsysMeta"></span>
         <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
       </button>
+      <div class="hm-metrics" id="tsysMetrics"></div>
       <div class="tsec-body"><div id="tsysLines"></div><div id="tsysJobs" style="margin-top:6px"></div></div>
     </section>
 
@@ -5289,23 +5319,44 @@ dialog.ev-dialog::backdrop{
     tLoadEvents();
     tLoadSyn();
     tLoadSys();
+    tLoadPh();
     rvLoad();
     tLoadDigest();
   }
-  // ---------- 系统健康看板（2026-11-21）：三句话说清后台干了什么，fold 展开才看作业明细 ----------
+  // ---------- 系统健康（2026-11-21 重构）：三格数字一眼看完，细节才折叠 ----------
   function tLoadSys() {
     var sec = document.getElementById('tsysSec');
     if (!sec) return;
     kit('system-health').then(function (d) {
       if (!d || !d.ok) { sec.hidden = true; return; }
-      var lines = d.lines || [];
-      var box = document.getElementById('tsysLines');
+      var spend = d.spend || {};
+      var persons = d.archive && d.archive.persons;
+      var pending = ((d.pending && d.pending.cards) || 0) + ((d.pending && d.pending.proposals) || 0);
+      var metrics = [
+        { n: spend.ran ? String(spend.calls || 0) : '—', l: '免费额度', s: spend.ran && spend.calls > 0 ? 'good' : 'warn' },
+        { n: (persons === null || persons === undefined) ? '—' : String(persons), l: '人物层', s: persons > 0 ? 'good' : 'bad' },
+        { n: String(pending), l: '待拍板', s: pending > 0 ? 'warn' : 'good' }
+      ];
+      var box = document.getElementById('tsysMetrics');
       if (box) {
         box.textContent = '';
-        lines.forEach(function (x, i) { box.appendChild(el('div', 'sys-hl', String(x))); });
+        metrics.forEach(function (m) {
+          var c = el('div', 'hm-metric ' + m.s);
+          c.appendChild(el('div', 'hm-num', m.n));
+          c.appendChild(el('div', 'hm-label', m.l));
+          box.appendChild(c);
+        });
       }
       var meta = document.getElementById('tsysMeta');
-      if (meta) meta.textContent = (d.spend && d.spend.ran ? ('花 ' + d.spend.calls + ' 次') : '未花');
+      if (meta) meta.textContent = spend.ran ? ('花 ' + (spend.calls || 0) + ' 次') : '未跑';
+      // 只留最有信息量的两句，长段落在小屏上等于没显示
+      var lb = document.getElementById('tsysLines');
+      if (lb) {
+        lb.textContent = '';
+        (d.lines || []).slice(0, 2).forEach(function (x) {
+          lb.appendChild(el('div', 'sys-hl', String(x).slice(0, 90)));
+        });
+      }
       var jobs = document.getElementById('tsysJobs');
       if (jobs) {
         jobs.textContent = '';
@@ -5316,20 +5367,62 @@ dialog.ev-dialog::backdrop{
           row.appendChild(el('b', '', (j.calls || 0) + ' 次 / ' + (j.rows || 0) + ' 条'));
           jobs.appendChild(row);
         });
-        // 跨源对账：高优先级的年份冲突，列出两条出处原文，交用户裁决（不自动改档案）。
-        (d.conflicts || []).filter(function (c) { return c.severity === 'high'; }).forEach(function (c) {
+        // 年份冲突只列主题和年份；原文裁剪到 50 字，避免小屏被长段落顶掉
+        (d.conflicts || []).filter(function (c) { return c.severity === 'high'; }).slice(0, 2).forEach(function (c) {
           var hd = el('div', 'sys-job');
-          hd.appendChild(el('span', '', '⚑ ' + c.topic + ' · 年份冲突'));
-          hd.appendChild(el('b', '', c.years.join(' / ')));
+          hd.appendChild(el('span', '', '⚑ ' + String(c.topic || '').slice(0, 20) + ' · 年份冲突'));
+          hd.appendChild(el('b', '', (c.years || []).join(' / ')));
           jobs.appendChild(hd);
-          (c.evidence || []).slice(0, 2).forEach(function (e) {
-            jobs.appendChild(el('div', 'sys-hl', '　' + (e.title || '') + '（' + (e.category || '') + '）：' + String(e.quote || '').slice(0, 70)));
+          (c.evidence || []).slice(0, 1).forEach(function (e) {
+            jobs.appendChild(el('div', 'sys-hl', '　' + String(e.title || '').slice(0, 30) + '：' + String(e.quote || '').slice(0, 50)));
           });
         });
       }
       sec.hidden = false;
     }).catch(function () { sec.hidden = true; });
     var toggle = document.getElementById('tsysToggle');
+    if (toggle) toggle.addEventListener('click', function () {
+      var open = sec.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+  // ---------- 个人健康（2026-11-21）：回答「你最近哪件事值得调整」 ----------
+  function tLoadPh() {
+    var sec = document.getElementById('tphSec');
+    if (!sec) return;
+    kit('personal-health').then(function (d) {
+      if (!d || !d.ok || !d.focus) { sec.hidden = true; return; }
+      var f = d.focus;
+      var box = document.getElementById('tphFocus');
+      if (box) {
+        box.textContent = '';
+        box.className = 'ph-focus ' + String(f.level || '');
+        box.appendChild(el('div', 'ph-title', String(f.title || '')));
+        if (f.why) box.appendChild(el('div', 'ph-why', String(f.why)));
+        if (f.action) box.appendChild(el('div', 'ph-action', '→ ' + String(f.action)));
+      }
+      var meta = document.getElementById('tphMeta');
+      if (meta) meta.textContent = d.day ? String(d.day).slice(5) : '';
+      var more = document.getElementById('tphMore');
+      if (more) {
+        more.textContent = '';
+        (d.alternatives || []).forEach(function (a) {
+          var r = el('div', 'ph-more-row');
+          r.appendChild(el('b', '', String(a.title || '')));
+          r.appendChild(el('span', '', String(a.why || '')));
+          more.appendChild(r);
+        });
+        if (d.insight && d.insight.summary) {
+          var r2 = el('div', 'ph-more-row');
+          r2.appendChild(el('b', '', '健康分析 · ' + String(d.insight.date || '').slice(5)));
+          r2.appendChild(el('span', '', String(d.insight.summary).slice(0, 110)));
+          more.appendChild(r2);
+        }
+        if (!more.childNodes.length) more.appendChild(el('div', 'ph-more-row', '当前没有其他候选建议。'));
+      }
+      sec.hidden = false;
+    }).catch(function () { sec.hidden = true; });
+    var toggle = document.getElementById('tphToggle');
     if (toggle) toggle.addEventListener('click', function () {
       var open = sec.classList.toggle('open');
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');

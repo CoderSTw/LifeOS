@@ -178,11 +178,16 @@ export async function benchmarkNarrative(env, keys, opts = {}) {
       model: r.model || null,
       raw: raw.length,
       valid: valid.length,
+      // 2026-11-21 诊断：人物层为何 0 —— 必须能看到模型原始回复，
+      // 否则「raw=0」分不清是空数组（模型主动不抽）还是解析失败（格式不对）。
+      reply_head: r.ok ? String(r.text || "").trim().slice(0, 300) : null,
       detail: r.ok ? null : String(r.detail || "").slice(0, 180)
     });
   }
   return {
     ok: true, topic, sample_docs: docs.length, sample_chars: merged.length,
+    // 诊断用：把真正发给模型的正文回传（仅 admin/只读令牌可见），不写任何业务表。
+    sample_body: String(opts.showSample ? merged : "").slice(0, 2600),
     task: "narrative", results
   };
 }

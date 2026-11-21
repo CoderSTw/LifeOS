@@ -242,11 +242,13 @@ const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子�
 //（推理端点本身 0.3 秒可达，是模型生成/排队慢）。放宽到 90 秒再验一次；
 // 单轮仍有子请求上限和墙上预算兜底，不会无限等。
 const DRAIN_TIMEOUT_MS = 90000;
-// 2026-11-21 九条免费通道同一样本实测（src/model-benchmark.js）：
-//   workersai-llama 1.65s / 3 条全过 quote；radeon-deepseek 13.8s / 2 条全过；
-//   魔搭叙事 40s timeout、硅基流动 90s timeout、智谱 429、其余空内容或冷却。
-// 叙事首选 Radeon（指令遵循强，实测 2/2），Workers AI 兜底（1.65s/3-3）；魔搭留给短摘要（实测 7.8s 成功）。
-const NARRATIVE_MODEL_CHAIN = ["radeon-deepseek", "workersai-llama"];
+// 2026-11-21 22:50 修正：根因排查发现叙事卡死的最后一块拼图——
+// 输出被 maxTokens 截断后 JSON 无闭合 ]，旧解析器整批丢弃（raw=0）。
+// 截断容错已上线（parseJsonArray salvage），实测赵鑫主题 raw=11/valid=10（含 3 条 person）。
+// 但生产强制跑仍卡满 wall 时钟：首选 radeon-deepseek 在赵鑫/竹笛主题复测 60s timeout
+// （每次强制都先在它身上烧掉 90–180 秒才轮到 Workers AI）。
+// 按「免费模型岗位表」把 Workers AI 提为首选（4.6s、raw=11/valid=10），Radeon 降兜底。
+const NARRATIVE_MODEL_CHAIN = ["workersai-llama", "radeon-deepseek"];
 const DRAIN_WALL_MS = 300000;
 // 小抄体检一块几条。19 条一整块要模型吐 700 token，实测在魔搭免费档 40 秒都回不完；
 // 6 条一块（约 200 token 输出）跟成功那次摘要同量级。块数多 = 调用次数多，正好是要花掉的魔粒。

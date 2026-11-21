@@ -348,19 +348,63 @@ export const GENERAL_CHAIN = [
 ];
 
 // 小任务链（意图判断 / 关键词扩写 / 安全灰度）：只走轻量快速模型，失败再落到免费池。
-// 为什么单列：M3.1 Flash 的推理 token 按输出计费，写长答案不划算，但做分类很合适；
-// 而且绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
+// 为什么单列：绝不能让「判一句话是记录还是查询」占用长文回答的模型配额。
+//
+// 2026-11-21 按实测矩阵重排（model_matrix_final.json，7 任务 × 11 模型）：
+//   旧版只有 zhipu-small 一条，而生产实测 glm-4-flash-250414 频繁 http_429:1305
+//   （官方定义"平台过载"，不是账号额度耗尽），冷却一开就是 10 分钟，
+//   结果「判一句话」经常直接掉进 FREE_CHAIN 甚至卡住。
+//   实测 8/11 通道能满分完成 classify，其中 Workers AI 606–1171ms 最快，
+//   WorkBuddy hy4flash-free 1911ms 次之且稳定，腾讯 4.5s 兜底。
+//   新顺序 = 快且稳优先，智谱降到兜底（不是删除：1305 是平台波动，恢复后仍可用）。
 export const SMALL_CHAIN = [
-  // 2026-11-18 Owner 拍板：小任务链只留智谱一条。
-  // 原先第二位是腾讯 hy4-flash，但它是思考型（实测 28.9s），做意图判断/关键词提取这类
-  // 要"快"的小任务太慢，失败时宁可掉进 FREE_CHAIN 兜底也不该让每次判断干等半分钟。
-  { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（小任务首选，实测 1.7s）", tier: "free", small: true, timeoutMs: 8000 }
-  // 旧的两条 minimax-m3.1-flash（tencent_mm 专用 key / tencent 新人 key）于 2026-11-18 删除：
-  // 历史 25/34 次调用全部降级，根因是旧 key 失效；hy4-flash 也因太慢从小任务链移除。
-  // NVIDIA NIM、MiniMax 官方两档更早前已删（Secret 从没配过）。
+  { key: "workersai-llama", provider: "workersai", model: "@cf/meta/llama-3.1-8b-instruct-fp8-fast", label: "Workers AI Llama-3.1-8B-fast（小任务首选，实测 0.4–1.2s）", tier: "free", small: true, timeoutMs: 8000 },
+  { key: "workbuddy-free", provider: "workbuddy", model: "hy4flash-free", modelPin: true, label: "WorkBuddy hy4flash-free（永久免费档，实测 1.9s）", tier: "free", small: true, reasoning: true, timeoutMs: 12000 },
+  { key: "tencent-mimo-free", provider: "tencent", model: "hy4-flash", modelPin: true, label: "腾讯 hy4-flash（实测 3–4s，稳）", tier: "free", small: true, reasoning: true, timeoutMs: 15000 },
+  { key: "zhipu-small", provider: "zhipu", model: "glm-4-flash-250414", label: "GLM-4-Flash（实测 1305 平台过载频繁，降兜底）", tier: "free", small: true, timeoutMs: 8000 }
 ];
 
-// 付费链：只有「AI 详答」显式 allowPaid=true 且免费链全失败、当日预算未用完时才会走到。
+// ============================================================
+// 任务路由表（2026-11-21）
+//
+// 来源不是拍脑袋，是生产实测矩阵 model_matrix_final.json：
+//   7 类任务 × 11 条通道，每条用同一提示词、同一判分规则跑三遍。
+// 规则：
+//   1. 每张表只写"允许的通道"，顺序即优先级；失败照旧降级到整条免费链，
+//      所以这张表是"谁先上"，不是"谁独享"。
+//   2. 不把本机会员额度放进前台高频任务的首位——那是你白天打字用的。
+//   3. 当天过期额度（魔搭魔粒、Workers AI neurons）放在后台任务前面。
+// ============================================================
+export const TASK_ROUTES = {
+  // 意图分类 / 查询改写：要快、要短、要稳。Workers AI 0.4–1.2s 满分。
+  classify: ["workersai-llama", "workbuddy-free", "tencent-mimo-free", "zhipu-small"],
+  rewrite: ["workersai-llama", "workbuddy-free", "tencent-mimo-free", "zhipu-free"],
+  // 关键词 / 短抽取：腾讯与 WorkBuddy 满分；硅基质量满分但慢，排后。
+  keywords: ["workbuddy-free", "tencent-mimo-free", "workersai-llama", "siliconflow-free"],
+  extract_short: ["workersai-llama", "workbuddy-free", "tencent-mimo-free", "siliconflow-free"],
+  // 档案问答：本机会员网关最稳（2/2），交互场景可接受；后台批量走 DRAIN_ORDER 不吃它们。
+  qa: ["workbuddy-free", "tencent-mimo-free", "siliconflow-free", "workersai-llama"],
+  // 结构化 JSON / 档案抽取：模型级差别最大，WorkBuddy 3/3 且 2.5s，OpenRouter 3/3 1.6s。
+  json: ["workbuddy-free", "openrouter-free", "tencent-mimo-free", "workersai-llama"],
+  extract: ["workbuddy-free", "siliconflow-free", "radeon-deepseek", "workersai-llama"],
+  // 中文润色：WorkBuddy / 千问 / 腾讯 / 硅基都是 3/3；Workers AI 只有 1/3，明确排除。
+  polish: ["workbuddy-free", "tencent-mimo-free", "qwen-gw-auto", "siliconflow-free"],
+  rewrite_long: ["workbuddy-flash", "qwen-gw-auto", "siliconflow-free", "radeon-deepseek"],
+  // 短摘要 / 批量改写：魔搭魔粒当天过期，短活满分，优先消耗。
+  digest: ["modelscope-free", "workersai-llama", "tencent-mimo-free", "workbuddy-free"],
+  batch_rewrite: ["modelscope-free", "openrouter-free", "tencent-mimo-free", "siliconflow-free"],
+  // 长文 / 难题：Radeon DeepSeek 质量好但慢且偶发超时；Qwen 只适合长输出。
+  long_form: ["radeon-deepseek", "siliconflow-free", "tencent-mimo-free", "workbuddy-flash"],
+  reasoning: ["workersai-llama", "workbuddy-free", "siliconflow-free", "radeon-deepseek"],
+  // 不再使用的通道（实测证据）：openrouter-free 恒定 empty_content，
+  // 但它在 JSON 任务上 3/3，所以只在 json / batch_rewrite 里保留，别的任务不派它。
+};
+
+// 按任务取专用链；未登记的任务返回空数组，调用方自然退回原链。
+export function taskChain(task) {
+  const keys = TASK_ROUTES[String(task || "")] || [];
+  return keys.slice();
+}
 // 2026-11-19 起 callModel / callModelStream 都是默认拒绝付费：普通问答、档案问答、
 // 升级重答、任务出方案、批量榨额度一律不碰这里（历史上漏传 freeOnly 曾悄悄扣过 22 笔）。
 // 低频高质量池：每天额度极小，只允许“终稿润色/疑难裁决”这类单次任务，绝不进批量队列
@@ -456,6 +500,16 @@ export function buildChain(env, opts) {
   let pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
   // 小任务：先用轻量链，再落免费池；付费链只在预算允许时由 callModel 决定是否走到
   if (o.role === "small") pool = SMALL_CHAIN.concat(FREE_CHAIN);
+  // 任务专用链：按实测把"谁先上"写进代码，其余通道仍留在后面兜底。
+  // 2026-11-21：必须放在 role=small 之后——否则 small 分支会把池子重置掉，
+  // 任务路由对"意图判断/查询改写"这些最该按任务选模型的场景反而不生效。
+  const taskKeys = taskChain(o.task);
+  if (taskKeys.length) {
+    const byKey = new Map(pool.map((c) => [c.key, c]));
+    const head = taskKeys.map((k) => byKey.get(k)).filter(Boolean);
+    const seen = new Set(head.map((c) => c.key));
+    pool = head.concat(pool.filter((c) => !seen.has(c.key)));
+  }
   // freeOnly 是硬口径：批量/榨额度链里任何时候都不许出现付费候选。
   // 小任务链历史上混着一档付费 MiniMax，一次"判是记录还是查询"也可能被记成付费调用。
   if (o.freeOnly) pool = pool.filter((c) => c.tier !== "paid");
@@ -482,17 +536,20 @@ export function buildChain(env, opts) {
 // 设置面板 ↑↓ 改的是日常顺序，不影响这份批量顺序——两条链各自的口径，面板上会写明。
 // ============================================================
 export const DRAIN_ORDER = [
-  "workersai-llama",        // 10k neurons/天，不用就过期；实测 1.3–2.0s，JSON 最干净
-  "modelscope-free",        // 约 250 魔粒/天（1 魔粒≈1 次，2026-11-18 官网复核），7 天实测只用了 3 次
-  "zhipu-small",            // 7 天 678 次里 674 次成功——批量链的"保底成功"位必须在这
-  "zhipu-free",
-  "openrouter-free",        // 50 次/天，但会排队、20 RPM，放在保底位之后而不是之前
-  "siliconflow-free",
-  "tencent-mimo-free",      // 2026-11-18：腾讯线只留 hy4-flash 一条，旧的两条 minimax key 已删
-  "radeon-deepseek",
-  "radeon-qwen"
+  // 2026-11-21 按实测矩阵重排：先吃"当天过期"且能稳定干活的池子，
+  // 再吃永久免费池；本机会员额度由 DRAIN_TAIL_KEYS 垫底，不喂后台。
+  "modelscope-free",        // 269 魔粒当天有效不结转；实测短摘要/短 JSON 满分（7.8s），长抽取不稳定
+  "workersai-llama",        // 10k neurons/天 UTC 归零；实测最快、短任务满分，但 JSON 连续调用会限流
+  "zhipu-free",             // 免费但 1305 平台过载频繁；冷却机制会兜住，不删
+  "openrouter-free",        // 50 次/天；实测短 JSON 3/3、润色空输出，作轻量补充
+  "siliconflow-free",       // 质量高但 3–31s，批量慢，排在不急的档位
+  "radeon-deepseek",        // 长文/问答好，但 15–25s 且偶发超时；批量链只给它轻任务
+  "tencent-mimo-free",      // 7/7 稳定、2–4s，批量保底
+  "radeon-qwen"             // 思考型短任务空正文，只适合长输出；批量链末位
 ];
 // 本机网关：批量场景永远垫底（未登记的新通道排在它们之前，不会因为一次改名插到后面去）
+// 2026-11-21 实测这三家 7/7 任务满分且 1.5–21s，是质量最好的；
+// 但用的是你电脑上的会员/免费额度，白天你打字问话要靠它们——后台批量绝不许吃空。
 export const DRAIN_TAIL_KEYS = ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto"];
 
 export function applyDrainOrder(list) {

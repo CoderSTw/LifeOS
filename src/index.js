@@ -5458,7 +5458,9 @@ async function rewriteQuery(env, question) {
     maxTokens: 40,
     temperature: 0,
     timeoutMs: 12000,
-    freeOnly: true
+    freeOnly: true,
+    // 2026-11-21：查询改写走实测最快且 2/2 满分的 Workers AI 打头。
+    role: "small", task: "rewrite"
   });
   if (!r.ok) return [];
   return String(r.text)
@@ -6942,7 +6944,9 @@ async function aiChatRouter(request, env) {
     // "张莉 / 档案里没有记录 / 母亲叫张莉" 三种答案，用户会以为系统坏了。
     temperature: 0,
     timeoutMs: 30000,
-    prefer: pref
+    // 2026-11-21：档案问答按实测路由（本机会员网关 2/2、腾讯 2/2 最稳）；
+    // pref 仍可覆盖，保留用户手动选模的权利。
+    task: "qa", prefer: pref
   });
 
   if (!answerRes.ok) {

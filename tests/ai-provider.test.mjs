@@ -341,8 +341,10 @@ try {
   await t("批量顺序：有日额度的池子在前，本机网关永远垫底，未登记通道不许插队", async () => {
     const keys = ["workbuddy-flash", "workbuddy-free", "qwen-gw-auto", "zhipu-free", "modelscope-free", "workersai-llama", "radeon-deepseek"];
     const sorted = applyDrainOrder(keys.map((k) => ({ key: k }))).map((c) => c.key);
-    assert.deepEqual(sorted, ["workersai-llama", "modelscope-free", "zhipu-free", "radeon-deepseek", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
-      "批量顺序必须是：日额度池 → 无日额度池 → 本机网关");
+    // 2026-11-21 实测重排：魔搭（当天过期魔粒）→ Workers AI（UTC 过期 neurons）→ 其他 → 本机网关。
+    // zhipu 从第三降到靠后：生产压测频繁 http_429:1305（官方"平台过载"），不该占保高位。
+    assert.deepEqual(sorted, ["modelscope-free", "workersai-llama", "zhipu-free", "radeon-deepseek", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
+      "批量顺序必须是：当天过期额度池 → 无日额度池 → 本机网关");
     const unlisted = applyDrainOrder([{ key: "workbuddy-flash" }, { key: "future-new-model" }, { key: "workbuddy-free" }, { key: "qwen-gw-auto" }]).map((c) => c.key);
     assert.deepEqual(unlisted, ["future-new-model", "workbuddy-flash", "workbuddy-free", "qwen-gw-auto"],
       "没登记的新通道排在已登记批量位之后、本机网关之前——改名加名都不会插到本机网关前面");
@@ -361,7 +363,11 @@ try {
     const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", TENCENT_MINIMAX_API_KEY: "tencent-mm-test-key-01234567890" };
     const chain = buildChain(env, { role: "small", freeOnly: true, scenario: "drain" });
     assert.equal(chain.some((c) => c.tier === "paid"), false, "freeOnly 是硬口径，付费候选必须被滤掉");
-    assert.equal(chain[0].key, "zhipu-small", "没绑 AI 时批量小任务首选 zhipu-small");
+    // 2026-11-21：批量场景按 DRAIN_ORDER 排（本机网关垫底），不是按小任务速度排。
+    // 所以这里首个可用通道是 zhipu-free，而不是日常小任务链的 workersai-llama。
+    assert.equal(chain[0].key, "zhipu-free", "没绑 AI 时批量链首个可用通道按额度顺序应是 zhipu-free");
+    assert.equal(chain.some((c) => DRAIN_TAIL_KEYS.indexOf(c.key) >= 0 && chain.indexOf(c) < 3), false,
+      "本机网关在批量链里必须垫底，不能排前三");
   });
 
   await t("Workers AI 走 env.AI 绑定：没绑定就过滤掉，绑定了就进批量链且排第一", async () => {

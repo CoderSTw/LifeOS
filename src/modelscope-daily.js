@@ -218,6 +218,8 @@ export async function readBalance(env, fetched) {
 // 记满就收手、把 cut 原因写进台账，剩下的交给 10 分钟后的下一轮。
 // 21:00–06:00 共 54 轮，每轮 6–10 次也有 324–540 的容量，覆盖 250 粒绰绰有余。
 const SUBREQ_CAP = 28;
+// 叙事段（⑤）独立子请求配额：一段最多花这些，先跑、跑满就停，给①-④留出预算。
+const NARRATIVE_SUBREQ_CAP = 16;
 const DERIVED_LOCK = "dq:ms:derived:";   // + 阶段名 + ":" + 北京日
 
 function spendState(balance, perRun, reserve, cap) {
@@ -373,7 +375,140 @@ async function drainDerived(env, now, day, ctx) {
   const dropCursor = async (key) => {
     try { if (env.KV) { bump(1); await env.KV.delete(key); } } catch {}
   };
+  // ⑤ 提为最高优先级（2026-11-21 审计）：以前它排在最后，SUBREQ_CAP=28 被签到(6)+前四段吃光，
+  //    can(6) 永远过不了，叙事抽取从上线起一次没跑（lifeos_person=0）。现在它第一个跑，
+  //    且有独立子请求账本 narrState —— 跑满自己的 NARRATIVE_SUBREQ_CAP 就让位给①-④，
+  //    既保证「有额度花在交叉分析上」，又不会把其它派生段的预算全吞掉。
+  const narrState = { subreq: 0 };
+  // 与 canSpend 同口径，但子请求只查自己的账本：余额/perRun/墙上时间仍跟全局一致。
+  const narrCan = (need = 4) => {
+    if (s.calls >= s.perRun) { s.cut = s.cut || "per_run"; return false; }
+    if (!(s.balance > s.reserve)) { s.cut = s.cut || "balance_floor"; return false; }
+    if (narrState.subreq + need + TEARDOWN_RESERVE > NARRATIVE_SUBREQ_CAP) { s.cut = s.cut || "narrative_subrequest_cap"; return false; }
+    if (Date.now() - s.t0 > (s.wall || DRAIN_WALL_MS)) { s.cut = s.cut || "wall_clock"; return false; }
+    return true;
+  };
+  const narrBump = (n = 1) => { narrState.subreq += n; bump(n); };
 
+  // ⑤ 本人叙事 + 人物层：档案里竹笛命中 100 篇、赵鑫 58 篇，而 lifeos_person 0 行、小抄 0 条。
+  //    「我和赵鑫在一起几年了」这类问题结构上就答不了，因为没有任何实体与起止日期。
+  //    这一段也是唯一能把当天 250 粒真花出去的活：前四段实测只够 ~21 次。
+  //    暴露面控制：只读 canonical 提纯层，只取关键词前后各 400/1000 字的窗口而非整篇，
+  //    账单/微信原文按 digestSkipSql 排除（与白天摘要池同一份名单）。
+  //    可信度控制：模型每条必须带一句 quote，且该 quote 要能在发出去的正文里逐字找到，
+  //    找不到就整条丢弃——外部模型产条目回原文比对，是 2026-11-06 千问那次定下的铁律。
+  //    入库一律 review_status='pending' + confidence='low'，人物标 candidate、事件标 draft：
+  //    模型只做候选，绝不自动变成"已确认的事实"，转正得他自己点。
+  if (env.DB && env.DB.prepare && narrCan(6) && !(await locked("narrative"))) {
+    let idx = 0;
+    try {
+      narrBump(1);
+      const c = env.KV ? await env.KV.get(NARR_CURSOR, "json") : null;
+      idx = Math.max(0, Number((c && c.i) || 0));
+    } catch {}
+    if (idx >= NARRATIVE_TOPICS.length) {
+      await finish("narrative", { topics: idx });
+      out.stages.narrative = { topics_done: idx, total: NARRATIVE_TOPICS.length, complete: true };
+    } else {
+      const topic = NARRATIVE_TOPICS[idx];
+      let docs = [];
+      try {
+        narrBump(1);
+        const r = await env.DB.prepare(
+          "SELECT doc_id, title, category, substr(content, max(instr(content, ?1) - 400, 1), 1400) body FROM documents " +
+          "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
+          "AND content LIKE ?1 ORDER BY " + NARRATIVE_SOURCE_PRIORITY_SQL + ", updated DESC LIMIT 4"
+        ).bind("%" + topic + "%").all();
+        docs = (r && r.results) || [];
+      } catch {}
+      const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0, proposed: 0 };
+      if (!docs.length) st.skipped = "no_source";
+      else if (narrCan(4)) {
+        const merged = docs.map((d) =>
+          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "")
+        ).join("\n---\n").slice(0, 5200);
+        const res = await call({
+          messages: [
+            { role: "system", content: NARRATIVE_SYSTEM },
+            { role: "user", content: "主题：" + topic + "\n\n" + merged }
+          ],
+          maxTokens: 700, temperature: 0
+        });
+        if (res) {
+          const rawItems = parseJsonArray(res.text) || [];
+          const items = verifyNarrativeItems(rawItems, docs);
+          st.raw = rawItems.length;
+          st.dropped = Math.max(0, rawItems.length - items.length);
+          for (const it of items.slice(0, 6)) {
+            if (!narrCan(4)) { st.capped = true; break; }
+            const hash = await shaHex(it.kind + "|" + (it.name || it.title) + "|" + it.doc_id);
+            const evidence = JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]);
+            try {
+              if (it.kind === "person") {
+                narrBump(1);
+                const ex = await env.DB.prepare(
+                  "SELECT per_id FROM lifeos_person WHERE canonical_name=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
+                ).bind(it.name).first();
+                if (ex) { st.dup++; continue; }
+                narrBump(1);
+                await env.DB.prepare(
+                  "INSERT INTO lifeos_person (per_id, canonical_name, display_name, aliases_json, relation, first_seen, " +
+                  "provenance, confidence, status, review_status, evidence_json, content_hash, created_at, updated_at) " +
+                  "VALUES (?1,?2,?2,'[]',?3,?4,'夜间叙事抽取（AI）','low','candidate','pending',?5,?6,?7,?7)"
+                ).bind("PER-" + hash.slice(0, 12), it.name, it.relation || null, it.date || null, evidence, hash, at).run();
+                st.persons++;
+              } else {
+                narrBump(1);
+                const ex = await env.DB.prepare(
+                  "SELECT event_id FROM lifeos_event WHERE title=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
+                ).bind(it.title).first();
+                if (ex) { st.dup++; continue; }
+                const prec = it.date.length === 10 ? "day" : it.date.length === 7 ? "month" : it.date.length === 4 ? "year" : null;
+                narrBump(1);
+                await env.DB.prepare(
+                  "INSERT INTO lifeos_event (event_id, title, date, date_precision, category, notes, status, provenance, " +
+                  "confidence, source_ref, review_status, evidence_json, content_hash, created_at, updated_at) " +
+                  "VALUES (?1,?2,?3,?4,?5,?6,'draft','夜间叙事抽取（AI）','low',?7,'pending',?8,?9,?10,?10)"
+                ).bind("EVT-NIGHT-" + hash.slice(0, 12), it.title, it.date || null, prec,
+                  "夜间叙事·" + topic, it.note || it.quote, it.doc_id, evidence, hash, at).run();
+                st.events++;
+              }
+              // 关系事实同时投一份进 pinned_proposal：那里已经有他习惯的「采纳 / 驳回」按钮，
+              // 不必为这批候选另造一套审批界面。红线不变——模型只做候选，进的是 pending 池，
+              // 绝不写 pinned_facts、绝不自动生效。
+              if (it.kind === "person" && it.relation) {
+                const pv = "档案里记着 " + it.name + " 与你是「" + it.relation + "」关系（出处：" + (it.doc_title || "提纯层") + "）";
+                if (!junkVerdict(pv)) {
+                  try {
+                    narrBump(1);
+                    const seen = await env.DB.prepare("SELECT id FROM pinned_proposal WHERE value=?1 LIMIT 1").bind(pv).first();
+                    if (!seen) {
+                      narrBump(1);
+                      await env.DB.prepare(
+                        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) " +
+                        "VALUES (?1,?2,?3,?4,'pending',?5)"
+                      ).bind(it.name + "|关系|你和" + it.name, pv,
+                        JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]),
+                        1, at).run();
+                      st.proposed++;
+                    }
+                  } catch {}
+                }
+              }
+            } catch {}
+          }
+          out.marked += st.persons + st.events + st.proposed;
+        }
+      }
+      // 游标无论有没有产出都要前进，否则会永远卡在第 0 个主题上白烧魔粒
+      try {
+        narrBump(1);
+        if (env.KV) await env.KV.put(NARR_CURSOR, JSON.stringify({ i: idx + 1, at, topic }), { expirationTtl: 60 * 60 * 72 });
+      } catch {}
+      if (idx + 1 >= NARRATIVE_TOPICS.length) await finish("narrative", { topics: NARRATIVE_TOPICS.length });
+      out.stages.narrative = st;
+    }
+  }
   // ① 还没预检的候选事实：与白天 jobProposalAudit 同一提示词、同一判分口径，只写 audit_json。
   //    夜里新抽出来的候选（放宽标题规则后 proposals 重新有活）就在这里被就地预检，不用等到明天。
   const tried = new Set();
@@ -619,125 +754,7 @@ async function drainDerived(env, now, day, ctx) {
     out.stages.intent_ms = { acc, tested, total, model_n: modelN, complete, from_cursor: startAt - ranThisRound, ran: ranThisRound };
   }
 
-  // ⑤ 本人叙事 + 人物层：档案里竹笛命中 100 篇、赵鑫 58 篇，而 lifeos_person 0 行、小抄 0 条。
-  //    「我和赵鑫在一起几年了」这类问题结构上就答不了，因为没有任何实体与起止日期。
-  //    这一段也是唯一能把当天 250 粒真花出去的活：前四段实测只够 ~21 次。
-  //    暴露面控制：只读 canonical 提纯层，只取关键词前后各 400/1000 字的窗口而非整篇，
-  //    账单/微信原文按 digestSkipSql 排除（与白天摘要池同一份名单）。
-  //    可信度控制：模型每条必须带一句 quote，且该 quote 要能在发出去的正文里逐字找到，
-  //    找不到就整条丢弃——外部模型产条目回原文比对，是 2026-11-06 千问那次定下的铁律。
-  //    入库一律 review_status='pending' + confidence='low'，人物标 candidate、事件标 draft：
-  //    模型只做候选，绝不自动变成"已确认的事实"，转正得他自己点。
-  if (env.DB && env.DB.prepare && can(6) && !(await locked("narrative"))) {
-    let idx = 0;
-    try {
-      bump(1);
-      const c = env.KV ? await env.KV.get(NARR_CURSOR, "json") : null;
-      idx = Math.max(0, Number((c && c.i) || 0));
-    } catch {}
-    if (idx >= NARRATIVE_TOPICS.length) {
-      await finish("narrative", { topics: idx });
-      out.stages.narrative = { topics_done: idx, total: NARRATIVE_TOPICS.length, complete: true };
-    } else {
-      const topic = NARRATIVE_TOPICS[idx];
-      let docs = [];
-      try {
-        bump(1);
-        const r = await env.DB.prepare(
-          "SELECT doc_id, title, category, substr(content, max(instr(content, ?1) - 400, 1), 1400) body FROM documents " +
-          "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
-          "AND content LIKE ?1 ORDER BY " + NARRATIVE_SOURCE_PRIORITY_SQL + ", updated DESC LIMIT 4"
-        ).bind("%" + topic + "%").all();
-        docs = (r && r.results) || [];
-      } catch {}
-      const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0, proposed: 0 };
-      if (!docs.length) st.skipped = "no_source";
-      else if (can(4)) {
-        const merged = docs.map((d) =>
-          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "")
-        ).join("\n---\n").slice(0, 5200);
-        const res = await call({
-          messages: [
-            { role: "system", content: NARRATIVE_SYSTEM },
-            { role: "user", content: "主题：" + topic + "\n\n" + merged }
-          ],
-          maxTokens: 700, temperature: 0
-        });
-        if (res) {
-          const rawItems = parseJsonArray(res.text) || [];
-          const items = verifyNarrativeItems(rawItems, docs);
-          st.raw = rawItems.length;
-          st.dropped = Math.max(0, rawItems.length - items.length);
-          for (const it of items.slice(0, 6)) {
-            if (!can(4)) { st.capped = true; break; }
-            const hash = await shaHex(it.kind + "|" + (it.name || it.title) + "|" + it.doc_id);
-            const evidence = JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]);
-            try {
-              if (it.kind === "person") {
-                bump(1);
-                const ex = await env.DB.prepare(
-                  "SELECT per_id FROM lifeos_person WHERE canonical_name=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
-                ).bind(it.name).first();
-                if (ex) { st.dup++; continue; }
-                bump(1);
-                await env.DB.prepare(
-                  "INSERT INTO lifeos_person (per_id, canonical_name, display_name, aliases_json, relation, first_seen, " +
-                  "provenance, confidence, status, review_status, evidence_json, content_hash, created_at, updated_at) " +
-                  "VALUES (?1,?2,?2,'[]',?3,?4,'夜间叙事抽取（AI）','low','candidate','pending',?5,?6,?7,?7)"
-                ).bind("PER-" + hash.slice(0, 12), it.name, it.relation || null, it.date || null, evidence, hash, at).run();
-                st.persons++;
-              } else {
-                bump(1);
-                const ex = await env.DB.prepare(
-                  "SELECT event_id FROM lifeos_event WHERE title=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
-                ).bind(it.title).first();
-                if (ex) { st.dup++; continue; }
-                const prec = it.date.length === 10 ? "day" : it.date.length === 7 ? "month" : it.date.length === 4 ? "year" : null;
-                bump(1);
-                await env.DB.prepare(
-                  "INSERT INTO lifeos_event (event_id, title, date, date_precision, category, notes, status, provenance, " +
-                  "confidence, source_ref, review_status, evidence_json, content_hash, created_at, updated_at) " +
-                  "VALUES (?1,?2,?3,?4,?5,?6,'draft','夜间叙事抽取（AI）','low',?7,'pending',?8,?9,?10,?10)"
-                ).bind("EVT-NIGHT-" + hash.slice(0, 12), it.title, it.date || null, prec,
-                  "夜间叙事·" + topic, it.note || it.quote, it.doc_id, evidence, hash, at).run();
-                st.events++;
-              }
-              // 关系事实同时投一份进 pinned_proposal：那里已经有他习惯的「采纳 / 驳回」按钮，
-              // 不必为这批候选另造一套审批界面。红线不变——模型只做候选，进的是 pending 池，
-              // 绝不写 pinned_facts、绝不自动生效。
-              if (it.kind === "person" && it.relation) {
-                const pv = "档案里记着 " + it.name + " 与你是「" + it.relation + "」关系（出处：" + (it.doc_title || "提纯层") + "）";
-                if (!junkVerdict(pv)) {
-                  try {
-                    bump(1);
-                    const seen = await env.DB.prepare("SELECT id FROM pinned_proposal WHERE value=?1 LIMIT 1").bind(pv).first();
-                    if (!seen) {
-                      bump(1);
-                      await env.DB.prepare(
-                        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) " +
-                        "VALUES (?1,?2,?3,?4,'pending',?5)"
-                      ).bind(it.name + "|关系|你和" + it.name, pv,
-                        JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]),
-                        1, at).run();
-                      st.proposed++;
-                    }
-                  } catch {}
-                }
-              }
-            } catch {}
-          }
-          out.marked += st.persons + st.events + st.proposed;
-        }
-      }
-      // 游标无论有没有产出都要前进，否则会永远卡在第 0 个主题上白烧魔粒
-      try {
-        bump(1);
-        if (env.KV) await env.KV.put(NARR_CURSOR, JSON.stringify({ i: idx + 1, at, topic }), { expirationTtl: 60 * 60 * 72 });
-      } catch {}
-      if (idx + 1 >= NARRATIVE_TOPICS.length) await finish("narrative", { topics: NARRATIVE_TOPICS.length });
-      out.stages.narrative = st;
-    }
-  }
+
   return out;
 }
 

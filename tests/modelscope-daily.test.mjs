@@ -511,8 +511,10 @@ try {
     assert.ok(/modelscope_unavailable/.test(row.xs[6]), "error 列要能直接 SELECT 出原因：" + row.xs[6]);
   });
 
-  await t("榨干④：样本游标跨轮续跑——修掉「每轮重烧前 9 条、第五段被饿死」", async () => {
+  await t("榨干④：样本游标跨轮续跑——修掉「每轮重烧前 9 条」", async () => {
     const { KV, store } = memKv();
+    // 叙事段已提为最高优先级且会先花预算（见下一条测试）；这里锁掉它，专注验意图游标续跑。
+    store.set("dq:ms:derived:narrative:" + DAY, JSON.stringify({ day: DAY, done: true }));
     const { DB } = fakeDb({});
     const env = cookieEnv({ KV, DB });
     const stub = msStub();
@@ -534,8 +536,30 @@ try {
     assert.equal(s2.complete, true);
     assert.equal(stub.seen.length - before, s2.total - first, "只该测剩下的样本，一条都不能重烧");
     assert.ok(!store.has("dq:ms:intent-cursor"), "跑完要删游标，别让明天从中间开始");
-    // 这段能收尾了，第五段才可能轮到——这正是 11-20 实测 lifeos_person 0 行的根因
-    assert.ok(r2.stages.narrative, "意图段完成后，第五段必须被走到");
+  });
+
+  await t("榨干⑤P0：叙事段最先跑，低预算下也先拿独立配额——修掉 lifeos_person 恒为 0", async () => {
+    const { KV, store } = memKv();
+    const narrDocs = [{ doc_id: "d1", title: "竹笛", category: "回忆录",
+      body: "2019 年 3 月他跟赵鑫在金色港湾一起练竹笛。" }];
+    // 前四段全部锁死；只给 10 个子请求（低于默认 28）：旧代码里叙事段排最后会被饿死。
+    for (const stg of ["fact-health", "prop-merge", "intent"]) {
+      store.set("dq:ms:derived:" + stg + ":" + DAY, JSON.stringify({ day: DAY, done: true }));
+    }
+    const { DB, writes } = fakeDb({ narrDocs });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 30, reserve: 0, subreqCap: 10,
+      callModel: msStub({ narrative: () => JSON.stringify([
+        { kind: "person", name: "赵鑫", relation: "朋友", quote: "他跟赵鑫在金色港湾一起练竹笛" }
+      ]) })
+    });
+    assert.ok(out.stages.narrative, "低预算下叙事段也必须被走到（旧代码这里恒为空）");
+    assert.equal(out.stages.narrative.topic, "竹笛");
+    assert.ok(out.stages.narrative.persons >= 1, "人物层必须从 0 变成真实候选");
+    assert.ok(writes.some((w) => /INSERT INTO lifeos_person/.test(w.sql)), "确实写了人物表");
+    // 独立配额的语义：叙事段优先，不受被人为压低的全局 cap 饿死；但消耗仍如实计入台账。
+    // 生产 cap=28 时 叙事16 + 签到7 = 23 < 28，不会突破天花板（此处 force 跳过签到）。
+    assert.ok(out.subreq > 0, "全局账本如实记录叙事段的真实消耗，不能隐形");
   });
 
   await t("榨干：不自带超时的段拿到 40 秒（15:30 实测正好卡死在 15000）", async () => {

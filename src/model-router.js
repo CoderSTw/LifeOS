@@ -1025,7 +1025,10 @@ export async function callModel(env, args) {
   // 冷却到点的下一轮自然又去探一次。
   const pin = String(a.pinProvider || "").trim().toLowerCase();
   if (pin) {
-    const full = buildChain(env, { freeOnly: true, scenario: "drain" });
+    // 2026-11-21：钉住范围要包含 GENERAL_CHAIN。
+    // radeon-qwen 只在通用链里，之前只搜 DRAIN 链 → 实测台永远报 pinned_unavailable，
+    // 把它误判成"没配置"，真实探针却是 200/1.7s。钉住是显式指定，不该被链的归属挡住。
+    const full = buildChain(env, { freeOnly: true, scenario: "drain", includeGeneral: true });
     const hit = full.find((c) => String(c.provider || "").toLowerCase() === pin
       || String(c.key || "").toLowerCase() === pin);
     if (!hit) {

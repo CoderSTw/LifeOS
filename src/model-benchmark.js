@@ -62,11 +62,13 @@ const TASKS = {
   },
   qa: {
     // 档案问答：答案必须来自上下文，不许凭常识编。
+    // 判分修正（2026-11-21）："工作到 2018 年 1 月"已经是完整答案，不能因为没写"辞职"扣分；
+    // 写"2018 年 1 月"里带空格也应算命中，所以先去掉空白再比对。
     system: "只根据给定材料回答问题，材料没写就说'材料未提及'，不要凭常识补充。",
     user: "材料：王磊 2017 年 6 月入职卡巴，2018 年 1 月辞职。\n问：王磊在卡巴工作到什么时候？",
-    expects: ["2018", "1月", "辞职"],
+    expects: ["2018", "1月"],
     check: (t) => {
-      const s = String(t || "");
+      const s = String(t || "").replace(/\s+/g, "");
       const hit = TASKS.qa.expects.filter((k) => s.includes(k));
       return { score: hit.length, detail: hit.join("、") || "none" };
     },
@@ -84,9 +86,11 @@ const TASKS = {
     maxTokens: 80
   },
   json: {
-    system: "你只输出合法 JSON 对象，不要 Markdown 代码块、不要解释。格式：{\"events\":[{\"date\":\"YYYY-MM-DD\",\"action\":\"...\"}]}",
+    system: "你只输出合法 JSON 对象，不要 Markdown 代码块、不要解释。格式：{\"events\":[{\"date\":\"11-07\",\"action\":\"...\"}]}",
+    // 判分修正（2026-11-21）：材料没给年份，模型猜 2023/2025/2026 都算它编的。
+    // 任务改成只抽"11-07 + 戒酒"，考的是 JSON 合法性与字段抽取，不考猜年份。
     user: "11月7日演唱会后喝多了，决定戒酒。抽取成上述 JSON。",
-    expects: ["events", "2026-11-07", "戒酒"],
+    expects: ["events", "11-07", "戒酒"],
     check: (t) => {
       const s = String(t || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
       let obj = null;
@@ -259,7 +263,21 @@ export async function benchmarkTask(env, taskId, keys, opts = {}) {
 export async function benchmarkMatrix(env, tasks, keys, opts = {}) {
   const list = Array.isArray(tasks) && tasks.length ? tasks.filter((t) => !!TASKS[t]).slice(0, 16) : Object.keys(TASKS);
   const out = {};
-  for (const t of list) out[t] = await benchmarkTask(env, t, keys, opts);
+  // 2026-11-21 实测教训：Cloudflare 单次 Worker invocation 有 subrequest 上限，
+  // 一次跑 7 任务 × 11 通道会撞 "Too many subrequests by single Worker invocation"，
+  // 后几个任务全部失败——那不是模型能力问题，是测量工具自己超预算。
+  // 客户端应一次只传一个 task；这里再保底限制：单 invocation 最多 12 次调用。
+  const perInvocationCap = Number(opts.perInvocationCap) > 0 ? Number(opts.perInvocationCap) : 12;
+  let spent = 0;
+  for (const t of list) {
+    if (spent >= perInvocationCap) {
+      out[t] = { ok: false, code: "matrix_cap_reached", task: t, results: [] };
+      continue;
+    }
+    const room = perInvocationCap - spent;
+    out[t] = await benchmarkTask(env, t, Array.isArray(keys) && keys.length ? keys.slice(0, room) : BENCH_KEYS.slice(0, room), opts);
+    spent += ((out[t] && out[t].results) || []).length;
+  }
   const summary = {};
   for (const t of list) {
     const rs = (out[t] && out[t].results) || [];

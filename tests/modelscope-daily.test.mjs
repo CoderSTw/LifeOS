@@ -696,5 +696,15 @@ try {
     }
   });
 
+  await t("叙事段改走实测稳定的免费链，魔搭只留短摘要，余额见底也照样能抽人物", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(new URL("../src/modelscope-daily.js", import.meta.url), "utf8");
+    assert.match(src, /NARRATIVE_MODEL_CHAIN\s*=\s*\["radeon-deepseek",\s*"workersai-llama"\]/,
+      "叙事首选 Radeon（指令遵循强、实测 2/2），Workers AI 兜底（1.65s/3-3）");
+    assert.match(src, /narrCan\(6, true\)/, "叙事不扣魔粒，不该被魔搭余额卡住");
+    assert.match(src, /pinProvider: body\.pinProvider \|\| "modelscope"/, "默认仍钉魔搭，只有叙事段显式换通道");
+    assert.match(src, /micro_digest/, "魔搭短摘要要留下来，不能让魔粒空转过期");
+  });
+
   console.log("modelscope-daily: " + n + " 项通过");
 } finally {}

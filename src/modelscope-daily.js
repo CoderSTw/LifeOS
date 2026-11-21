@@ -242,6 +242,11 @@ const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子�
 //（推理端点本身 0.3 秒可达，是模型生成/排队慢）。放宽到 90 秒再验一次；
 // 单轮仍有子请求上限和墙上预算兜底，不会无限等。
 const DRAIN_TIMEOUT_MS = 90000;
+// 2026-11-21 九条免费通道同一样本实测（src/model-benchmark.js）：
+//   workersai-llama 1.65s / 3 条全过 quote；radeon-deepseek 13.8s / 2 条全过；
+//   魔搭叙事 40s timeout、硅基流动 90s timeout、智谱 429、其余空内容或冷却。
+// 叙事首选 Radeon（指令遵循强，实测 2/2），Workers AI 兜底（1.65s/3-3）；魔搭留给短摘要（实测 7.8s 成功）。
+const NARRATIVE_MODEL_CHAIN = ["radeon-deepseek", "workersai-llama"];
 const DRAIN_WALL_MS = 300000;
 // 小抄体检一块几条。19 条一整块要模型吐 700 token，实测在魔搭免费档 40 秒都回不完；
 // 6 条一块（约 200 token 输出）跟成功那次摘要同量级。块数多 = 调用次数多，正好是要花掉的魔粒。
@@ -384,9 +389,10 @@ async function drainDerived(env, now, day, ctx) {
   //    既保证「有额度花在交叉分析上」，又不会把其它派生段的预算全吞掉。
   const narrState = { subreq: 0 };
   // 与 canSpend 同口径，但子请求只查自己的账本：余额/perRun/墙上时间仍跟全局一致。
-  const narrCan = (need = 4) => {
+  // ignoreBalance：叙事段现在走 Workers AI / Radeon，不扣魔粒，魔搭余额不该再卡它。
+  const narrCan = (need = 4, ignoreBalance = false) => {
     if (s.calls >= s.perRun) { s.cut = s.cut || "per_run"; return false; }
-    if (!(s.balance > s.reserve)) { s.cut = s.cut || "balance_floor"; return false; }
+    if (!ignoreBalance && !(s.balance > s.reserve)) { s.cut = s.cut || "balance_floor"; return false; }
     if (narrState.subreq + need + TEARDOWN_RESERVE > NARRATIVE_SUBREQ_CAP) { s.cut = s.cut || "narrative_subrequest_cap"; return false; }
     if (Date.now() - s.t0 > (s.wall || DRAIN_WALL_MS)) { s.cut = s.cut || "wall_clock"; return false; }
     return true;
@@ -402,7 +408,7 @@ async function drainDerived(env, now, day, ctx) {
   //    找不到就整条丢弃——外部模型产条目回原文比对，是 2026-11-06 千问那次定下的铁律。
   //    入库一律 review_status='pending' + confidence='low'，人物标 candidate、事件标 draft：
   //    模型只做候选，绝不自动变成"已确认的事实"，转正得他自己点。
-  if (env.DB && env.DB.prepare && narrCan(6) && !(await locked("narrative"))) {
+  if (env.DB && env.DB.prepare && narrCan(6, true) && !(await locked("narrative"))) {
     let idx = 0;
     try {
       narrBump(1);
@@ -420,33 +426,49 @@ async function drainDerived(env, now, day, ctx) {
         const r = await env.DB.prepare(
           "SELECT doc_id, title, category, substr(content, max(instr(content, ?1) - 400, 1), 1400) body FROM documents " +
           "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
-          "AND content LIKE ?1 ORDER BY " + NARRATIVE_SOURCE_PRIORITY_SQL + ", updated DESC LIMIT 4"
+          "AND content LIKE ?1 ORDER BY " + NARRATIVE_SOURCE_PRIORITY_SQL + ", updated DESC LIMIT 2"
         ).bind("%" + topic + "%").all();
         docs = (r && r.results) || [];
       } catch {}
       const st = { topic, cursor: idx + 1, docs: docs.length, raw: 0, dropped: 0, persons: 0, events: 0, dup: 0, proposed: 0 };
       if (!docs.length) st.skipped = "no_source";
-      else if (narrCan(4)) {
+      else if (narrCan(4, true)) {
+        st.entered = true; // 诊断：区分「预算判断挡住」和「模型链没出条目」
         // 2026-11-21 强制补跑实测：4 篇 × 1400 字 + 700 token 输出在魔搭免费档 40 秒必超时，
         // 叙事段 raw=0、人物层继续为 0，还触发 3 分钟冷却。这里砍到 4 篇 × 约 650 字 + 320 token，
         // 宁可每条候选短一点，也要先把「人物层从 0 长出候选」这条链路真正跑通。
         const merged = docs.map((d) =>
-          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "").slice(0, 600)
-        ).join("\n---\n").slice(0, 2600);
-        const res = await call({
-          messages: [
-            { role: "system", content: NARRATIVE_SYSTEM },
-            { role: "user", content: "主题：" + topic + "\n\n" + merged }
-          ],
-          maxTokens: 700, temperature: 0
-        });
+          "【" + (d.category || "") + " · " + (d.title || "") + "】\n" + String(d.body || "").slice(0, 500)
+        ).join("\n---\n").slice(0, 1200);
+        // 交替链：首选 Workers AI（实测 1.65s），失败/冷却就切 Radeon（13.8s）。
+        // 两条都不扣魔粒，所以余额见底的夜里照样能长出人物/事件候选。
+        let res = null, lastFail = null;
+        for (const pin of NARRATIVE_MODEL_CHAIN) {
+          if (!narrCan(4, true)) { st.capped = true; break; }
+          // 直调 doCall：上层的 call() 只认魔搭返回，会把 Workers AI / Radeon 的结果吞成 null。
+          const r = await doCall({
+            messages: [
+              { role: "system", content: NARRATIVE_SYSTEM },
+              { role: "user", content: "主题：" + topic + "\n\n" + merged }
+            ],
+            maxTokens: 700, temperature: 0, pinProvider: pin
+          });
+          if (r && r.ok && r.text) {
+            res = r; st.model = pin;
+            // 诊断用：只留 120 字符判断模型有没有按 JSON 输出，不进业务表。
+            st.reply_head = String(r.text).trim().slice(0, 120);
+            break;
+          }
+          lastFail = r;
+        }
+        if (!res && lastFail) st.fail = lastFail.code || "no_narrative_model";
         if (res) {
           const rawItems = parseJsonArray(res.text) || [];
           const items = verifyNarrativeItems(rawItems, docs);
           st.raw = rawItems.length;
           st.dropped = Math.max(0, rawItems.length - items.length);
           for (const it of items.slice(0, 6)) {
-            if (!narrCan(4)) { st.capped = true; break; }
+            if (!narrCan(4, true)) { st.capped = true; break; }
             const hash = await shaHex(it.kind + "|" + (it.name || it.title) + "|" + it.doc_id);
             const evidence = JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]);
             try {
@@ -814,7 +836,10 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     // 稳在 10 分钟节拍之内，不会跟下一轮叠在一起。
     const req = Object.assign({}, body, {
       maxTokens: body.maxTokens || 60, timeoutMs: body.timeoutMs || DRAIN_TIMEOUT_MS,
-      pinProvider: "modelscope", freeOnly: true, task: "ms_quota_drain"
+      // 默认仍钉死魔搭（花魔粒的活）；叙事段会显式传 NARRATIVE_MODEL_CHAIN 里的通道——
+      // 那是实测出来的例外：魔搭做长抽取稳定超时，改由 Workers AI / Radeon 出结构化候选。
+      pinProvider: body.pinProvider || "modelscope", freeOnly: true,
+      task: body.pinProvider ? "narrative_extract" : "ms_quota_drain"
     });
     const r = opts.callModel ? await opts.callModel(req) : await callModel(env, req);
     accountCall(s, r);
@@ -872,6 +897,33 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     const d = await drainDerived(env, now, day, { doCall, bump, s });
     marked = d.marked;
     stages = d.stages;
+    // 魔搭长抽取不行，但短摘要实测 7.8s 成功（2026-11-21 九通道压测）。
+    // 摘要池空了也别让魔粒空转过期：给最近几篇 canonical 文档补一句"关键事实"，只进 KV 不写业务表。
+    let microMade = 0, microPool = 0;
+    if (env.DB && env.DB.prepare && canSpend(s, 4)) {
+      try {
+        bump(1);
+        const rr = await env.DB.prepare(
+          "SELECT doc_id, title, substr(content,1,1400) body FROM documents " +
+          "WHERE COALESCE(deleted_at,'')='' AND canonical=1 AND quality_state IN ('verified','canonical') AND " + digestSkipSql() + " " +
+          "ORDER BY updated DESC LIMIT 3"
+        ).all();
+        const pool = (rr && rr.results) || [];
+        microPool = pool.length;
+        for (const x of pool) {
+          if (!canSpend(s, 4)) { s.cut = s.cut || "subrequest_cap"; break; }
+          const r = await doCall({ messages: [
+            { role: "system", content: "只输出一句不超过 30 个字的中文关键事实，不要引号、不要解释。" },
+            { role: "user", content: ("标题：" + (x.title || "") + "\n" + String(x.body || "")).slice(0, 1600) }
+          ], maxTokens: 60, temperature: 0 });
+          if (!isMs(r)) { noteNotMs(s, r); break; }
+          s.calls++; s.balance -= 1;
+          const line = String(r.text || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").slice(0, 80);
+          if (line && env.KV) { try { bump(1); await env.KV.put("dq:ms:micro:" + day + ":" + x.doc_id, line, { expirationTtl: 604800 }); microMade++; } catch {} }
+        }
+      } catch {}
+    }
+    if (microPool) stages.micro_digest = { pool: microPool, made: microMade };
     noWork = !d.halted && s.calls === 0;
   }
   if (opts.balance === undefined) bump(1);

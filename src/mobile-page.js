@@ -565,6 +565,8 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:7px;background:var(--ink3)}
 .dot.ok{background:var(--green)}.dot.warn{background:var(--yellow)}.dot.bad{background:var(--red)}
 .dq-block{margin-top:12px}.dq-h{font-size:12px;color:var(--ink3);margin:0 0 4px;letter-spacing:.02em}
+.duty-card{padding:6px 0 8px;border-bottom:1px solid var(--line)}.duty-card:last-child{border-bottom:0}
+.duty-card .quiet{margin-top:3px;padding-left:18px}
 .dq-hero{display:flex;align-items:baseline;gap:8px;padding:10px 0 2px}
 .dq-big{font-size:34px;font-weight:600;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
 .dq-cap{font-size:12px;color:var(--ink3)}
@@ -1568,6 +1570,12 @@ dialog.ev-dialog::backdrop{
         <p class="subtle" id="dailySummary">今天用免费额度跑了哪些「变准」的活。</p>
         <div class="dq-hero" id="dqHero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">今日免费调用</span></div>
         <p class="subtle" id="dqHeroNote"></p>
+        <div class="dq-block"><div class="dq-h">模型岗位牌（今天干了什么 → 计划干什么 → 还剩多少）</div>
+          <div id="dailyDuty"><p class="quiet">展开时加载…</p></div>
+        </div>
+        <div class="fold" id="dqOrderFold">
+          <button class="fold-h" type="button" aria-expanded="false"><span>调度细节（顺序 · 批量 · 进度）</span><span class="caret" aria-hidden="true"></span></button>
+          <div class="fold-body"><div class="fold-inner">
         <div class="dq-block"><div class="dq-h">模型调用顺序（↑↓ 可调，从上到下依次尝试）</div>
           <div id="dailyModels"><p class="quiet">展开时加载…</p></div>
         </div>
@@ -1580,12 +1588,14 @@ dialog.ev-dialog::backdrop{
         <div class="dq-block"><div class="dq-h">额度进度（按单位分开，重置前还剩多少没用）</div>
           <div id="dailyDrain" class="subtle"></div>
         </div>
+          </div></div>
+        </div>
         <div class="dq-block"><div class="dq-h">等你处理</div><div id="dailyPending"><p class="quiet">展开时加载…</p></div></div>
         <div class="fold" id="dqMoreFold">
           <button class="fold-h" type="button" aria-expanded="false"><span>更多（意图复核 · 洞察）</span><span class="caret" aria-hidden="true"></span></button>
           <div class="fold-body"><div class="fold-inner">
             <div class="dq-block"><div class="dq-h">意图复核准确率</div><div id="dailyIntent"><p class="quiet">展开时加载…</p></div></div>
-            <div class="dq-block"><div class="dq-h">夜间体检给的建议（都要你点）</div><div id="dailyDrain"><p class="quiet">展开时加载…</p></div></div>
+            <div class="dq-block"><div class="dq-h">夜间体检给的建议（都要你点）</div><div id="dailyFindings"><p class="quiet">展开时加载…</p></div></div>
             <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
           </div></div>
         </div>
@@ -3812,6 +3822,49 @@ dialog.ev-dialog::backdrop{
         else if (totals.skipped_runs > 0 && !calls) note.textContent = '今天各任务检查过，但提纯层已榨完、暂无新活——这是好事，说明档案已整理干净；调用会在有新素材时自动发生。';
         else note.textContent = '省钱口径：这些调用走了免费/会员额度，未花 Qoder Credits；付费模型一次都没动。';
       }
+      // 主区一：模型岗位牌——每行一个模型，三段信息：
+      //   今天干了什么（lifeos_ai_usage 真实台账，按任务聚合）
+      //   计划干什么（TASK_ROUTES 岗位表，首选/兜底分开）
+      //   还剩多少（额度池状态或"客户端管理"）
+      // Owner 2026-11-21 原话：「每个模型都干了些什么，准备干些什么，以及剩余的额度情况」。
+      var duty = $('dailyDuty');
+      if (duty) {
+        duty.textContent = '';
+        var taskCn = { chat:'问答/前台', ms_quota_drain:'夜间榨额度', classify:'意图分类', classify_vote:'分类复核票', narrative_extract:'叙事抽取(人物/事件)', extract:'事实抽取', extract_short:'短抽取', keywords:'关键词', qa:'档案问答', json:'结构化', polish:'润色', rewrite:'改写', rewrite_long:'长改写', digest:'短摘要', batch_rewrite:'批量改写', long_form:'长文', reasoning:'推理', probe:'探针', title:'标题', audit:'候选预检', light:'轻任务', deep:'重任务', ai_deep:'AI深任务', batch_summary:'批量摘要' };
+        var act = d.model_activity || [];
+        var order = d.model_order || [];
+        var orderKeys = {}; order.forEach(function (m) { orderKeys[m.key] = m; });
+        var merged = {}; var seq = [];
+        act.forEach(function (a) { if (orderKeys[a.key] || String(a.key).indexOf(':') < 0) { merged[a.key] = Object.assign({ quota: orderKeys[a.key] || null }, a); } else { merged['x:' + a.key] = Object.assign({ quota: null }, a); } seq.push(0); });
+        order.forEach(function (m) { if (!merged[m.key]) merged[m.key] = { key: m.key, display: m.display, calls: 0, ok: 0, tasks: [], planned_primary: (m.tasks_planned && m.tasks_planned.primary) || [], planned_backup: [], quota: m }; });
+        var rowsA = Object.keys(merged).map(function (k) { return merged[k]; });
+        // 排法：先按今天调用量降序（干过活的都在前），没干活的按前台顺序排后
+        rowsA.sort(function (a, b) { return (b.calls - a.calls) || (String(a.key) < String(b.key) ? -1 : 1); });
+        if (!rowsA.length) duty.appendChild(el('p', 'quiet', '今天还没有模型调用记录。'));
+        rowsA.forEach(function (m) {
+          var wrap = el('div', 'duty-card');
+          var head = el('div', 'krow');
+          var q = m.quota || {};
+          var cooling = !!q.cooling_until;
+          head.appendChild(el('span', 'dot ' + (cooling ? 'warn' : q.state === 'exhausted' ? 'bad' : q.state === 'unconfigured' ? 'pending' : q.state === 'limited' ? 'warn' : m.calls ? 'ok' : 'pending')));
+          head.appendChild(el('span', 'kmain', (m.display || q.display || m.key) + (m.calls ? ('　今天 ' + m.calls + ' 次（成 ' + m.ok + '）') : '　今天没调用')));
+          var left = '';
+          if (q.limit != null) left = '剩 ' + Math.max(0, (Number(q.limit) - Number(q.used || 0))) + '/' + q.limit + ' ' + (q.limit_unit || '次') + (q.reset_text ? ' · ' + q.reset_text : '');
+          else if (q.state_text) left = q.state_text;
+          head.appendChild(el('span', 'knum', left));
+          wrap.appendChild(head);
+          var did = (m.tasks || []).slice(0, 4).map(function (t) { return (taskCn[t.task] || t.task) + '×' + t.calls; }).join('　');
+          if (did) wrap.appendChild(el('div', 'quiet', '干了：' + did));
+          var pp = (m.planned_primary || []).map(function (x) { return taskCn[x] || x; });
+          var pbk = (m.planned_backup || []).map(function (x) { return taskCn[x] || x; });
+          if (pp.length || pbk.length) {
+            wrap.appendChild(el('div', 'quiet', '岗位：' + (pp.length ? ('主『' + pp.join('、') + '』') : '无主岗') + (pbk.length ? (' · 兜底 ' + pbk.join('、')) : '')));
+          }
+          if (cooling) wrap.appendChild(el('div', 'quiet', '⚠ ' + (q.state_text || '冷却中')));
+          duty.appendChild(wrap);
+        });
+        duty.appendChild(el('p', 'subtle', '口径：「干了」来自今日真实调用台账（北京日起），「岗位」是实测后的分工计划——没派活不等于失职，说明它的岗位今天没轮到；本机网关（WorkBuddy/千问）额度由电脑客户端管理，这里读不到精确余额。细节在下方「调度细节」折叠里。'));
+      }
       // 主区：模型调用顺序（编号 + 状态 + 名称 + 额度剩余），打开第一眼就看到。
       function moveModel(key, dir) {
         api('/m/api/daily/order', { method: 'POST', body: JSON.stringify({ key: key, dir: dir }) })
@@ -3986,7 +4039,7 @@ dialog.ev-dialog::backdrop{
           ib.appendChild(el('p', 'quiet', '今天还没跑意图复核（每日 06:00 自动跑，或跑一次）。'));
         }
       }
-      var db2 = $('dailyDrain');
+      var db2 = $('dailyFindings');
       if (db2) {
         db2.textContent = '';
         var f = d.drain_findings;

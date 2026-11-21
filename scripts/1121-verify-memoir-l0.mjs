@@ -8,7 +8,10 @@ let pass = 0;
 for (const r of res) {
   const sql = `SELECT content, sha256, layer, authority, canonical, quality_state FROM documents WHERE doc_id="${r.id}"`;
   const j = cp.execSync(`npx wrangler d1 execute lifeos-v2 --remote --json --command ${JSON.stringify(sql)}`, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, shell: "cmd.exe" });
-  const row = JSON.parse(j).results[0];
+  const parsed = JSON.parse(j);
+  const arr = Array.isArray(parsed) ? parsed : [parsed];
+  const row = (arr[0] && arr[0].results && arr[0].results[0]) || (arr.results && arr.results[0]);
+  if (!row) { console.log("FAIL", r.file, "云端查询无结果", j.slice(0, 200)); continue; }
   const local = fs.readFileSync("C:/Users/13071/Desktop/原始数据/" + r.file);
   const localSha = cr.createHash("sha256").update(local).digest("hex");
   const remoteBuf = Buffer.from(row.content, "utf8");

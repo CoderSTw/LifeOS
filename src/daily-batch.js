@@ -11,7 +11,7 @@
 //   - 不写提示词原文、不写档案正文、不含任何凭据；detail 只放计数与 id 级别的摘要。
 //   - 一天只自动跑一次（KV 锁）；手动「跑一次」可绕过锁，但仍受 maxCalls 约束。
 
-import { callModel, routerStatus, getFreeOrder, readCooldowns } from "./model-router.js";
+import { callModel, routerStatus, getFreeOrder, readCooldowns, tasksForModel, FREE_CHAIN, PAID_CHAIN, SMALL_CHAIN, GENERAL_CHAIN } from "./model-router.js";
 import { beijingDate } from "./health.js";
 import { insightGenerate, personaBirthYear } from "./lifeos-kit.js";
 import { extractFactFree } from "./records.js";
@@ -1148,6 +1148,8 @@ export async function dailyOverview(env, opts = {}) {
       return {
         key: x.key, display: x.label || x.model, provider: x.provider, model: x.model,
         configured: !!x.configured, rank: i + 1,
+        // 岗位（TASK_ROUTES 反查）：面板"准备干什么"一栏的数据源
+        tasks_planned: tasksForModel(x.key),
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
         // 已用量从哪来：OpenRouter 读的是官方接口，其余是本机台账。面板要能说出来，
         // 免得两个数对不上时（官方按"发出请求数"、台账按"成功次数"）让人以为哪里算错了。
@@ -1178,6 +1180,48 @@ export async function dailyOverview(env, opts = {}) {
     });
   } catch {}
 
+  // 每个模型今天实际干了什么（Owner 2026-11-21：「那我就要看看每个模型都干了些什么，
+  // 准备干些什么，以及剩余的额度情况」）。数据源是 lifeos_ai_usage 真实台账——
+  // 绝不编数字：没调用的模型 tasks 为空，面板据此显示"今天还没派活"。
+  // 岗位（tasksForModel）来自 TASK_ROUTES，是"计划"；台账是"事实"，两者并排显示。
+  let modelActivity = [];
+  try {
+    const dayStartUtc = new Date(Date.parse(day + "T00:00:00+08:00")).toISOString();
+    const ur = await env.DB.prepare(
+      "SELECT provider, model, task, COUNT(*) AS calls, SUM(ok) AS ok_calls, " +
+      "AVG(latency_ms) AS avg_ms, MAX(ts) AS last_ts " +
+      "FROM lifeos_ai_usage WHERE ts >= ?1 GROUP BY provider, model, task ORDER BY calls DESC LIMIT 200"
+    ).bind(dayStartUtc).all().then((r) => (r && r.results) || []).catch(() => []);
+    // (provider,model) → key：所有链都注册进来。FREE_CHAIN 最后写，保证 zhipu-small
+    // （SMALL 里的 key）与 zhipu-free（FREE 里的 key）同模型时统一归到 FREE key，
+    // 面板顺序表（model_order）里才查得到它。
+    const chanByPM = new Map();
+    for (const c of GENERAL_CHAIN.concat(SMALL_CHAIN, PAID_CHAIN || [], FREE_CHAIN)) {
+      chanByPM.set(c.provider + "|" + c.model, c.key);
+    }
+    const byKey = {};
+    for (const u of ur) {
+      const key = chanByPM.get(u.provider + "|" + u.model) || (u.provider + ":" + u.model);
+      const g = byKey[key] || (byKey[key] = { key, provider: u.provider, model: u.model, calls: 0, ok: 0, tasks: [], last_ts: "" });
+      const n = Number(u.calls || 0);
+      g.calls += n; g.ok += Number(u.ok_calls || 0);
+      g.tasks.push({ task: u.task || "chat", calls: n, ok: Number(u.ok_calls || 0), avg_ms: Math.round(Number(u.avg_ms || 0)) });
+      if (u.last_ts > g.last_ts) g.last_ts = u.last_ts;
+    }
+    const dispByKey = {};
+    for (const m of modelOrder) dispByKey[m.key] = m.display;
+    for (const m of (plan.models || [])) if (!dispByKey[m.key]) dispByKey[m.key] = m.display;
+    modelActivity = Object.values(byKey)
+      .map((g) => {
+        const role = tasksForModel(g.key);
+        return Object.assign(g, {
+          display: dispByKey[g.key] || (g.provider + " · " + g.model),
+          planned_primary: role.primary, planned_backup: role.backup
+        });
+      })
+      .sort((a, b) => b.calls - a.calls);
+  } catch {}
+
   return {
     ok: true,
     day,
@@ -1185,6 +1229,8 @@ export async function dailyOverview(env, opts = {}) {
     summary: plan.summary,
     models: plan.models,
     model_order: modelOrder,
+    // 今天每个模型实际干了什么（真实台账）+ 岗位表里它计划干什么
+    model_activity: modelActivity,
     // 批量顺序和日常顺序是两套：面板 ↑↓ 只改日常，批量按额度排（本机网关垫底）
     drain_order: drainOrder,
     // 当前在冷却里的通道（键 → 截止时刻）：面板据此解释"为什么这一轮不是它先答"。

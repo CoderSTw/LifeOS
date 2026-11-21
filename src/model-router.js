@@ -405,6 +405,19 @@ export function taskChain(task) {
   const keys = TASK_ROUTES[String(task || "")] || [];
   return keys.slice();
 }
+
+// 反查一个模型在岗位表里的分工：TASK_ROUTES 是"任务→模型"，面板要的是"模型→任务"。
+// 首选（第一位）和兜底分开列——用户问"这个模型准备干什么"，答案必须区分它扛哪摊、给谁补位。
+export function tasksForModel(key) {
+  const primary = [];
+  const backup = [];
+  for (const [task, list] of Object.entries(TASK_ROUTES)) {
+    const i = list.indexOf(key);
+    if (i === 0) primary.push(task);
+    else if (i > 0) backup.push(task);
+  }
+  return { primary, backup };
+}
 // 2026-11-19 起 callModel / callModelStream 都是默认拒绝付费：普通问答、档案问答、
 // 升级重答、任务出方案、批量榨额度一律不碰这里（历史上漏传 freeOnly 曾悄悄扣过 22 笔）。
 // 低频高质量池：每天额度极小，只允许“终稿润色/疑难裁决”这类单次任务，绝不进批量队列

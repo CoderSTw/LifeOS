@@ -7,7 +7,8 @@ import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncReca
 test("scoreCell：空白/稀薄/合格/丰富 四档边界（只算维度匹配的证据）", () => {
   assert.equal(scoreCell({}).level, "blank");
   assert.equal(scoreCell({ dim_events: 1 }).level, "thin");
-  assert.equal(scoreCell({ memoir_near: 1 }).level, "ok"); // L0 原文邻近 ×2：最强证据
+  assert.equal(scoreCell({ memoir_near: 1 }).level, "thin"); // 孤证一份原文也要继续问
+  assert.equal(scoreCell({ memoir_near: 2 }).level, "ok"); // 多份互证
   assert.equal(scoreCell({ dim_events: 2, memoir_near: 2 }).level, "rich");
   // 微信/账单是阶段级旁证，不参与打分
   assert.equal(scoreCell({ wechat: 30, bills: 5 }).level, "blank");
@@ -32,7 +33,7 @@ test("buildMatrix：邻近窗口锚定——童年听歌零匹配=空白；阶�
   const kidStudy = cells.find((c) => c.stage === "小学" && c.dim === "study");
   assert.equal(kidStudy.cover.level, "blank", "小学转学事件不含学习关键词，不得算学习记录");
   const univLove = cells.find((c) => c.stage === "大学" && c.dim === "love");
-  assert.equal(univLove.cover.level, "rich", "大学×恋爱：事件 1 分 + L0 邻近 2 分");
+  assert.equal(univLove.cover.level, "ok", "大学×恋爱：事件 1 分 + 一份原文邻近 1 分");
 });
 
 test("gapQuestion：话术具体到能回答，且带阶段窗口", () => {

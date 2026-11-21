@@ -635,5 +635,42 @@ try {
     assert.match(row.xs[6], /modelscope_cooling/);
   });
 
-    console.log("modelscope-daily: " + n + " 项通过");
+    await t("榨干：签到没成功也要留一行台账（昨晚就是这样隐形断了 6 小时）", async () => {
+    const rows = [];
+    const DB = { prepare(sql) {
+      const st = { bind(...xs) { rows.push({ sql, xs }); return st; }, async run() { return { success: true }; },
+        async all() { return { results: [] }; }, async first() { return null; } };
+      return st;
+    } };
+    const { KV } = memKv();
+    // 不给 Cookie：checkin 直接 no_session 失败，以前这条路 return 掉、一行不写
+    const out = await spendRemainder({ KV, DB }, NIGHT);
+    assert.equal(out.skipped, "checkin_failed");
+    assert.equal(out.calls, 0);
+    const spendRows = rows.filter((r) => /modelscope_spend/.test(r.sql));
+    assert.equal(spendRows.length, 1, "签到失败也必须留下一行，否则台账上跟没跑过一模一样");
+    assert.equal(JSON.parse(spendRows[0].xs[5]).calls ?? 0, 0);
+    assert.equal(spendRows[0].xs[3], 0, "calls 列写 0，不是不写");
+  });
+
+  await t("榨干②：小抄体检按 6 条一块切，不再一次吐 700 token", async () => {
+    const { KV } = memKv();
+    const facts = Array.from({ length: 19 }, (_, i) => ({
+      fact_key: "键" + (i + 1), value: "事实" + (i + 1) + "，内容够长以便看出真的分了块"
+    }));
+    const { DB } = fakeDb({ facts });
+    const stub = msStub({ health: () => "[]" });
+    const out = await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 200, reserve: 0, subreqCap: 4000, callModel: stub
+    });
+    const calls = stub.seen.filter((x) => /做体检/.test(x.sys));
+    assert.equal(calls.length, 4, "19 条按 6 一块该是 4 次调用，实得 " + calls.length);
+    assert.equal(out.stages.fact_health.scanned, 19, "扫描条数仍然是全量");
+    for (const c of calls) {
+      const keys = (String(c.user).match(/键\d+/g) || []);
+      assert.ok(keys.length <= 6, "单块不该超过 6 条：" + keys.length);
+    }
+  });
+
+  console.log("modelscope-daily: " + n + " 项通过");
 } finally {}

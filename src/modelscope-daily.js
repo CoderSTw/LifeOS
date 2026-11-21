@@ -238,6 +238,9 @@ const TEARDOWN_RESERVE = 3;                 // 收尾台账/回读要留的子�
 // 所以除了子请求上限，再压一条时间线：到点就停手，剩下的留给下一轮（各段都有游标）。
 const DRAIN_TIMEOUT_MS = 40000;
 const DRAIN_WALL_MS = 300000;
+// 小抄体检一块几条。19 条一整块要模型吐 700 token，实测在魔搭免费档 40 秒都回不完；
+// 6 条一块（约 200 token 输出）跟成功那次摘要同量级。块数多 = 调用次数多，正好是要花掉的魔粒。
+const FACT_HEALTH_CHUNK = 6;
 
 // content_hash 是 NOT NULL 无默认的列，写候选行必须自己算一个。
 async function shaHex(text) {
@@ -442,13 +445,16 @@ async function drainDerived(env, now, day, ctx) {
       const keys = new Set(facts.map((f) => String(f.fact_key || "")));
       const findings = [];
       let complete = true;
-      for (let i = 0; i < facts.length; i += 20) {
+      // 一块 6 条，不是一块 19 条。证据：15:20 摘要段（maxTokens 60）7.9 秒返回成功，
+      // 15:30 起体检段（一次发 19 条、要 700 token）连续 15s/40s/40s 超时。
+      // 同一个模型、同一个晚上，差别只在输出规模——所以这是我们的参数问题，不是上游死了。
+      for (let i = 0; i < facts.length; i += FACT_HEALTH_CHUNK) {
         if (!can(4)) { complete = false; break; }
-        const chunk = facts.slice(i, i + 20);
+        const chunk = facts.slice(i, i + FACT_HEALTH_CHUNK);
         const r = await call({ messages: [
           { role: "system", content: FACT_HEALTH_SYSTEM },
           { role: "user", content: JSON.stringify(chunk.map((f) => ({ key: String(f.fact_key || "").slice(0, 80), value: String(f.value || "").slice(0, 120) }))) }
-        ], maxTokens: 700, temperature: 0 });
+        ], maxTokens: 320, temperature: 0 });
         if (!r) { complete = false; break; }
         for (const x of parseJsonArray(r.text)) {
           const key = String((x && x.key) || "");
@@ -746,7 +752,14 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
   if (hour < 21 && !opts.forceHour) return { ok: true, skipped: "before_21", day, calls: 0, spent: 0 };
   if (!opts.force) {
     const check = await checkin(env, now);
-    if (!check.ok) return { ok: true, skipped: "checkin_failed", day, code: check.code, calls: 0, spent: 0 };
+    if (!check.ok) {
+      // 这条以前直接 return、不写台账：于是"整晚一粒没花"在账面上彻底隐形，
+      // 只能看到"没有行"，看不出是没花还是没跑。2026-11-21 复盘昨晚就是这样断档 6 小时。
+      // before_21 仍然不写（那是设计外的时段，写了每天白多一百行）。
+      const out = { ok: true, skipped: "checkin_failed", day, code: check.code, calls: 0, spent: 0 };
+      await writeSpendRow(env, day, now, out);
+      return out;
+    }
   }
 
   const perRun = Math.max(1, Math.min(30, Number(opts.spendPerRun) || 30));

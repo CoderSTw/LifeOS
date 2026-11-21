@@ -1,7 +1,7 @@
 // 每日免费额度批处理：用假 DB / 假 KV 跑通「记录任务行 + 读视图」的链路。
 // 不连生产、不调模型（无 AI 配置时 callModel 会自然降级，job 记为 skipped/partial）。
 import assert from "node:assert/strict";
-import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget, nextCursor, cursorValue, parseCursor, RESUME_MAX } from "../src/daily-batch.js";
+import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget, nextCursor, cursorValue, parseCursor, RESUME_MAX, parseJsonArray, NARRATIVE_SYSTEM } from "../src/daily-batch.js";
 
 let n = 0, bad = 0;
 const t = (name, fn) => Promise.resolve().then(fn).then(
@@ -317,6 +317,31 @@ await t("记账包装：超预算立刻抛 subrequest_budget，并把 halted 留
   assert.equal(state.subreq, 2);
   await assert.rejects(() => tenv.DB.prepare("c").run(), /subrequest_budget/, "第 3 条必须被拦下");
   assert.equal(state.halted, "subrequest_budget", "停手原因要留在状态里，面板才说得清");
+});
+
+await t("截断 JSON 数组仍能救回完整对象（人物层为0的根因）", async () => {
+  // 生产实测：300 字输出被 maxTokens 截断，没有收尾的 "]"。
+  const truncated = '[\n{"kind":"person","name":"赵鑫","relation":"大学室友","quote":"我和赵鑫就在外面租了个房"},\n' +
+    '{"kind":"person","name":"束磊","relation":"挚友","quote":"天河机场接机"},\n' +
+    '{"kind":"event","name":"","title":"搬到隔断房"'; // 最后一个对象被截断
+  const got = parseJsonArray(truncated);
+  assert.equal(got.length, 2, "截断前两个完整对象必须救回来，不能整批丢成 0");
+  assert.equal(got[0].name, "赵鑫");
+  assert.equal(got[1].name, "束磊");
+});
+
+await t("完整数组照常解析，混杂坏对象不影响好对象", async () => {
+  const good = '[{"kind":"person","name":"A"},{"kind":"event","title":"B"}]';
+  assert.equal(parseJsonArray(good).length, 2);
+  const mixed = '```json\n[{"kind":"person","name":"A"},{坏对象}, {"kind":"event","title":"B"}]\n```';
+  const got = parseJsonArray(mixed);
+  assert.equal(got.length, 2, "坏对象跳过，好的两条仍要救回");
+  assert.deepEqual(parseJsonArray("纯文本没有数组"), [], "无数组文本应返回空数组");
+});
+
+await t("叙事提示词明确允许表格单元格作 quote（否则人物条目 quote 全空）", async () => {
+  assert.ok(NARRATIVE_SYSTEM.includes("表格"), "提示词要说明表格行也能摘 quote");
+  assert.ok(NARRATIVE_SYSTEM.includes("quote 留空"), "要明确禁止把 quote 留空，这是人物层为 0 的直接触发点");
 });
 
 console.log("daily-batch: " + n + " 项通过");

@@ -52,11 +52,49 @@ function nowIso() { return new Date().toISOString(); }
 // 解析/取词工具与预检提示词导出给魔粒榨干（modelscope-daily.js）复用：
 // 夜间那条链跑的是同一套「候选预检」语义，提示词与判分口径必须只有一份，
 // 否则白天判 adopt、夜里判 drop，同一条候选两个结论，人就没法点了。
+// 从一段可能截断的 JSON 数组文本里，尽力捞出已经完整闭合的 {...} 对象。
+// 2026-11-21：人物层为 0 的最终根因——模型其实抽出了条目（quote 也在正文里逐字存在），
+// 但输出被 maxTokens=700 截断在半句话，没有收尾的 "]"，旧解析器直接 return []，
+// 把整批候选（含 3 条合法 person）全丢了。
+// 这里按括号深度逐字符扫描，只收完整闭合的对象；被截断的最后一个对象放弃，前面的都救回来。
+function salvageJsonObjects(raw, from) {
+  const out = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = from; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "{") { if (depth === 0) start = i; depth++; continue; }
+    if (ch === "}") {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        try {
+          const obj = JSON.parse(raw.slice(start, i + 1));
+          if (obj && typeof obj === "object") out.push(obj);
+        } catch { /* 单个对象坏了就跳过，不影响其它 */ }
+        start = -1;
+      }
+      if (depth < 0) break;
+    }
+  }
+  return out;
+}
+
 export function parseJsonArray(text) {
   const raw = String(text == null ? "" : text).trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
-  const a = raw.indexOf("["), b = raw.lastIndexOf("]");
-  if (a < 0 || b <= a) return [];
-  try { const j = JSON.parse(raw.slice(a, b + 1)); return Array.isArray(j) ? j : []; } catch { return []; }
+  const a = raw.indexOf("[");
+  if (a < 0) return [];
+  const b = raw.lastIndexOf("]");
+  if (b > a) {
+    try { const j = JSON.parse(raw.slice(a, b + 1)); return Array.isArray(j) ? j : []; } catch { /* 落到容错解析 */ }
+  }
+  // 没有闭合 ] 或整体解析失败：救回每个完整对象。这样"输出被截断"不再等于"零候选"。
+  return salvageJsonObjects(raw, a + 1);
 }
 function parseJsonObject(text) {
   const raw = String(text == null ? "" : text).trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();

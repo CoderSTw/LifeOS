@@ -340,6 +340,9 @@ export const GENERAL_CHAIN = [
     model: "Qwen3.8-27B",
     label: "AMD Radeon Cloud · Qwen3.8-27B（免费）",
     tier: "free",
+    // 2026-11-21 实测：短任务（20–100 token）全部 empty_content——它是思考型模型，
+    // 正文被 reasoning 吃光。它不该做小任务；但基准台要测出这个事实，就得给它思考预算。
+    thinkPad: true,
     timeoutMs: 30000
   }
 ];
@@ -537,7 +540,12 @@ export function cooldownMsFrom(code, detail, retryAfterS, nowMs) {
   const c = String(code || "");
   const is429 = c.indexOf("http_429") === 0;
   const is5xx = /^http_5\d\d/.test(c);
-  const isDown = c === "timeout" || c.indexOf("network:") === 0;
+  // 2026-11-21：本机预算错误不是通道故障，绝不能冷却。
+  // 实测台一次跑 7 任务 × 11 通道时撞过 "Too many subrequests by single Worker invocation"，
+  // 被统一归到 network: 后把 8 条通道冷却 5 分钟——后面所有任务全变 pinned_cooling，
+  // 测量工具自己把自己结果作废了。上游没被请求过，谈不上"不健康"。
+  const localBudgetError = /Too many subrequests|subrequest limit|CPU time limit|exceeded the limit/i.test(String(detail || ""));
+  const isDown = (c === "timeout" || c.indexOf("network:") === 0) && !localBudgetError;
   if (!is429 && !is5xx && !isDown) return 0;
 
   const m = RESET_AT_RE.exec(String(detail || ""));

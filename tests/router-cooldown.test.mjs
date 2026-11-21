@@ -52,6 +52,10 @@ try {
     assert.equal(cooldownMsFrom("http_400", "", 0, now), 0);
     assert.equal(cooldownMsFrom("http_401", "", 0, now), 0);
     assert.equal(cooldownMsFrom("empty_content", "", 0, now), 0);
+    // 2026-11-21：本机 subrequest / CPU 预算错误不是上游故障，绝不冷却任何通道。
+    // 实测台曾因此把 8 条好通道冷却 5 分钟，后续测量全作废。
+    assert.equal(cooldownMsFrom("network:Error: Too many subrequests by single Worker invocation", "Too many subrequests by single Worker invocation", 0, now), 0);
+    assert.equal(cooldownMsFrom("network:Error: CPU time limit exceeded", "CPU time limit exceeded", 0, now), 0);
     // 一个写错的重置时间不许把通道锁一整天
     assert.equal(cooldownMsFrom("http_429", "reset at 2026-11-25 10:00:00 UTC+8", 0, now), 6 * 60 * 60 * 1000);
   });

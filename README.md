@@ -2,6 +2,7 @@
 
 > **新会话 / 接手请先读 [`HANDOFF.md`](HANDOFF.md)**：5 分钟讲清项目现状、代码地图、用户规矩、已知坑与验收清单。
 > 若从仓库外启动会话，直接读绝对路径 `C:\Users\13071\Documents\LifeOS-Cloud\HANDOFF.md`。
+> **详细交接（含 2026-11-21 实测数据与待办）**：[`LifeOS_交接文档_2026-11-21.md`](LifeOS_交接文档_2026-11-21.md) —— 交接快照、接手优先级、数据层实数、模型池真相、未提交改动分析。`HANDOFF.md` 是速览，这份是展开与更新，两者冲突时**以 11-21 这份为准**。
 
 > 工程位置：`C:\Users\13071\Documents\LifeOS-Cloud`
 > 生产地址：`https://lifeos-mvp.wanglei-lifeos.workers.dev`

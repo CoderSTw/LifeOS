@@ -4822,6 +4822,8 @@ export function coreEntity(term) {
   let s = String(term || "").trim();
   s = s.replace(/^(从|在|是|和|跟|与|同|我|你|他|她|咱|把|给|到|去|来|离开|离职|辞职|入职|加入)+/, "");
   s = s.replace(/(离开|离职|辞职|退休|上班|工作|去|来|到|的时候|时间|日期|的|了|吗|呢|吧)+$/, "");
+  // 「卡巴 工资」这种两个名词粘在一起时，实体取第一个词：拿整串去 LIKE 永远查不到。
+  s = s.split(/\s+/).filter(Boolean)[0] || s;
   return s.trim();
 }
 const DATE_Q_RE = /(什么时间|什么时候|哪一年|哪年|哪一天|哪天|几月|几点|多少|多久|多大|几岁|几年|多少年|金额|多少钱)/;
@@ -4833,7 +4835,7 @@ async function lookupEntityDocs(env, entities, limit = 20) {
   const seen = new Set();
   for (const e of (entities || []).slice(0, 1)) {
     // 同一个名词 15 分钟内再问，直接用上次的原文窗口，不再全表扫。
-    const ck = "ent:lookup:" + e;
+    const ck = "ent:lookup2:" + e;
     if (env && env.KV) {
       try {
         const hit = await env.KV.get(ck, "json");
@@ -4846,7 +4848,7 @@ async function lookupEntityDocs(env, entities, limit = 20) {
       // 同时取「最新」和「最早」两批：最新的多是聊天流水，最早的往往才是 11-04 导入的分析报告
       // （「卡巴教育与兼职期（2016-2017）」就在交易分析里，只按最新排会永远排在 20 名之外）。
       const SQL =
-        "SELECT doc_id, title, " +
+        "SELECT doc_id, title, category, layer, authority, " +
         "CASE WHEN instr(content, ?2) > 0 THEN substr(content, max(1, instr(content, ?2) - 160), 420) " +
         "     ELSE substr(body_md, max(1, instr(body_md, ?2) - 160), 420) END AS seg " +
         "FROM documents WHERE deleted_at IS NULL AND canonical=1 " +
@@ -4862,7 +4864,10 @@ async function lookupEntityDocs(env, entities, limit = 20) {
         seen.add(row.doc_id);
         const seg = String(row.seg || "").replace(/\s+/g, " ").trim();
         if (!seg) continue;
-        out.push({ title: row.title, tier: "L2", where: "原文命中", doc_id: row.doc_id, snippet: seg });
+        // 只有「玛卡巴卡」这类噪声命中的文档直接不要，别让它占名额。
+        if (entityHitIndex(seg, e, 0) < 0) continue;
+        out.push({ title: row.title, category: row.category, layer: row.layer,
+          tier: row.authority || "L2", where: "原文命中", doc_id: row.doc_id, snippet: seg });
       }
     } catch { /* 单条查不到不影响主链路 */ }
     if (env && env.KV && out.length) {
@@ -4872,13 +4877,26 @@ async function lookupEntityDocs(env, entities, limit = 20) {
   return out;
 }
 
+// 名词命中要先排除「玛卡巴卡」这种包含关系：微信里满屏「晚安玛卡巴卡」，
+// 以前搜「卡巴」全被它截胡，工作经历反而排在后面（2026-11-21 用户纠错时定位到）。
+const ENTITY_NOISE = ["玛卡巴卡", "卡巴斯基"];
+function entityHitIndex(t, entity, from) {
+  let i = String(t || "").indexOf(entity, from || 0);
+  while (i >= 0) {
+    const near = String(t).slice(Math.max(0, i - 2), i + entity.length + 3);
+    if (!ENTITY_NOISE.some((w) => near.indexOf(w) >= 0 && near.indexOf(entity) >= 0)) return i;
+    i = String(t).indexOf(entity, i + entity.length);
+  }
+  return -1;
+}
+
 // 截出含名词核的原句（最多 3 句），给时间类问题当「原文答案」。
 function sentencesAround(text, entity) {
   const t = String(text || "");
   const out = [];
   let idx = 0;
   while (out.length < 3) {
-    const i = t.indexOf(entity, idx);
+    const i = entityHitIndex(t, entity, idx);
     if (i < 0) break;
     let a = Math.max(0, i - 80), b = Math.min(t.length, i + 120);
     const left = t.lastIndexOf("。", i);
@@ -4920,6 +4938,20 @@ function cleanEvidence(s) {
     .replace(/>\s*/g, "")
     .replace(/\*\*/g, "")
     .replace(/\s+/g, " ")
+    .trim()
+    // 归档里的表格行常把不相干的私密细节挤在同一行：
+    // 「第一份工作…」那条审计里就带出了「偷内衣自慰」——和问题无关，不该出现在回答里。
+    .split(/(?<=[。；;|])/)
+    .filter((p) => !/(自慰|手淫|阴茎|睾丸|精液|口交|性交|做爱|内衣裤|撸管)/.test(p))
+    .join("")
+    .trim();
+}
+
+// 展示前的大扫除：去掉从文件名/元信息半截开始的碎片（「.md` - 修改时间：…」）。
+function tidyEvidence(t) {
+  return cleanEvidence(t)
+    .replace(/^[^。；]{0,24}\.md`?\s*[-—]\s*/, "")
+    .replace(/^[-·]\s*/, "")
     .trim();
 }
 
@@ -4937,7 +4969,11 @@ function escapeRe(s) {
 }
 
 function evidenceAnswer(support, ent, opts) {
-  const workQ = !!(opts && opts.workQ);
+  const o = opts || {};
+  const workQ = !!o.workQ;
+  // 问的是「离开」还是「入职」，句子里就得有对应的动词，不能拿一段职业期概述交差。
+  const leaveQ = !!o.leaveQ || /(离开|离职|辞职|退出)/.test(String(o.question || ""));
+  const joinQ = !!o.joinQ || /(入职|报到|上岗)/.test(String(o.question || ""));
   const E = escapeRe(ent);
   let rel = null;
   if (workQ) {
@@ -4954,8 +4990,7 @@ function evidenceAnswer(support, ent, opts) {
   for (const p of support) {
     for (const s of sentencesAround(p.ctx || p.text, ent)) {
       if (!s) continue;
-      const i0 = s.indexOf(ent);
-      // 问「哪年离开/入职/干了几年」时，只截实体前后各一小段来判工作关系；
+      const i0 = entityHitIndex(s, ent, 0);
       // 否则相邻的表格行里有「工作」也会被当成答案（2026-11-20 审计抓到谷歌那条）。
       const sw = i0 >= 0 ? s.slice(Math.max(0, i0 - 60), i0 + 90) : s;
       if (rel && !rel.test(sw)) continue;
@@ -4970,25 +5005,83 @@ function evidenceAnswer(support, ent, opts) {
       const base = near === 999 ? 0 : 100 - Math.min(100, near);
       const penalty = Math.min(30, Math.max(0, txt.length - 80) / 5);
       // 清单类句子（涉及地点/涉及事件/联系人清单）里年份是罗列，不是这件事的时间。
-      const noise = /(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(txt) ? 60 : 0;
+      const noise = /(涉及事件|涉及地点|联系人清单|通讯录全量|联系人：|TEL（|TEL\(|FN:)/.test(txt) ? 60 : 0;
       let bonus = 0;
       try {
         if (new RegExp(E + ".{0,12}(?:19|20)\\d{2}\\s*[-–—~至]\\s*(?:19|20)\\d{2}").test(txt)) bonus = 40;
       } catch {}
-      cands.push({ s: txt, title: (p.h && p.h.title) || "原文", score: base - penalty - noise + bonus });
+      // ——权威度与关系动词（2026-11-21 用户纠错）：以前所有来源并列，L3 派生报告的
+      // 概括句（「卡巴教育与兼职期（2016-2017）」「2022 年 12 月之后入职」）会压过本人原话。
+      const hh = p.h || {};
+      const authU = String(hh.tier || "").toUpperCase();
+      const authW = authU === "L1" ? 60 : authU === "L3" ? -25 : authU === "L4" ? -50 : 30;
+      const rawW = hh.layer === "raw" ? 12 : 0;
+      const catText = String(hh.category || "") + " " + String(hh.title || "");
+      const catW = /(职业|财务|时间线|深化档案|OCR|WORK)/i.test(catText) ? 18
+        : (/(AppleHealth|健康|足迹)/i.test(catText) ? -12 : 0);
+      // 问离开就要有离开/辞职，问入职就要有入职/报到——命中给大权重。
+      const leaveB = leaveQ && /(离开|离职|辞职|退出|不干)/.test(txt) ? 70 : 0;
+      const joinB = joinQ && /(入职|报到|上岗)/.test(txt) ? 70 : 0;
+      // 「四段职业期」这种全局概括是在罗列，不是这件事的日期。
+      const summ = /(四段职业期|职业期|职业阶段|人生阶段)/.test(txt) ? 45 : 0;
+      // 具体到月的时间比光一个年份可信。
+      const exactB = /(?:19|20)\d{2}\s*[-年.]\s*\d{1,2}\s*月/.test(txt) ? 12 : 0;
+      // 表格行（通讯录、流水明细）里年份/数字是罗列，极少是答案；整段几乎没句读时压下去。
+      const table = (txt.match(/\|/g) || []).length >= 4 ? 40 : 0;
+      // 问句里除了实体之外的那个关键词（工资/收入/哪年…）出现在句子里，才算真的在回答这一问。
+      const qTerm = String(o.question || "").replace(/[^一-龥A-Za-z0-9]/g, "")
+        .replace(ent, "").replace(/(我|你|的|了|吗|呢|呀|啊|是|多少|什么|啥|时候|时间|日期|那会儿|那儿|这里|哪天|哪年)/g, "");
+      const termB = qTerm.length >= 2 && txt.indexOf(qTerm) >= 0 ? 45 : 0;
+      // 问钱：句子里得真的有一个金额（90 元、9,319、110 左右），光提「工资」不算。
+      const moneyQ = /(工资|薪水|薪资|收入|多少钱|金额|赚|花了)/.test(String(o.question || ""));
+      const amountB = moneyQ && /\d+(?:\.\d+)?\s*(?:元|块|万)/.test(txt) ? 40 : 0;
+      const verbHit = leaveB > 0 || joinB > 0;
+      cands.push({ s: txt, title: (hh && hh.title) || "原文", verbHit, summ: summ > 0,
+        score: base - penalty - noise - table + bonus + authW + rawW + catW + leaveB + joinB - summ + exactB + termB + amountB });
     }
   }
   if (!cands.length) return "";
+  // 有「离职/入职」原句时只在这些句子里挑；一条都没有再退回全量打分。
+  if (leaveQ || joinQ) {
+    const hits = cands.filter((c) => c.verbHit);
+    if (hits.length) {
+      hits.sort((a, b) => b.score - a.score);
+      cands.length = 0;
+      for (const c of hits) cands.push(c);
+    }
+  }
   cands.sort((a, b) => b.score - a.score);
   const top = cands[0];
   const rest = cands.slice(1)
-    .filter((c) => !/(涉及事件|涉及地点|联系人清单|通讯录全量)/.test(c.s))
+    .filter((c) => !c.summ && (c.s.match(/\|/g) || []).length < 4 && !/(涉及事件|涉及地点|联系人清单|通讯录全量|联系人：|TEL（|TEL\(|FN:)/.test(c.s))
     .slice(0, 2)
-    .map((c) => "· " + cleanEvidence(c.s) + "（" + c.title + "）");
+    .map((c) => "· " + tidyEvidence(c.s) + "（" + c.title + "）");
   const hasYear = /(?:19|20)\d{2}/.test(top.s);
-  return "最相关的一句：\n" + cleanEvidence(top.s) + "（" + top.title + "）" +
+  return "最相关的一句：\n" + tidyEvidence(top.s) + "（" + top.title + "）" +
     (rest.length ? "\n\n其他提及：\n" + rest.join("\n") : "") +
     (hasYear ? "\n原文没写到的月份/日期我不补；要看上下文就点开来源。" : "\n原文没写具体时间，我不猜。");
+}
+
+// 「我第一份工作是什么」：档案原话里就写着答案，别为它跑 30 秒模型链。
+// 只认「第一份工作」这个固定说法，回一条原文；找不到就返回空，走原链路。
+async function firstJobAnswer(env) {
+  try {
+    const sup = await supportWithEntity(env, [], ["第一份工作"]);
+    for (const p of sup) {
+      const t = String(p.ctx || p.text || "");
+      const i = t.indexOf("第一份工作");
+      if (i < 0) continue;
+      const near = t.slice(Math.max(0, i - 120), Math.min(t.length, i + 160));
+      // 优先取引号里的本人原话；没有才退到窗口截取。表格行太长，整行搬出来会串别的事。
+      const qs = Array.from(near.matchAll(/[“「]([^”」]{4,180})[”」]/g))
+        .map((m) => m[1]).filter((x) => x.indexOf("第一份工作") >= 0);
+      const body = qs.length ? "“" + qs[0] + "”" : cleanEvidence(near).replace(/\s*\|\s*/g, " ").trim();
+      if (!body) continue;
+      return { answer: "原文里写的是：\n" + body.slice(0, 220) + "（" + ((p.h && p.h.title) || "原文") + "）",
+        src: p.h || null };
+    }
+  } catch {}
+  return null;
 }
 
 // 问「哪年离开某公司」但档案里只有这家公司的旁证（邮件、活动、收款）时：
@@ -5958,6 +6051,17 @@ async function aiChatStream(request, env) {
     const h = await tryFactAnswer(env, content);
     if (h) return reply(h);
   }
+  // 「第一份工作」原文有就直答：必须排在洞察/模型之前，否则会白等 20 秒。
+  if (!aiMode && /(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
+    const fj = await firstJobAnswer(env);
+    if (fj) {
+      return reply({
+        ok: true, type: "query", intent: "query", answer: fj.answer,
+        sources: fj.src ? [fj.src] : [], keywords: ["第一份工作"],
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
   const ih = aiMode ? null : await tryInsightAnswer(env, content);
   if (ih) return reply(ih);
 
@@ -6181,13 +6285,24 @@ async function aiChatStream(request, env) {
   const followup = content.length <= 16 && /(他|她|它|那|这|还|然后|后来|呢)/.test(content);
   const followKw = followup && prevUser ? extractEntities(String(prevUser.content || "")).slice(0, 4) : [];
   const followLine = followup && prevUser ? "（接着上一问：「" + String(prevUser.content || "").slice(0, 80) + "」）\n" : "";
+  // 「第一份工作」：原文有就直答（0 模型），没有就继续往下走。
+  if (/(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
+    const fj = await firstJobAnswer(env);
+    if (fj) {
+      return reply({
+        ok: true, type: "query", intent: "query", understanding, answer: fj.answer,
+        sources: fj.src ? [fj.src] : [], keywords: cls.keywords,
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
   // 同一个名词 15 分钟内再问：直接给上次的原文答案，连检索都省掉（2026-11-20 审计）。
   if (DATE_Q_RE.test(content) && env && env.KV) {
     try {
       const early = Array.from(new Set((followKw || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
       if (early.length) {
         const wq = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-        const hit = await env.KV.get("ev4:" + (wq ? "w" : "g") + ":" + early[0], "json");
+        const hit = await env.KV.get("ev10:" + (wq ? "w" : "g") + ":" + early[0], "json");
         if (hit && hit.answer) {
           return reply({
             ok: true, type: "query", intent: "query", understanding,
@@ -6207,11 +6322,11 @@ async function aiChatStream(request, env) {
       const supportQ = await supportWithEntity(env, [], coresQ);
       const entQ = pickEvidenceCore(supportQ, coresQ);
       const workQ = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-      const evQ = entQ ? evidenceAnswer(supportQ, entQ, { workQ }) : "";
+      const evQ = entQ ? evidenceAnswer(supportQ, entQ, { workQ, question: content }) : "";
       if (!evQ) {
         const moQ = entQ && workQ ? mentionOnlyAnswer(supportQ, entQ) : "";
         if (moQ && env && env.KV) {
-          try { await env.KV.put("ev4:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: moQ, sources: supportQ.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+          try { await env.KV.put("ev10:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: moQ, sources: supportQ.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
         }
         return reply({
           ok: true, type: "query", intent: "query", understanding,
@@ -6223,7 +6338,7 @@ async function aiChatStream(request, env) {
       }
       const srcQ = supportQ.map((p) => p.h);
       if (env && env.KV) {
-        try { await env.KV.put("ev4:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: evQ, sources: srcQ.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        try { await env.KV.put("ev10:" + (workQ ? "w" : "g") + ":" + entQ, JSON.stringify({ answer: evQ, sources: srcQ.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
       }
       return reply({
         ok: true, type: "query", intent: "query", understanding,
@@ -6480,6 +6595,16 @@ async function aiChatRouter(request, env) {
     const pinnedHit = await tryFactAnswer(env, content);
     if (pinnedHit) return replyJson(pinnedHit);
   }
+  if (!aiMode && /(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
+    const fj = await firstJobAnswer(env);
+    if (fj) {
+      return replyJson({
+        ok: true, type: "query", intent: "query", answer: fj.answer,
+        sources: fj.src ? [fj.src] : [], keywords: ["第一份工作"],
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
 
   // 建议类：读上周预计算好的洞察卡，同样 0 token
   const insightHit = aiMode ? null : await tryInsightAnswer(env, content);
@@ -6676,12 +6801,22 @@ async function aiChatRouter(request, env) {
   const followup2 = content.length <= 16 && /(他|她|它|那|这|还|然后|后来|呢)/.test(content);
   const followKw2 = followup2 && prevUser2 ? extractEntities(String(prevUser2.content || "")).slice(0, 4) : [];
   const followLine2 = followup2 && prevUser2 ? "（接着上一问：「" + String(prevUser2.content || "").slice(0, 80) + "」）\n" : "";
+  if (/(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
+    const fj2 = await firstJobAnswer(env);
+    if (fj2) {
+      return replyJson({
+        ok: true, type: "query", intent: "query", understanding, answer: fj2.answer,
+        sources: fj2.src ? [fj2.src] : [], keywords: cls.keywords,
+        retrieval_tier: "evidence", chunk_refs: [], grounded: true, evidence: true
+      });
+    }
+  }
   if (DATE_Q_RE.test(content) && env && env.KV) {
     try {
       const early2 = Array.from(new Set((followKw2 || []).concat(cls.keywords || []).map(coreEntity).filter(usefulCore)));
       if (early2.length) {
         const wq2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-        const hit2 = await env.KV.get("ev4:" + (wq2 ? "w" : "g") + ":" + early2[0], "json");
+        const hit2 = await env.KV.get("ev10:" + (wq2 ? "w" : "g") + ":" + early2[0], "json");
         if (hit2 && hit2.answer) {
           return replyJson({
             ok: true, type: "query", intent: "query", understanding,
@@ -6699,11 +6834,11 @@ async function aiChatRouter(request, env) {
       const supportQ2 = await supportWithEntity(env, [], coresQ2);
       const entQ2 = pickEvidenceCore(supportQ2, coresQ2);
       const workQ2 = /(离开|离职|辞职|入职|上班|工作|任职|待了|待过)/.test(content);
-      const evQ2 = entQ2 ? evidenceAnswer(supportQ2, entQ2, { workQ: workQ2 }) : "";
+      const evQ2 = entQ2 ? evidenceAnswer(supportQ2, entQ2, { workQ: workQ2, question: content }) : "";
       if (!evQ2) {
         const moQ2 = entQ2 && workQ2 ? mentionOnlyAnswer(supportQ2, entQ2) : "";
         if (moQ2 && env && env.KV) {
-          try { await env.KV.put("ev4:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: moQ2, sources: supportQ2.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+          try { await env.KV.put("ev10:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: moQ2, sources: supportQ2.map((p) => p.h).slice(0, 2), at: Date.now() }), { expirationTtl: 900 }); } catch {}
         }
         return replyJson({
           ok: true, type: "query", intent: "query", understanding,
@@ -6715,7 +6850,7 @@ async function aiChatRouter(request, env) {
       }
       const srcQ2 = supportQ2.map((p) => p.h);
       if (env && env.KV) {
-        try { await env.KV.put("ev4:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: evQ2, sources: srcQ2.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
+        try { await env.KV.put("ev10:" + (workQ2 ? "w" : "g") + ":" + entQ2, JSON.stringify({ answer: evQ2, sources: srcQ2.slice(0, 4), at: Date.now() }), { expirationTtl: 900 }); } catch {}
       }
       return replyJson({
         ok: true, type: "query", intent: "query", understanding,

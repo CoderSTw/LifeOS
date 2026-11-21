@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-20T15:36:22Z";
+export const MOBILE_BUILD = "2026-11-20T15:55:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -891,6 +891,8 @@ button.tsec-h:active{opacity:.7}
 .tsec.open>.tsec-body{height:auto}
 .tstats{font-size:15px;color:var(--ink);line-height:1.5;font-weight:500;letter-spacing:-.01em}
 .tanalysis{font-size:13px;color:var(--ink2);line-height:1.6;margin-top:6px}
+.tsyn-p{font-size:14px;color:var(--ink);line-height:1.55;padding-left:12px;position:relative}
+.tsyn-p:before{content:"·";position:absolute;left:2px;color:var(--ink3)}
 .ttier{font-weight:600}
 .ttier.good{color:var(--green)}
 .ttier.mid{color:var(--yellow)}
@@ -1189,6 +1191,15 @@ dialog.ev-dialog::backdrop{
         <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
       </div>
     </div>
+
+    <section class="tsec" id="tsynSec" hidden>
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg></span>
+        <span class="tlabel">综合</span>
+        <span class="tmeta" id="tsynMeta"></span>
+      </div>
+      <div class="tanalysis" id="tsynPoints" style="display:flex;flex-direction:column;gap:6px"></div>
+    </section>
 
     <section class="tsec">
       <div class="tsec-h">
@@ -5244,8 +5255,31 @@ dialog.ev-dialog::backdrop{
     });
     tLoadGaps();
     tLoadEvents();
+    tLoadSyn();
     rvLoad();
     tLoadDigest();
+  }
+  // ---------- 今天页「综合」（2026-11-20）：读前一晚生成的多维综合，最多三条 ----------
+  function tLoadSyn() {
+    var sec = document.getElementById('tsynSec');
+    if (!sec) return;
+    kit('life/synthesis').then(function (d) {
+      var pts = (d && d.points) || [];
+      if (!d || !d.ok || !pts.length) { sec.hidden = true; return; }
+      sec.hidden = false;
+      var meta = document.getElementById('tsynMeta');
+      if (meta) {
+        var day = String(d.day || '');
+        meta.textContent = day ? day.slice(5) + ' 晚' : '';
+      }
+      var box = document.getElementById('tsynPoints');
+      if (!box) return;
+      box.textContent = '';
+      pts.slice(0, 3).forEach(function (t) {
+        var row = el('div', 'tsyn-p', String(t || '').slice(0, 160));
+        box.appendChild(row);
+      });
+    }).catch(function () { sec.hidden = true; });
   }
   // ---------- 今天页简报（2026-11-19）：读 /m/api/digest/today，按源分组渲染 ----------
   function tPaintDigest(d) {

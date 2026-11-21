@@ -30,7 +30,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-20T15:55:00Z";
+export const MOBILE_BUILD = "2026-11-21T10:54:52Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -5315,6 +5315,16 @@ dialog.ev-dialog::backdrop{
           row.appendChild(el('span', '', j.job));
           row.appendChild(el('b', '', (j.calls || 0) + ' 次 / ' + (j.rows || 0) + ' 条'));
           jobs.appendChild(row);
+        });
+        // 跨源对账：高优先级的年份冲突，列出两条出处原文，交用户裁决（不自动改档案）。
+        (d.conflicts || []).filter(function (c) { return c.severity === 'high'; }).forEach(function (c) {
+          var hd = el('div', 'sys-job');
+          hd.appendChild(el('span', '', '⚑ ' + c.topic + ' · 年份冲突'));
+          hd.appendChild(el('b', '', c.years.join(' / ')));
+          jobs.appendChild(hd);
+          (c.evidence || []).slice(0, 2).forEach(function (e) {
+            jobs.appendChild(el('div', 'sys-hl', '　' + (e.title || '') + '（' + (e.category || '') + '）：' + String(e.quote || '').slice(0, 70)));
+          });
         });
       }
       sec.hidden = false;

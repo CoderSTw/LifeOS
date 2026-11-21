@@ -3,6 +3,7 @@
 // 回答三个用户真正关心的问题：昨晚魔粒花了没、档案长出知识没、有多少等你拍板。
 // 纯只读：不写任何表、不调模型；数据来自 dailyOverview 已有聚合 + D1 COUNT。
 import { dailyOverview } from "./daily-batch.js";
+import { reconcileSources } from "./cross-source.js";
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -50,6 +51,16 @@ export async function systemHealth(env, dayArg) {
   const todo = n(pendingCards) + n(pendingProposals);
   if (todo > 0) lines.push("有 " + todo + " 条候选等你拍板（确认卡 + 事实候选）");
 
+  // 跨源对账：把「同一主题不同年份」的候选矛盾也放进看板，打开就有「只有它能给你的东西」。
+  // 只读、开销小（每个主题一条 LIKE 查询），失败不影响看板主体。
+  let conflicts = [];
+  try {
+    const rec = await reconcileSources(env);
+    conflicts = (rec && rec.findings) || [];
+    const high = conflicts.filter((c) => c.severity === "high");
+    if (high.length) lines.push("档案对账发现 " + high.length + " 处年份冲突待你裁决（点开「跨源对账」看原文）");
+  } catch {}
+
   return {
     ok: true,
     day: (ov && ov.day) || day,
@@ -57,6 +68,7 @@ export async function systemHealth(env, dayArg) {
     spend: { calls, rows, ran: !!spend },
     archive: { persons, events, facts },
     pending: { cards: pendingCards, proposals: pendingProposals },
+    conflicts,
     lines,
     jobs: summary.slice(0, 8).map((j) => ({
       job: j.job, runs: n(j.runs), calls: n(j.calls), rows: n(j.rows),

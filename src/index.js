@@ -63,6 +63,7 @@ import { credibility, documentCredibility } from "./credibility.js";
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import { systemHealth } from "./system-health.js";
+import { reconcileSources } from "./cross-source.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
   costPanel, hybridBoost, normalizeText, drainBufferedRecords
@@ -7467,6 +7468,12 @@ async function handleRequest(request, env, requestId) {
       // 系统健康看板（2026-11-21）：只读、不调模型，把后台干了多少活用三句话说清。
       if (path === "/m/api/system-health" && method === "GET") {
         return json(await systemHealth(env, url.searchParams.get("day")));
+      }
+      // 跨源对账（2026-11-21）：只读扫权威层，列出「同一主题不同年份」的候选矛盾，交用户裁决。
+      if (path === "/m/api/reconcile" && method === "GET") {
+        const raw = url.searchParams.get("topics") || "";
+        const topics = raw ? raw.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+        return json(await reconcileSources(env, topics));
       }
       if (path === "/m/api/ai-chat/stream" && method === "POST") return aiChatStream(request, env);
       if (path === "/m/api/ai-chat" && method === "POST") return aiChatRouter(request, env);

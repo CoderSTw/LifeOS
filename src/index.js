@@ -64,7 +64,7 @@ import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, IN
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import { systemHealth } from "./system-health.js";
 import { personalHealth } from "./personal-health.js";
-import { benchmarkNarrative, benchmarkDigest, BENCH_KEYS } from "./model-benchmark.js";
+import { benchmarkNarrative, benchmarkDigest, benchmarkTask, benchmarkMatrix, benchmarkTaskRules, BENCH_KEYS, BENCH_KEYS_ALL, BENCH_TASKS } from "./model-benchmark.js";
 import { reconcileSources } from "./cross-source.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
@@ -7742,11 +7742,23 @@ async function handleRequest(request, env, requestId) {
     // 免费模型实测台（admin）：同一份样本逐条钉住通道，只测不写业务表。
     if (path === "/api/admin/model-benchmark" && method === "POST") {
       const b = await request.json().catch(() => ({}));
+      // mode=matrix → 一次跑多任务；task=具体任务名 → 单任务；缺省仍是 narrative/digest（兼容旧调用）。
+      if (b && b.mode === "matrix") {
+        const out = await benchmarkMatrix(env, b.tasks, b.keys, b);
+        return json(Object.assign({ ok: out.ok, available_keys: BENCH_KEYS_ALL, available_tasks: BENCH_TASKS }, out));
+      }
+      if (b && b.rules === true) {
+        return json({ ok: true, tasks: benchmarkTaskRules(), keys: BENCH_KEYS_ALL });
+      }
+      if (b && b.task && BENCH_TASKS.indexOf(b.task) >= 0 && b.task !== "narrative" && b.task !== "digest") {
+        const out = await benchmarkTask(env, b.task, b.keys, b);
+        return json(Object.assign({ ok: out.ok, task: b.task, available_keys: BENCH_KEYS_ALL }, out));
+      }
       const task = b && b.task === "digest" ? "digest" : "narrative";
       const out = task === "digest"
         ? await benchmarkDigest(env, b.keys, b)
         : await benchmarkNarrative(env, b.keys, b);
-      return json(Object.assign({ ok: out.ok, task, available_keys: BENCH_KEYS }, out));
+      return json(Object.assign({ ok: out.ok, task, available_keys: BENCH_KEYS_ALL }, out));
     }
 
     // ================= 身份信息 =================

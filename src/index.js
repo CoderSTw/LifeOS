@@ -64,6 +64,7 @@ import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, IN
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
 import { systemHealth } from "./system-health.js";
 import { personalHealth } from "./personal-health.js";
+import { benchmarkNarrative, benchmarkDigest, BENCH_KEYS } from "./model-benchmark.js";
 import { reconcileSources } from "./cross-source.js";
 import {
   recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
@@ -7738,6 +7739,15 @@ async function handleRequest(request, env, requestId) {
 
     // 人物层强制补跑（admin）：与 /m/api/narrative/force 同一实现，给有 D1 Bearer 的管理端用。
     if (path === "/api/admin/narrative/force" && method === "POST") return json(await forceNarrative(env));
+    // 免费模型实测台（admin）：同一份样本逐条钉住通道，只测不写业务表。
+    if (path === "/api/admin/model-benchmark" && method === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const task = b && b.task === "digest" ? "digest" : "narrative";
+      const out = task === "digest"
+        ? await benchmarkDigest(env, b.keys, b)
+        : await benchmarkNarrative(env, b.keys, b);
+      return json(Object.assign({ ok: out.ok, task, available_keys: BENCH_KEYS }, out));
+    }
 
     // ================= 身份信息 =================
     // ---- V6 云端唯一权威写入协议（沿用现有 token/角色与审计，不新建一套认证） ----

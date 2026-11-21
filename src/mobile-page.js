@@ -153,6 +153,9 @@ body{
 .ph-focus.neutral .ph-title{color:var(--ink2)}
 .ph-more-row{padding:8px 11px;border-radius:11px;background:var(--card);border:1px solid var(--line);margin-bottom:6px;font-size:11px;line-height:1.5;color:var(--ink2)}
 .ph-more-row b{display:block;font-size:12px;color:var(--ink);font-weight:600;margin-bottom:2px}
+.h-more-h{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;background:none;padding:9px 2px 0;margin:0;font-family:inherit;font-size:11px;color:var(--ink3);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.h-more-h span{font-size:16px;line-height:1;transition:transform .3s var(--spring-sheet)}
+#thealthSec.open .h-more-h span{transform:rotate(90deg)}
 /* 等待中的三点动画 */
 .detail-more{margin-top:6px;border-left:2px solid var(--line);padding-left:10px}
 .detail-more summary{cursor:pointer;color:var(--ink3);font-size:13px;list-style:none}
@@ -1227,7 +1230,7 @@ dialog.ev-dialog::backdrop{
       <div class="tanalysis" id="tsynPoints" style="display:flex;flex-direction:column;gap:6px"></div>
     </section>
 
-    <section class="tsec">
+    <section class="tsec" id="thealthSec">
       <div class="tsec-h">
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-9.4A4 4 0 0 1 12 7a4 4 0 0 1 7 3.6C19 15.6 12 20 12 20Z"/></svg></span>
         <span class="tlabel">健康</span>
@@ -1237,17 +1240,12 @@ dialog.ev-dialog::backdrop{
       <div class="tstats" id="thealthStats">加载中…</div>
       <div class="tanalysis" id="thealthAnalysis"></div>
       <div class="tstate" id="tstate" hidden></div>
-    </section>
-
-    <section class="tsec" id="tphSec" hidden>
-      <button class="tsec-h" id="tphToggle" type="button" aria-expanded="false">
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17Z"/><path d="M12 15.5 9.5 12l2.5-3.5 2.5 3.5z"/></svg></span>
-        <span class="tlabel">值得调整</span>
-        <span class="tmeta" id="tphMeta"></span>
-        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
-      </button>
-      <div class="ph-focus" id="tphFocus"></div>
-      <div class="tsec-body"><div id="tphMore"></div></div>
+      <div class="ph-focus" id="hFocus" hidden></div>
+      <button class="h-more-h" id="hMoreToggle" type="button" aria-expanded="false">日报详情与近 7 天<span aria-hidden="true">›</span></button>
+      <div class="tsec-body"><div id="hMore">
+        <button id="hAnalyze" class="mini-btn tint" type="button">重新生成日报</button>
+        <div id="hReport"></div>
+      </div></div>
     </section>
 
     <section class="tsec" id="trecSec">
@@ -1591,19 +1589,6 @@ dialog.ev-dialog::backdrop{
             <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"><p class="quiet">展开时加载…</p></div></div>
           </div></div>
         </div>
-      </div>
-      </div>
-    </div>
-
-    <div class="fold" id="healthFold">
-      <button class="fold-h" type="button" aria-expanded="false">
-        <span>健康日报</span>
-        <span class="caret" aria-hidden="true"></span>
-      </button>
-      <div class="fold-body"><div class="fold-inner">
-        <p class="subtle">每天同步昨天 + 昨晚睡眠；只做趋势、相关性和提醒，不做诊断。</p>
-        <button id="healthUpload2" class="mini-btn on" type="button">一键上传</button>
-        <div id="healthBox"><p class="quiet">加载中…</p></div>
       </div>
       </div>
     </div>
@@ -3686,7 +3671,7 @@ dialog.ev-dialog::backdrop{
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
   var FOLD_LOADERS = {
     quotaFold: function () { loadDaily(); },
-    healthFold: loadHealthReport, archiveFold: loadArchive,
+    archiveFold: loadArchive,
     bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels
@@ -4161,6 +4146,7 @@ dialog.ev-dialog::backdrop{
       if (d && d.ok) {
         setConn('健康日报已生成');
         loadHealthReport();
+        tLoadPh();
       } else {
         setConn('健康日报生成失败：' + ((d && d.code) || 'unknown'));
       }
@@ -4170,7 +4156,8 @@ dialog.ev-dialog::backdrop{
     });
   }
   function loadHealthReport() {
-    var box = $('healthBox');
+    var box = $('hReport');
+    if (!box) return;
     box.textContent = '';
     if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
     box.appendChild(el('p', 'quiet', '加载中…'));
@@ -4178,7 +4165,7 @@ dialog.ev-dialog::backdrop{
       box.textContent = '';
       if (!d || !d.ok) { box.appendChild(el('p', 'subtle', '健康日报暂不可用。')); return; }
       if (!d.day) {
-        box.appendChild(el('p', 'subtle', '还没有健康数据。先点上面的「一键上传」。'));
+        box.appendChild(el('p', 'subtle', '还没有健康数据。先点上方的「一键上传」。'));
         return;
       }
       if (!d.insight) {
@@ -4216,7 +4203,6 @@ dialog.ev-dialog::backdrop{
       box.appendChild(el('p', 'subtle', '健康日报读取失败。'));
     });
   }
-  $('healthUpload2').addEventListener('click', openHealthShortcut);
 
   // ---------- 运动微习惯：点一下计 1 次，停 3 秒自动存一组（2026-11-12） ----------
   // 微习惯原则：1 个就算当天达标；达标后按钮变 ✓，可继续点着加练；
@@ -4613,7 +4599,7 @@ dialog.ev-dialog::backdrop{
 
   // ---------- 界面编排：顺序与显示存在云端，改样子不用部署 ----------
   var PANEL_DEFS = [
-    ['guideFold', '使用说明'], ['quotaFold', '模型额度'], ['healthFold', '健康日报'],
+    ['guideFold', '使用说明'], ['quotaFold', '模型额度'],
     ['archiveFold', '档案库'], ['uploadFold', '数据增补'], ['bigFold', '后台任务'],
     ['factFold', '一页小抄'], ['insightFold', '模型洞察'],
     ['timelineFold', '时间线'], ['exportFold', '带走我的数据'], ['moduleFold', '模块开关'],
@@ -4627,7 +4613,7 @@ dialog.ev-dialog::backdrop{
   // 1-5 设置拆分（2026-11-21）：用户设置留前四组；额度/意图/榨额度/模型/编排
   // 这些「开发者控制台」统一进第五组「高级 · 实验室」，普通用户不再和日常设置混看。
   var PANEL_GROUPS = [
-    ['常用', ['guideFold', 'healthFold', 'moduleFold']],
+    ['常用', ['guideFold', 'moduleFold']],
     ['档案与数据', ['archiveFold', 'uploadFold', 'bigFold']],
     ['事实与洞察', ['factFold', 'exportFold']],
     ['界面与接入', ['keyFold']],
@@ -4741,7 +4727,7 @@ dialog.ev-dialog::backdrop{
     '3. **改判**：每条回答上面那行「我理解成…」，点一下能改成查档案 / 记一笔 / 聊观点 / 派任务。',
     '',
     '## 设置里（左上角 ☰）',
-    '- **常用**：使用说明、模型额度（含今日成本与免费额度）、健康日报。',
+    '- **常用**：使用说明、模型额度（含今日成本与免费额度）。健康数据只在今天页「健康」一处查看。',
     '- **档案与数据**：档案库、数据增补、后台任务。',
     '- **事实与洞察**：一页小抄（可回滚旧版本）、模型洞察、时间线、带走我的数据。',
     '- **界面与接入**：模块开关、界面编排、访问密钥。',
@@ -5386,48 +5372,52 @@ dialog.ev-dialog::backdrop{
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
   }
-  // ---------- 个人健康（2026-11-21）：回答「你最近哪件事值得调整」 ----------
+  // ---------- 健康建议（2026-11-21 合并）：数字 + 结论 + 一件值得调整的事，同一张卡 ----------
   function tLoadPh() {
-    var sec = document.getElementById('tphSec');
-    if (!sec) return;
+    var focus = document.getElementById('hFocus');
+    if (!focus) return;
     kit('personal-health').then(function (d) {
-      if (!d || !d.ok || !d.focus) { sec.hidden = true; return; }
+      if (!d || !d.ok || !d.focus) { focus.hidden = true; loadHealthReport(); return; }
       var f = d.focus;
-      var box = document.getElementById('tphFocus');
-      if (box) {
-        box.textContent = '';
-        box.className = 'ph-focus ' + String(f.level || '');
-        box.appendChild(el('div', 'ph-title', String(f.title || '')));
-        if (f.why) box.appendChild(el('div', 'ph-why', String(f.why)));
-        if (f.action) box.appendChild(el('div', 'ph-action', '→ ' + String(f.action)));
-      }
-      var meta = document.getElementById('tphMeta');
-      if (meta) meta.textContent = d.day ? String(d.day).slice(5) : '';
-      var more = document.getElementById('tphMore');
+      focus.textContent = '';
+      focus.className = 'ph-focus ' + String(f.level || '');
+      focus.hidden = false;
+      focus.appendChild(el('div', 'ph-title', String(f.title || '')));
+      if (f.why) focus.appendChild(el('div', 'ph-why', String(f.why)));
+      if (f.action) focus.appendChild(el('div', 'ph-action', '→ ' + String(f.action)));
+      var more = document.getElementById('hMore');
       if (more) {
-        more.textContent = '';
+        var old = document.getElementById('hAdviceRows');
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        var rows = el('div', '');
+        rows.id = 'hAdviceRows';
         (d.alternatives || []).forEach(function (a) {
           var r = el('div', 'ph-more-row');
           r.appendChild(el('b', '', String(a.title || '')));
           r.appendChild(el('span', '', String(a.why || '')));
-          more.appendChild(r);
+          rows.appendChild(r);
         });
         if (d.insight && d.insight.summary) {
           var r2 = el('div', 'ph-more-row');
           r2.appendChild(el('b', '', '健康分析 · ' + String(d.insight.date || '').slice(5)));
           r2.appendChild(el('span', '', String(d.insight.summary).slice(0, 110)));
-          more.appendChild(r2);
+          rows.appendChild(r2);
         }
-        if (!more.childNodes.length) more.appendChild(el('div', 'ph-more-row', '当前没有其他候选建议。'));
+        more.appendChild(rows);
       }
-      sec.hidden = false;
-    }).catch(function () { sec.hidden = true; });
-    var toggle = document.getElementById('tphToggle');
-    if (toggle) toggle.addEventListener('click', function () {
-      var open = sec.classList.toggle('open');
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    });
+      loadHealthReport();
+    }).catch(function () { focus.hidden = true; loadHealthReport(); });
   }
+  var hMoreToggle = document.getElementById('hMoreToggle');
+  if (hMoreToggle) hMoreToggle.addEventListener('click', function () {
+    var sec = document.getElementById('thealthSec');
+    if (!sec) return;
+    var open = sec.classList.toggle('open');
+    hMoreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) loadHealthReport();
+  });
+  var hAnalyzeBtn = document.getElementById('hAnalyze');
+  if (hAnalyzeBtn) hAnalyzeBtn.addEventListener('click', function () { analyzeHealth(); });
   // ---------- 今天页「综合」（2026-11-20）：读前一晚生成的多维综合，最多三条 ----------
   function tLoadSyn() {
     var sec = document.getElementById('tsynSec');

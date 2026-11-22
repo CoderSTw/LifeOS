@@ -29,6 +29,8 @@ export const MODULE_MAP = [
   { id: "factFold", label: "一页小抄", place: "settings", topic: "facts", primary: true, sources: ["facts"] },
   { id: "insightFold", label: "模型洞察", place: "settings", topic: "insights", primary: true, sources: ["life/synthesis"] },
   { id: "timelineFold", label: "时间线", place: "settings", topic: "timeline", primary: true, sources: ["timeline"] },
+  { id: "recallFold", label: "回忆录查漏", place: "settings", topic: "recall", primary: true, sources: ["recall/matrix", "gaps"], note: "8 阶段×8 维度的覆盖热力图，与今天的缺口卡(tgapSec)不同：这里看长期历程空白" },
+  { id: "lifeCurveFold", label: "历程曲线", place: "settings", topic: "life-curve", primary: true, sources: ["timeline/money", "timeline/relation"], note: "账单/微信按年月聚合的钱与关系曲线，与 timelineFold(事件列表)、recallFold(覆盖矩阵) 是三个不同主题" },
   { id: "exportFold", label: "带走我的数据", place: "settings", topic: "export", primary: true, sources: [] },
   { id: "moduleFold", label: "模块开关", place: "settings", topic: "module-switch", primary: true, sources: [] },
   { id: "uiFold", label: "界面编排", place: "settings", topic: "ui-layout", primary: true, sources: [] },

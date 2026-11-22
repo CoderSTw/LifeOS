@@ -19,6 +19,7 @@ import {
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
 import { syncRecallGaps } from "./recall-gaps.js";
+import { moneyCurve, relationCurve } from "./timeline-analytics.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2112,6 +2113,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));
+    if (action === "timeline/money" && method === "GET") return ok(await moneyCurve(env, q("force") === "1"));
+    if (action === "timeline/relation" && method === "GET") return ok(await relationCurve(env, q("person") || null, q("force") === "1"));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));

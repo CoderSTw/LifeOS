@@ -963,6 +963,9 @@ button.tsec-h:active{opacity:.7}
 .recall-td{flex:1 1 0;height:18px;border-radius:4px;opacity:.88}
 .recall-gap{padding:10px 0;border-bottom:1px solid var(--line)}
 .recall-gap:last-child{border-bottom:0}
+.curve-head{font-size:14px;font-weight:600;color:var(--ink);margin:10px 0 4px}
+.curve-spark{display:flex;align-items:flex-end;gap:2px;height:52px;margin:8px 0 4px;overflow:hidden}
+.curve-bar{flex:1 1 0;min-width:2px;border-radius:2px 2px 0 0;opacity:.85}
 .ev-row{display:flex;align-items:flex-start;gap:10px;padding:10px 0;cursor:pointer}
 .ev-row+.ev-row{border-top:1px solid var(--line)}
 .ev-d{flex:0 0 88px;font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums;line-height:1.45;padding-top:1px}
@@ -1617,6 +1620,14 @@ dialog.ev-dialog::backdrop{
         <div id="recallStats" class="subtle">展开时加载…</div>
         <div id="recallGrid"></div>
         <div id="recallGaps"></div>
+      </div></div>
+    </div>
+    <div class="fold" id="lifeCurveFold">
+      <button class="fold-h" type="button" aria-expanded="false"><span>历程曲线（钱与工作 · 关系亲疏）</span><span class="caret" aria-hidden="true"></span></button>
+      <div class="fold-body"><div class="fold-inner">
+        <p class="subtle">账单逐笔与微信条目按年月聚合出来的真实曲线。关系亲疏=每月消息条数（互动量代理指标，不等于感情判断）。数字全部来自你已上传的原文，没有模型推断。</p>
+        <div id="moneyCurve"><p class="quiet">展开时加载…</p></div>
+        <div id="relationCurve" style="margin-top:10px"><p class="quiet">展开时加载…</p></div>
       </div></div>
     </div>
     <div class="fold" id="archiveFold">
@@ -3097,7 +3108,7 @@ dialog.ev-dialog::backdrop{
       });
       grid.textContent = '';
       grid.appendChild(tbl);
-      grid.appendChild(el('p', 'subtle', '绿=有记录 黄=很少 红=空白（悬停/长按格子看构成）。微信和账单要按年份对齐才计分——2023 年前的微信缺事发时间，所以那段格子偏暗；补一句时间或口述都能点亮。'));
+      grid.appendChild(el('p', 'subtle', '绿=有记录 黄=很少 红=空白（悬停/长按格子看构成）。微信/账单的事发时间已按原文明示日期回填（2013 年起），作为旁证显示在格子里；打分仍只看主题事件与回忆录原文，旁证不染绿。补一句口述最能点亮空白格。'));
       // 待回答的查漏问题
       if (gaps) {
         gaps.textContent = '';
@@ -3132,6 +3143,48 @@ dialog.ev-dialog::backdrop{
         });
       }
     }).catch(function (e) { stats.textContent = '读取失败：' + ((e && e.message) || ''); });
+  }
+
+  // 历程曲线（2026-11-22）：账单年月收支 + 微信年月互动量，均为确定性聚合。
+  var curveLoaded = false;
+  function loadCurve(force) {
+    if (curveLoaded && !force) return;
+    var money = $('moneyCurve'), rel = $('relationCurve');
+    if (!money || !rel) return;
+    money.textContent = '正在汇总逐笔账单…'; rel.textContent = '正在汇总微信条目…';
+    function sparkline(rows, key, color) {
+      var box = el('div', 'curve-spark');
+      if (!rows.length) { box.appendChild(el('span', 'quiet', '暂无数据')); return box; }
+      var max = 0;
+      rows.forEach(function (m) { if (m[key] > max) max = m[key]; });
+      rows.forEach(function (m) {
+        var bar = el('span', 'curve-bar');
+        bar.style.height = Math.max(3, Math.round((m[key] / (max || 1)) * 46)) + 'px';
+        bar.style.background = color;
+        bar.title = m.ym + '：' + m[key];
+        box.appendChild(bar);
+      });
+      return box;
+    }
+    kit('timeline/money').then(function (d) {
+      if (!d || !d.ok) { money.textContent = '账单汇总失败'; return; }
+      curveLoaded = true;
+      money.textContent = '';
+      var r = d.recent12 || {};
+      money.appendChild(el('div', 'curve-head', '钱与工作 · 近12个月（' + (r.from || '—') + ' 至 ' + (r.to || '—') + '）'));
+      money.appendChild(el('div', 'subtle', '收入 ¥' + (r.income || 0).toLocaleString() + ' · 支出 ¥' + (r.expense || 0).toLocaleString() + ' · 净 ¥' + (r.net || 0).toLocaleString() + (r.peakExpense ? ' · 支出峰值 ' + r.peakExpense.ym + ' ¥' + r.peakExpense.amount.toLocaleString() : '')));
+      money.appendChild(sparkline((d.months || []).slice(-24), 'expense', '#e5484d'));
+      money.appendChild(el('p', 'subtle', '红柱=每月支出（近24个月）。来源：' + (d.docs || 0) + ' 份逐笔账单，重复行已剔除。'));
+    }).catch(function () { money.textContent = '账单汇总失败，稍后再试'; });
+    kit('timeline/relation').then(function (d) {
+      if (!d || !d.ok) { rel.textContent = '微信汇总失败'; return; }
+      rel.textContent = '';
+      var r = d.recent12 || {};
+      rel.appendChild(el('div', 'curve-head', '关系亲疏 · 近12个月（' + (r.from || '—') + ' 至 ' + (r.to || '—') + '）'));
+      rel.appendChild(el('div', 'subtle', '月均 ' + (r.avg || 0) + ' 条互动记录，共 ' + (r.msgs || 0) + ' 条。'));
+      rel.appendChild(sparkline((d.months || []).slice(-24), 'msgs', '#5b7fc7'));
+      rel.appendChild(el('p', 'subtle', '蓝柱=每月消息条数（近24个月）。这是互动量代理指标，不等于感情亲疏；' + (d.docs || 0) + ' 份微信条目参与聚合。'));
+    }).catch(function () { rel.textContent = '微信汇总失败，稍后再试'; });
   }
 
   function loadArchive() {
@@ -3777,6 +3830,7 @@ dialog.ev-dialog::backdrop{
     quotaFold: function () { loadDaily(); },
     archiveFold: loadArchive,
     recallFold: function () { loadRecall(); },
+    lifeCurveFold: function () { loadCurve(); },
     bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels

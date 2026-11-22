@@ -4,7 +4,7 @@
 //       R2 = 可选对象存储，未绑定不影响任何核心能力
 // 所有测试数据均为虚构。本文件不包含任何真实凭据。
 
-import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
+import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD, mobileIconPng } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
 import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt } from "./document-meta.js";
@@ -7449,6 +7449,11 @@ async function handleRequest(request, env, requestId) {
     if (path === "/m/icon.svg") {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileIcon();
+    }
+    // 主屏/PWA PNG 图标（apple-touch-icon 180 / manifest 192、512）
+    if (path === "/m/apple-touch-icon.png" || path === "/m/icon-192.png" || path === "/m/icon-512.png") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return mobileIconPng(path.slice(3));
     }
     // 外部信息简报：手机视图（?key= 与 /m/api 同一把访问密钥，SHA-256 比对）
     if (path === "/m/digest" && method === "GET") return digestMobilePage(request, env, url);

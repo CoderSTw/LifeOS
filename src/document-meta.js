@@ -207,6 +207,23 @@ export function deriveDocumentMeta(input = {}) {
   };
 }
 
+// 事发时间兜底解析（2026-11-22）：上传方没显式给 occurred_at 时，从**原文自己写明**的日期取，
+// 绝不推算——原文没写就返回 null。这是 11-22 审计发现的根因：两个上传入口只从 body.occurred_at
+// 取值，而微信逐条（`| 2021-11-19 |`）、账单逐笔、time_range 里明明有日期，全部漏存。
+// 优先级：显式 occurred_at > time_range 起点（完整日 > 年月）> 正文首个完整日期。
+// 月精度补 -01 只用于 D1 按日排序，语义仍是"该月"，不伪装成"1 号发生"。
+export function deriveOccurredAt(explicit, timeRange, content) {
+  const own = String(explicit || "").trim();
+  if (/^(19|20)\d{2}-\d{2}-\d{2}$/.test(own)) return own;
+  const tr = String(timeRange || "");
+  const full = tr.match(/(19|20)\d{2}-\d{2}-\d{2}/);
+  if (full) return full[0];
+  const mon = tr.match(/(19|20)\d{2}-\d{2}(?!\d)/);
+  if (mon) return mon[0] + "-01";
+  const body = String(content || "").match(/(19|20)\d{2}-\d{2}-\d{2}/);
+  return body ? body[0] : null;
+}
+
 // 检索默认只看当前有效版本。新写入若忘了给 metadata，canonical 默认 0 / draft，
 // 会被挡在默认检索之外——这是刻意的门禁，不是 bug。
 export const DOC_CANONICAL_SQL = "(canonical = 1 AND quality_state IN ('verified','canonical'))";

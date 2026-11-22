@@ -7,7 +7,7 @@
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
 import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
-import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL } from "./document-meta.js";
+import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
 import {
@@ -7132,7 +7132,7 @@ async function documentsUpload(request, env) {
       doc_id: docId, path: docPath, title, category, source, time_range: timeRange, content,
       body_bytes: bytes, sha256,
       created: now, updated: now, created_at: now, updated_at: now,
-      occurred_at: (body.occurred_at && String(body.occurred_at).trim()) || null, recorded_at: now
+      occurred_at: deriveOccurredAt(body.occurred_at, timeRange, content), recorded_at: now
     }, meta);
 
     return json({

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import {
-  deriveDocumentMeta, statusTitleNewer, prepareMetaForInsert, insertDocumentRow
+  deriveDocumentMeta, statusTitleNewer, prepareMetaForInsert, insertDocumentRow, deriveOccurredAt
 } from "../src/document-meta.js";
 import { contentSearch } from "../src/lifeos-kit.js";
 
@@ -145,4 +145,19 @@ test("唯一写入门禁：同一 logical_key 插第二份 canonical 时，旧�
   assert.equal(rows.find((r) => r.doc_id === "v1").quality_state, "archived");
   assert.equal(rows.find((r) => r.doc_id === "v2").canonical, 1);
   assert.equal(rows.find((r) => r.doc_id === "v2").quality_state, "verified");
+});
+
+// 2026-11-22 审计回归：上传入口必须从原文自己写明的日期兜底取 occurred_at，不推算。
+test("deriveOccurredAt：显式值优先", () => {
+  assert.equal(deriveOccurredAt("2020-05-06", "2017-04 ~ 2026-10", "| 2019-01-01 |"), "2020-05-06");
+});
+test("deriveOccurredAt：time_range 完整日/年月 → 起点", () => {
+  assert.equal(deriveOccurredAt(null, "2013-08-15 ~ 2026-10-15", ""), "2013-08-15");
+  assert.equal(deriveOccurredAt(null, "2015-05 ~ 2025-05", ""), "2015-05-01");
+});
+test("deriveOccurredAt：正文首个完整日期（微信表格/账单逐笔）", () => {
+  assert.equal(deriveOccurredAt(null, null, "| 日期 |\n| 2021-11-19 | 庄 | 系统 |"), "2021-11-19");
+});
+test("deriveOccurredAt：原文没写就 null，绝不臆造", () => {
+  assert.equal(deriveOccurredAt(null, null, "没有日期的正文"), null);
 });

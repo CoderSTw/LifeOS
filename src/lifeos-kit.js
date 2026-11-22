@@ -8,7 +8,7 @@
 
 import { deckSearch } from "./deck-search.js";
 import {
-  deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL
+  deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt
 } from "./document-meta.js";
 import { bjDateTime } from "./time.js";
 import { beijingDate, healthTodaySummary, healthStatus } from "./health.js";
@@ -1791,8 +1791,8 @@ export async function uploadIntake(env, body) {
 
   const docId = "doc_" + crypto.randomUUID();
   const now = nowIso();
-  // 事发时间 / 写下时间分开存。缺省时写下时间=现在，事发时间留空表示未知。
-  const occurred = s(body.occurred_at, 40).trim() || null;
+  // 事发时间 / 写下时间分开存。缺省时写下时间=现在；事发时间从原文明示日期兜底解析（不推算）。
+  const occurred = deriveOccurredAt(s(body.occurred_at, 40), s(body.time_range, 80), content);
   const recorded = s(body.recorded_at, 40).trim() || now;
   const title = path.split(/[\\/]/).pop() || path;
   const source = s(body.source || "mobile_upload", 120);

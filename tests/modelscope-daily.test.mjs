@@ -719,5 +719,43 @@ try {
     assert.match(src, /micro_digest/, "魔搭短摘要要留下来，不能让魔粒空转过期");
   });
 
+  await t("P0-C：micro_digest 关键事实除写 KV，还投 pinned_proposal(pending) 可回溯出处", async () => {
+    const { KV, store } = memKv();
+    const writes = [];
+    const microDocs = [{ doc_id: "D-CANON-1", title: "回忆录·童年", body: "我出生在山东济南，小时候住金色港湾" }];
+    const DB = {
+      prepare(sql) {
+        const stmt = {
+          bind(...xs) { writes.push({ sql, xs }); return stmt; },
+          async run() { return { success: true, meta: { changes: 1 } }; },
+          async first() { return null; }, // 去重查：还没提过
+          async all() {
+            if (/NOT IN \(SELECT doc_id FROM ai_marker/.test(sql)) return { results: [] }; // digest 池空 → 走 else/micro
+            if (/canonical=1/.test(sql) && /LIMIT 3/.test(sql)) return { results: microDocs };
+            if (/instr\(content/.test(sql)) return { results: [] }; // 叙事取文空
+            return { results: [] };
+          }
+        };
+        return stmt;
+      }
+    };
+    const callModel = async (b) => {
+      const sys = String((b.messages && b.messages[0] && b.messages[0].content) || "");
+      if (/关键事实/.test(sys)) return { ok: true, provider: "modelscope", text: "他出生在山东济南" };
+      return { ok: true, provider: "modelscope", text: "[]" }; // 其余派生段安静
+    };
+    await spendRemainder(cookieEnv({ KV, DB }), NIGHT, {
+      force: true, balance: 300, reserve: 0, subreqCap: 4000, callModel
+    });
+    const ins = writes.filter((w) => /INSERT INTO pinned_proposal/.test(w.sql));
+    assert.ok(ins.length >= 1, "micro 摘要应投一条 pinned_proposal 候选");
+    const w = ins[0];
+    assert.ok(String(w.sql).includes("'pending'"), "候选必须 pending，不自动生效");
+    assert.equal(w.xs[0], "digest|D-CANON-1", "fact_key 带 doc_id 去重、可回溯");
+    assert.equal(w.xs[1], "他出生在山东济南", "value 是那句关键事实");
+    assert.ok(JSON.parse(w.xs[2]).some((e) => e.doc_id === "D-CANON-1"), "evidence 带 doc_id");
+    assert.ok(!writes.some((x) => /UPDATE pinned_proposal SET status|INSERT INTO pinned_facts/.test(x.sql)), "确认权只在人");
+  });
+
   console.log("modelscope-daily: " + n + " 项通过");
 } finally {}

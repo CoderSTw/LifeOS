@@ -1,7 +1,7 @@
 // 每日免费额度批处理：用假 DB / 假 KV 跑通「记录任务行 + 读视图」的链路。
 // 不连生产、不调模型（无 AI 配置时 callModel 会自然降级，job 记为 skipped/partial）。
 import assert from "node:assert/strict";
-import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget, nextCursor, cursorValue, parseCursor, RESUME_MAX, parseJsonArray, NARRATIVE_SYSTEM } from "../src/daily-batch.js";
+import { runDailyBatch, dailyOverview, INTENT_SAMPLES, trackBudget, nextCursor, cursorValue, parseCursor, RESUME_MAX, parseJsonArray, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, deriveNarrativeTopics } from "../src/daily-batch.js";
 
 let n = 0, bad = 0;
 const t = (name, fn) => Promise.resolve().then(fn).then(
@@ -342,6 +342,23 @@ await t("完整数组照常解析，混杂坏对象不影响好对象", async ()
 await t("叙事提示词明确允许表格单元格作 quote（否则人物条目 quote 全空）", async () => {
   assert.ok(NARRATIVE_SYSTEM.includes("表格"), "提示词要说明表格行也能摘 quote");
   assert.ok(NARRATIVE_SYSTEM.includes("quote 留空"), "要明确禁止把 quote 留空，这是人物层为 0 的直接触发点");
+});
+
+await t("P0-A：叙事主题表从 6 扩到 24-40，老主题在前保证游标平滑", async () => {
+  assert.ok(NARRATIVE_TOPICS.length >= 24 && NARRATIVE_TOPICS.length <= 40,
+    "主题数应在 24-40，实际 " + NARRATIVE_TOPICS.length);
+  assert.deepEqual(NARRATIVE_TOPICS.slice(0, 6), ["竹笛", "赵鑫", "金色港湾", "大二", "买房", "王齐铭"],
+    "老 6 个主题必须在前，游标停在 i=6 时才能自然续到新维度");
+  assert.equal(new Set(NARRATIVE_TOPICS).size, NARRATIVE_TOPICS.length, "主题不能重复");
+});
+
+await t("P0-A：主题覆盖此前空白的听歌/恋爱/学习维度，且都非空词", async () => {
+  const s = new Set(NARRATIVE_TOPICS);
+  assert.ok(["周杰伦", "MP3", "耳机"].some((w) => s.has(w)), "听歌维度应有代表词");
+  assert.ok(["暗恋", "女朋友", "分手"].some((w) => s.has(w)), "恋爱维度应有代表词");
+  assert.ok(["高考", "艺考", "考研"].some((w) => s.has(w)), "学习维度应有代表词");
+  assert.ok(NARRATIVE_TOPICS.every((w) => typeof w === "string" && w.trim().length > 0), "不得有空主题");
+  assert.deepEqual(deriveNarrativeTopics(), NARRATIVE_TOPICS, "派生函数应稳定可复现");
 });
 
 console.log("daily-batch: " + n + " 项通过");

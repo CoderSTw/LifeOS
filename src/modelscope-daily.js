@@ -22,6 +22,7 @@
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
 import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
+import { chewMemoirChunk } from "./memoir-chew.js";
 import { classifyIntent } from "./intent.js";
 
 const MS_BASE = "https://www.modelscope.cn";
@@ -784,6 +785,31 @@ async function drainDerived(env, now, day, ctx) {
     out.stages.intent_ms = { acc, tested, total, model_n: modelN, complete, from_cursor: startAt - ranThisRound, ran: ranThisRound };
   }
 
+  // ⑤b P0-B 回忆通读式咀嚼：每轮取 1 片未嚼的 L0 原文全文送模型，逐片推进到 100% 覆盖。
+  //    放在所有核心派生段之后、用 narrState 的独立子请求账本（不扣魔粒），
+  //    这样预算紧张的轮次核心段先跑够，通读只用剩余额度，绝不饿死意图段/体检段
+  //    （测试④"样本游标跨轮"对子请求数极敏感，插在它之前会把它卡在 0/20）。
+  //    chunk 的 pending→done 自带游标，重启/换日从第一片 pending 继续，天然幂等；
+  //    表不存在（migration 未上线）时整段静默跳过，不影响生产其它功能。
+  if (env.DB && env.DB.prepare && !out.halted && narrCan(4, true) && can(4)) {
+    let chunk = null;
+    try {
+      bump(1);
+      const cr = await env.DB.prepare(
+        "SELECT chunk_id, doc_id, batch_id, seq, char_start, char_end, body FROM lifeos_memoir_chunk " +
+        "WHERE status='pending' ORDER BY doc_id, seq LIMIT 1"
+      ).all();
+      chunk = ((cr && cr.results) || [])[0] || null;
+    } catch {}
+    if (chunk) {
+      const cst = await chewMemoirChunk(env, chunk, { doCall, shaHex, at, chain: NARRATIVE_MODEL_CHAIN });
+      narrBump(6); // 一片最多 2 次模型调用 + 至多 8 条入库，按 6 计量保守封顶
+      out.marked += cst.persons + cst.events;
+      out.stages.memoir_chunk = cst;
+    } else {
+      out.stages.memoir_chunk = { pool: 0, note: "无 pending 片（未建表或已啃完）" };
+    }
+  }
 
   return out;
 }
@@ -905,8 +931,12 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
     marked = d.marked;
     stages = d.stages;
     // 魔搭长抽取不行，但短摘要实测 7.8s 成功（2026-11-21 九通道压测）。
-    // 摘要池空了也别让魔粒空转过期：给最近几篇 canonical 文档补一句"关键事实"，只进 KV 不写业务表。
-    let microMade = 0, microPool = 0;
+    // 摘要池空了也别让魔粒空转过期：给最近几篇 canonical 文档补一句"关键事实"。
+    // P0-C（2026-11-22）：以前这句只写 KV 就丢（"嚼了没咽下去"），现在同时投一份进
+    // pinned_proposal(pending)——进档案、可被检索/问答引用、能被他点采纳或驳回。
+    // 红线：fact_key 带 doc_id 去重（同一份文档只提一次），status=pending 绝不自动生效，
+    // evidence_json 记 doc_id/title 让出处可回溯，垃圾短句走 junkVerdict 先筛。
+    let microMade = 0, microPool = 0, microProposed = 0;
     if (env.DB && env.DB.prepare && canSpend(s, 4)) {
       try {
         bump(1);
@@ -927,10 +957,30 @@ export async function spendRemainder(env, now = Date.now(), opts = {}) {
           s.calls++; s.balance -= 1;
           const line = String(r.text || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").slice(0, 80);
           if (line && env.KV) { try { bump(1); await env.KV.put("dq:ms:micro:" + day + ":" + x.doc_id, line, { expirationTtl: 604800 }); microMade++; } catch {} }
+          // P0-C：咽回档案。摘要是模型概括、不是逐字 quote，所以只进 pending 候选池，
+          // 由本人在确认卡上拍板；evidence 带 doc_id/title 保证可回溯来源。
+          if (line && env.DB && env.DB.prepare && !junkVerdict(line)) {
+            const key = "digest|" + x.doc_id;
+            try {
+              bump(1);
+              const seen = await env.DB.prepare(
+                "SELECT id FROM pinned_proposal WHERE fact_key=?1 LIMIT 1"
+              ).bind(key).first();
+              if (!seen) {
+                bump(1);
+                const ev = JSON.stringify([{ doc_id: x.doc_id, title: x.title || "", source: "micro_digest", line }]);
+                await env.DB.prepare(
+                  "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) " +
+                  "VALUES (?1,?2,?3,1,'pending',?4)"
+                ).bind(key, line, ev, new Date(now).toISOString()).run();
+                microProposed++;
+              }
+            } catch {}
+          }
         }
       } catch {}
     }
-    if (microPool) stages.micro_digest = { pool: microPool, made: microMade };
+    if (microPool) stages.micro_digest = { pool: microPool, made: microMade, proposed: microProposed };
     noWork = !d.halted && s.calls === 0;
   }
   if (opts.balance === undefined) bump(1);

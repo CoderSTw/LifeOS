@@ -18,6 +18,7 @@ import { extractFactFree } from "./records.js";
 import { classifyIntent } from "./intent.js";
 import { buildDailySynthesis } from "./synthesis.js";
 import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
+import { RECALL_DIMS, LIFE_STAGES } from "./recall-gaps.js";
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
@@ -590,7 +591,44 @@ export function junkVerdict(value) {
 // 而一页小抄里 0 条、lifeos_person 0 行 —— 他自己的事在最值钱的那层是空的，
 // 反倒是 436 条"谁负责发学员手册"在排队。这也是唯一能把每天 250 粒真花出去的方向。
 // 主题表只留一份：夜间榨干与手机端说明都读这里。
-export const NARRATIVE_TOPICS = ["竹笛", "赵鑫", "金色港湾", "大二", "买房", "王齐铭"];
+//
+// P0-A（2026-11-22）：从硬编码 6 个词扩到 24–40 个，且来源可追溯——直接派生自
+// recall-gaps.js 的 RECALL_DIMS（8 维度：听歌/恋爱/学习/爱好/朋友/家庭/钱工作/旅行）
+// 与 LIFE_STAGES（8 个人生阶段）。这样"啃什么"不再是拍脑袋，而是查漏矩阵认为该补的维度。
+//
+// 为什么不是"阶段×维度"直接拼成一个串：夜间取文是 content LIKE '%主题%'，
+// 拼成"大学听歌"永远命不中正文。正确做法是把两个矩阵里所有高信号词摊平成主题集合，
+// 每个词都能单独 LIKE 命中；覆盖度由"每维度 N 个词 + 每阶段锚点词"保证。
+//
+// 顺序约束：老 6 个词必须在前。游标现在大概率停在 i=6（旧 6 主题已啃完），
+// 这样新代码上线后从 i=6 自然续到第一个新维度，不会回头重嚼、也不会漏。
+const NARRATIVE_LEGACY_SEEDS = ["竹笛", "赵鑫", "金色港湾", "大二", "买房", "王齐铭"];
+const NARRATIVE_DIM_PRIMARY_COUNT = 3;   // 每维度取前 3 个高信号 pat（8 维 × 3 = 24）
+// 阶段锚点专名，来源为 LIFE_STAGES[i].cue 里点名的地点/时期；纯阶段名另取（见下）。
+const NARRATIVE_STAGE_ANCHORS = ["六中", "江南大学", "疫情"];
+
+export function deriveNarrativeTopics() {
+  const out = [];
+  const seen = new Set();
+  const add = (w) => {
+    const s = String(w == null ? "" : w).trim();
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  };
+  // 老的先放，保证游标从旧主题平滑续到新主题
+  for (const s of NARRATIVE_LEGACY_SEEDS) add(s);
+  // 8 个维度各取前 3 个关键词：这些正是以前浅嚼从没覆盖的"空白维度"
+  for (const d of RECALL_DIMS) {
+    for (const p of (Array.isArray(d.pats) ? d.pats : []).slice(0, NARRATIVE_DIM_PRIMARY_COUNT)) add(p);
+  }
+  // 8 个人生阶段：只取纯中文阶段名（"2020—2022"这类带数字/破折号的 LIKE 命中率低）
+  for (const st of LIFE_STAGES) {
+    const n = String(st.name || "");
+    if (/^[\u4e00-\u9fa5]{2,4}$/.test(n)) add(n);
+  }
+  for (const a of NARRATIVE_STAGE_ANCHORS) add(a);
+  return out.slice(0, 40); // 验收点要求 24–40；上限 40 防止游标一轮太长
+}
+export const NARRATIVE_TOPICS = deriveNarrativeTopics();
 
 // 叙事段的取文优先级。2026-11-19 在生产只读验出来的：原先按 updated DESC 取 4 篇，
 // 「竹笛」捞到的全是 Google分析/YOUTUBE_ANALYSIS 这类偶然提及，

@@ -7434,6 +7434,15 @@ async function handleRequest(request, env, requestId) {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobilePage();
     }
+    // ---- 电脑版入口（2026-11-22 Owner 定）：根路径就是同一份页面，不复制代码 ----
+    // 「改哪个都同步」的唯一实现方式：手机版与电脑版共享同一 HTML/JS/API 路由（/m/api/*），
+    // 唯一区别由页面里的 URL 判定：pathname 是 / → 姿态锁死 wide（iPhone Duo 横屏展开双栏），
+    // /m → 跟随设备（外屏 cover / 内屏横 wide）。桌面浏览器窗口再小也保持 wide 结构。
+    // 鉴权沿用手机访问密钥：首次进页面在设置里输一次，localStorage 记住。
+    if (path === "/" || path === "/index.html") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return mobilePage();
+    }
     // 构建号：公开端点，供页面自愈比对（不含任何敏感信息）
     if (path === "/m/version") {
       if (method !== "GET") return err("method_not_allowed", 405);

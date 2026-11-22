@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-22T13:18:14Z";
+export const MOBILE_BUILD = "2026-11-22T16:10:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -465,12 +465,28 @@ body.posture-wide .tpage{
 body.posture-wide .tpage .tpage-top,body.posture-wide .tpage .tpage-scroll{opacity:1;transform:none}
 body.posture-wide .tpage-h{display:flex}
 body.posture-wide .tpage-scroll{padding-bottom:calc(16px + var(--safe-b))}
-/* 设置：横屏下不再是常驻栏，回到可开可关的浮层抽屉 */
+/* 设置：横屏下不再是常驻栏，回到可开可关的浮层抽屉。
+   2026-11-22 真机反馈修正：原来从左侧滑入，正好把常驻的「今天」列整个盖住；
+   而 wide 下右侧操作轨（含今天钮）是隐藏的——抽屉一开，「今天」就既看不见也点不到。
+   改为右侧滑入：今天列永远露着，设置与对话列共用右侧空间。 */
 body.posture-wide .drawer.left{
-  transform:translateX(-102%);width:var(--set-w);max-width:360px;z-index:60;
-  border-right:1px solid var(--line);box-shadow:0 12px 40px rgba(20,22,28,.18);
+  left:auto;right:0;transform:translateX(102%);width:var(--set-w);max-width:360px;z-index:60;
+  border-left:1px solid var(--line);border-right:none;box-shadow:-12px 0 40px rgba(20,22,28,.18);
 }
 body.posture-wide .drawer.left.on{transform:translateX(0)}
+/* 横屏「今天」入口：今天列虽常驻，仍给一个明确可点的入口（关抽屉 + 今天列滚回顶部）。
+   wide 下操作轨整条隐藏，没有它用户会卡在"今天在哪"——这是 2026-11-22 反馈的原话。
+   放对话列左缘（贴着今天列）：设置抽屉在右侧滑入时也不会盖住它。 */
+.wide-today{
+  display:none;position:absolute;top:calc(env(safe-area-inset-top,0px) + 8px);left:12px;z-index:12;
+  align-items:center;gap:5px;height:30px;padding:0 11px;border-radius:999px;
+  background:var(--card);border:1px solid var(--line);color:var(--ink2);
+  font-size:12.5px;font-weight:500;
+}
+.wide-today:active{background:var(--soft)}
+body.posture-wide .wide-today{display:inline-flex}
+@keyframes wideFlash{0%{box-shadow:inset 0 0 0 2px rgba(77,107,254,0)}30%{box-shadow:inset 0 0 0 2px rgba(77,107,254,.55)}100%{box-shadow:inset 0 0 0 2px rgba(77,107,254,0)}}
+.wide-flash{animation:wideFlash .7s ease}
 /* 横屏开设置：右栏不缩放不虚化（scale/blur 是外屏推入专用），否则 fixed 今天列会被祖先 transform 拽偏 */
 body.posture-wide.set-open #app,body.posture-wide.sess-open #app{transform:none!important;filter:none!important}
 body.posture-wide .main-col{max-width:760px;margin:0 auto}
@@ -1164,6 +1180,20 @@ html{interpolate-size:allow-keywords}
 }
 .composer.ai-on .ai-hint{display:inline}
 .composer.ai-on .send{box-shadow:0 0 0 3px rgba(77,107,254,.16)}
+/* 回忆模式（2026-11-22 Owner 定浅黄）：与详答互斥的第三个开关。
+   ON 用琥珀实心 + composer 光晕换黄；hint 说明"逐字进原版、AI 不动原文"，让输入有方向感。 */
+.memo-toggle[aria-pressed="true"]{background:var(--yellow);border-color:var(--yellow);color:#fff;font-weight:var(--fw-strong)}
+.memo-hint{
+  display:none;flex:0 0 auto;align-self:center;white-space:nowrap;
+  font-size:11.5px;color:var(--yellow);font-weight:var(--fw-strong);letter-spacing:.02em;
+}
+.composer.memo-on .memo-hint{display:inline}
+.composer.memo-on .send{box-shadow:0 0 0 3px rgba(216,150,20,.18)}
+/* 原版查看弹窗里的正文块：保留逐字换行，别当富文本洗 */
+.memo-doc{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.65;color:var(--ink);
+  background:var(--card2,#faf8f2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+  max-height:52vh;overflow:auto}
+.memo-doc .seg{display:block;color:var(--yellow);font-weight:var(--fw-strong);margin-top:10px}
 .send{width:32px;height:32px;margin-bottom:1px}
 /* 三键改成玻璃按钮：浮在内容之上，blur 才看得见；输入条保持实色胶囊，底部不出现两层色调接缝 */
 .rail-btn{
@@ -1200,7 +1230,7 @@ dialog.ev-dialog::backdrop{
 </style>
 </head>
 <body>
-<script type="text/javascript">(function(){try{var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
+<script type="text/javascript">(function(){try{if(location.pathname==='/'||location.pathname==='/index.html'){document.body.classList.add('posture-wide');return;}var w=window.innerWidth||document.documentElement.clientWidth||0;var h=window.innerHeight||1;if(w>=700&&w>h){document.body.classList.add('posture-wide');return;}document.body.classList.add('posture-cover');}catch(e){}})();</script>
 
 <div class="edge-tint edge-tint-r" aria-hidden="true"></div>
 <div class="edge-tint edge-tint-b" aria-hidden="true"></div>
@@ -1209,13 +1239,22 @@ dialog.ev-dialog::backdrop{
 <div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
 
+<button id="wideToday" class="wide-today" type="button" aria-label="回到今天" title="回到今天页">
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
+  今天
+</button>
+<button id="wideSess" class="wide-today" style="left:92px" type="button" aria-label="对话记录" title="对话记录">
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+  记录
+</button>
+
 <main id="chat" class="chat">
   <div id="empty" class="empty">
     <svg class="brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
       <path d="M115 47A50 50 0 1 0 139 99" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
       <circle cx="135" cy="69" r="10" fill="currentColor"/>
     </svg>
-    <p class="t">欢迎回来，你的云端大脑已就绪。</p>
+    <p class="t">一段新对话。说一句，或问一句；点亮「回忆」，口述会逐字存进原版回忆录。</p>
     <button id="emptyGuide" class="link" type="button">第一次用？看使用说明 →</button>
   </div>
 </main>
@@ -1229,6 +1268,8 @@ dialog.ev-dialog::backdrop{
   </div>
   <div class="composer" id="composer">
     <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
+    <button id="memoToggle" class="ai-toggle memo-toggle" type="button" aria-pressed="false" aria-label="回忆模式开关">回忆</button>
+    <span id="memoHint" class="memo-hint" aria-hidden="true">逐字存入原版回忆录</span>
     <span id="aiHint" class="ai-hint" aria-hidden="true">联网长答</span>
     <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
     <button id="send" class="send" type="button" aria-label="发送">
@@ -1457,6 +1498,16 @@ dialog.ev-dialog::backdrop{
         </details>
       </div>
       <div id="factList"></div>
+    </div>
+  </div>
+</div>
+
+<div id="memoModal" class="modal" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-h"><span>口述回忆录 · 原版</span><span class="mh-actions"><button id="memoExport" class="mini-btn" type="button">导出 .md</button><button id="memoClose" class="icon" type="button" aria-label="关闭">✕</button></span></div>
+    <div class="modal-body">
+      <div class="fact-intro" id="memoMeta">这是你在「回忆模式」里说过的话的逐字原版。AI 只从这里衍生候选，不改这里一个字。</div>
+      <div id="memoDoc" class="memo-doc">加载中…</div>
     </div>
   </div>
 </div>
@@ -1814,13 +1865,16 @@ dialog.ev-dialog::backdrop{
   var MASK_MODULE = { intimate: 'intimate', bazi: 'bazi', socratic: 'socratic', analyst: 'socratic' };
   var CHAT_STORE = 'lifeos_chat_v1';
   var AI_MODE_STORE = 'lifeos_ai_mode_v1';
+  var MEMO_MODE_STORE = 'lifeos_memo_mode_v1';
   var chatHistory = [];
-  try { chatHistory = JSON.parse(localStorage.getItem(CHAT_STORE) || '[]') || []; } catch (e) { chatHistory = []; }
-  if (!Array.isArray(chatHistory)) chatHistory = [];
+  // 2026-11-22 启动即空白新会话：不再从 localStorage 读回上次对话。
+  // 旧键 lifeos_chat_v1 仍会被 saveChat 当"当前会话镜像"写入（从历史会话点开时的
+  // 渲染缓存路径不变），但冷启动一律当新会话——旧内容去「对话记录」里找。
 
   var $ = function (id) { return document.getElementById(id); };
   var chat = $('chat'), empty = $('empty'), input = $('input'), sendBtn = $('send');
   var aiToggleBtn = $('aiToggle');
+  var memoToggleBtn = $('memoToggle');
   var taskList = $('taskList'), scrim = $('scrim');
   var taskDrawer = $('taskDrawer'), setDrawer = $('setDrawer');
   var sessDrawer = $('sessDrawer'), sessList = $('sessList');
@@ -1833,6 +1887,7 @@ dialog.ev-dialog::backdrop{
   var modelPref = 'auto';
   var maskPref = 'default';
   var aiMode = false;
+  var memoMode = false;
   var busy = false;
   // 跨设备会话号：本机第一次打开时生成，之后换手机 / 电脑都用它把聊天拉回来。
   var sessionId = '';
@@ -1841,6 +1896,9 @@ dialog.ev-dialog::backdrop{
   try { modelPref = localStorage.getItem(MODEL_STORE) || 'auto'; } catch (e) {}
   try { maskPref = localStorage.getItem(MASK_STORE) || 'default'; } catch (e) {}
   try { aiMode = localStorage.getItem(AI_MODE_STORE) === '1'; } catch (e) {}
+  try { memoMode = localStorage.getItem(MEMO_MODE_STORE) === '1'; } catch (e) {}
+  // 详答与回忆互斥（回忆优先级高）：老 localStorage 里两个都为 1 时不能双开。
+  if (memoMode) aiMode = false;
   try { sessionId = localStorage.getItem(SESSION_STORE) || ''; } catch (e) {}
   if (!sessionId) {
     sessionId = 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1973,6 +2031,30 @@ dialog.ev-dialog::backdrop{
   $('taskClose').addEventListener('click', closeDrawers);
   $('sessClose').addEventListener('click', closeDrawers);
   $('wideSet').addEventListener('click', function () { openDrawer(setDrawer); });
+  // 横屏「今天」钮：收起所有抽屉/面板 → 今天列滚回顶部 → 整列闪一下蓝光，
+  // 让人一眼确认"这就是今天页"。今天列常驻时它的作用就是定位与确认。
+  $('wideToday').addEventListener('click', function () {
+    closeDrawers();
+    var tp = $('tpage');
+    if (tp) {
+      tp.classList.add('on');
+      tp.setAttribute('aria-hidden', 'false');
+      var sc = tp.querySelector('.tpage-scroll');
+      if (sc) sc.scrollTop = 0;
+      tp.classList.remove('wide-flash');
+      void tp.offsetWidth;
+      tp.classList.add('wide-flash');
+      setTimeout(function () { tp.classList.remove('wide-flash'); }, 760);
+    }
+    try { if (typeof tLoad === 'function') tLoad(); } catch (e) {}
+  });
+  // 横屏「记录」钮：对话记录抽屉入口（wide 下手势禁用，没有它就翻不到历史会话）。
+  $('wideSess').addEventListener('click', function () {
+    closeDrawers();
+    openDrawer(sessDrawer);
+    sessList.dataset.loaded = '';
+    loadSessList();
+  });
   $('setClose').addEventListener('click', closeDrawers);
   // 兜底：iOS 对透明 scrim 的命中偶发失灵，点在任何「已打开的抽屉」之外就关闭。
   // 用 click 的坐标判定，不依赖 scrim 是否被命中；点抽屉内部（含列表项/按钮）不受影响。
@@ -2006,6 +2088,12 @@ dialog.ev-dialog::backdrop{
     return (window.innerWidth || 1) / (window.innerHeight || 1);
   }
   function posture() {
+    // 电脑版（根路径，2026-11-22 Owner 定）：无论窗口多大都锁横屏双栏。
+    // 首帧脚本已按 URL 加过 posture-wide，这里必须同口径，否则 resize 一触发就被几何判定打回 cover。
+    try {
+      var pn = location.pathname;
+      if (pn === '/' || pn === '/index.html') return 'wide';
+    } catch (e) {}
     var w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
     var h = window.innerHeight || 1;
     // 内屏横 / 大窗：横屏且够宽 → 独立宽栏（后续单独调）
@@ -2079,8 +2167,8 @@ dialog.ev-dialog::backdrop{
     function width() { return Math.min(window.innerWidth * 0.78, 300); }
     // 每个抽屉的开合方向：+1 = 右滑开（左缘），-1 = 左滑开（右缘）
     function signFor(d) {
-      if (d === sessDrawer) return 1;                       // 对话：固定左缘右滑
-      return posture() === 'cover' ? -1 : 1;                 // 设置：随姿态（原样）
+      if (d === sessDrawer) return 1;   // 对话：固定左缘右滑
+      return -1;                        // 设置：右缘左滑（cover 现状 + wide 新改右入，一致）
     }
     function openClass(d) { return d === sessDrawer ? 'sess-open' : 'set-open'; }
     function isOpen(d) { return document.body.classList.contains(openClass(d)); }
@@ -2204,14 +2292,48 @@ dialog.ev-dialog::backdrop{
     var composer = $('composer');
     if (composer) composer.classList.toggle('ai-on', aiMode);
   }
+  // 回忆模式开关（2026-11-22）：与 AI 详答互斥。ON 时输入不再进对话/检索，
+  // 而是逐字追加进「lifeos 口述回忆录.md」原版（memoir/say），回执只报段数与字数。
+  function renderMemoToggle() {
+    if (!memoToggleBtn) return;
+    memoToggleBtn.setAttribute('aria-pressed', memoMode ? 'true' : 'false');
+    memoToggleBtn.textContent = memoMode ? '回忆 · 开' : '回忆';
+    var composer = $('composer');
+    if (composer) composer.classList.toggle('memo-on', memoMode);
+    if (aiToggleBtn) {
+      aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
+      aiToggleBtn.textContent = aiMode ? 'AI 详答 · 开' : 'AI 详答';
+      if (composer) composer.classList.toggle('ai-on', aiMode);
+    }
+    input.placeholder = memoMode ? '想到哪写到哪，原话存进回忆录原版…'
+      : (aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…');
+  }
+  if (memoToggleBtn) {
+    memoToggleBtn.addEventListener('click', function () {
+      memoMode = !memoMode;
+      if (memoMode) aiMode = false;   // 互斥：进回忆就退出详答
+      try {
+        localStorage.setItem(MEMO_MODE_STORE, memoMode ? '1' : '0');
+        localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
+      } catch (e) {}
+      renderMemoToggle();
+      try { input.focus(); } catch (e) {}
+    });
+  }
   if (aiToggleBtn) {
     aiToggleBtn.addEventListener('click', function () {
       aiMode = !aiMode;
-      try { localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0'); } catch (e) {}
+      if (aiMode) memoMode = false;   // 互斥：进详答就退出回忆
+      try {
+        localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
+        localStorage.setItem(MEMO_MODE_STORE, memoMode ? '1' : '0');
+      } catch (e) {}
       renderAiToggle();
+      renderMemoToggle();
     });
   }
   renderAiToggle();
+  renderMemoToggle();
 
   // ---------- 底部面板（AI 模式 / ＋ 共用一套开合） ----------
   // sheetScrim / openSheet 已在顶部 DOM 引用区初始化，此处只定义开合逻辑。
@@ -2252,6 +2374,9 @@ dialog.ev-dialog::backdrop{
     }));
     body.appendChild(sheetRow('一页小抄', '改一条核心事实，回答立刻跟着变', function () {
       openFactsModal();
+    }));
+    body.appendChild(sheetRow('回忆录原版', '你口述过的每一段，逐字累积的源头文件', function () {
+      openMemoModal();
     }));
     showSheet($('plusSheet'));
   }
@@ -2640,6 +2765,30 @@ dialog.ev-dialog::backdrop{
     var text = typeof textOverride === 'string' && textOverride ? textOverride : (input.value || '').trim();
     if (!text) return;
     if (!activeKey) { openDrawer(setDrawer); setConn('请先输入访问密钥'); return; }
+
+    // 回忆模式独立通道（2026-11-22）：不进对话、不动模型，逐字追加进云端原版回忆录。
+    // 回执只报"第 N 段 · 共 X 字"，让用户知道每段话去了哪、累积成了什么。
+    if (memoMode) {
+      input.value = '';
+      if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) input.style.height = 'auto';
+      syncSend();
+      addUser(text);
+      setBusy(true);
+      kit('memoir/say', { method: 'POST', body: JSON.stringify({ text: text }) }).then(function (d) {
+        setBusy(false);
+        if (d && d.ok) {
+          addNote('已存入原版回忆录 · 第 ' + d.seg_n + ' 段 · 本篇 ' + d.chars + ' 字 · 累计 ' + d.total_chars + ' 字');
+          try { localStorage.setItem('lifeos_memoir_stats', JSON.stringify({ segs: d.seg_n, chars: d.total_chars })); } catch (e) {}
+        } else {
+          addNote('没存上：' + ((d && (d.error || d.code)) || '未知错误') + '——再点一次发送即可重试。');
+        }
+      }).catch(function () {
+        setBusy(false);
+        addNote('没存上（网络），这段话还在输入框里，可以再发。');
+        try { input.value = text; } catch (e) {}
+      });
+      return;
+    }
 
     // 带最近对话给服务端：只用于理解指代和延续语气，不当档案证据。
     // 普通模式 8 轮 × 1200 字（原样）；AI 详答 12 轮 × 4000 字（后端已放宽）。
@@ -3543,6 +3692,58 @@ dialog.ev-dialog::backdrop{
     $('factsModal').setAttribute('aria-hidden', 'false');
     loadFacts();
   }
+
+  // ---------- 回忆录原版查看 / 导出 ----------
+  var memoRaw = '';
+  function openMemoModal() {
+    $('memoModal').classList.add('on');
+    $('memoModal').setAttribute('aria-hidden', 'false');
+    $('memoDoc').textContent = '加载中…';
+    kit('memoir/original').then(function (d) {
+      if (!d || !d.ok) { $('memoDoc').textContent = '加载失败，稍后再试。'; return; }
+      if (!d.exists) {
+        $('memoDoc').textContent = '还没有内容。打开输入框上方的「回忆」开关，说第一段经历就会存到这里。';
+        $('memoMeta').textContent = '这是你在「回忆模式」里说过的话的逐字原版。当前为空。';
+        return;
+      }
+      memoRaw = d.content || '';
+      // 头部说明块 + 每段 [口述·…·第N段] 标头单独着色渲染，正文逐字保留换行。
+      var box = $('memoDoc');
+      box.textContent = '';
+      var intro = document.createElement('div');
+      intro.style.cssText = 'color:var(--ink3);margin-bottom:8px';
+      intro.textContent = '共 ' + d.segs + ' 段 · 正文 ' + d.chars + ' 字 · 更新于 ' + (d.updated_at || '');
+      box.appendChild(intro);
+      var parts = memoRaw.split(/\n\n(\[口述·[^\]]+\])\n/);
+      // parts: [头部, 标头1, 正文1, 标头2, 正文2, ...]
+      for (var i = 1; i < parts.length; i += 2) {
+        var sh = el('span', 'seg', parts[i]);
+        box.appendChild(sh);
+        var bodyNode = document.createElement('span');
+        bodyNode.textContent = parts[i + 1] || '';
+        box.appendChild(bodyNode);
+      }
+      $('memoMeta').textContent = '这是你在「回忆模式」里说过的话的逐字原版。AI 只从这里衍生候选，不改这里一个字。';
+    }).catch(function () { $('memoDoc').textContent = '加载失败，稍后再试。'; });
+  }
+  function closeMemoModal() {
+    $('memoModal').classList.remove('on');
+    $('memoModal').setAttribute('aria-hidden', 'true');
+  }
+  if ($('memoClose')) $('memoClose').addEventListener('click', closeMemoModal);
+  if ($('memoModal')) $('memoModal').addEventListener('click', function (e) { if (e.target === this) closeMemoModal(); });
+  if ($('memoExport')) $('memoExport').addEventListener('click', function () {
+    if (!memoRaw) { setConn('原版还是空的，先说一段再导出'); return; }
+    try {
+      var blob = new Blob([memoRaw], { type: 'text/markdown;charset=utf-8' });
+      var link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'lifeos 口述回忆录.md';
+      document.body.appendChild(link); link.click();
+      setTimeout(function () { URL.revokeObjectURL(link.href); link.remove(); }, 500);
+      setConn('已导出 lifeos 口述回忆录.md');
+    } catch (e) { setConn('导出失败：' + (e && e.message || '浏览器不支持')); }
+  });
   // 历史 = 可以退回的版本列表（Zep/Graphiti 的时序事实）。
   // 原来只把账本打给人看，改错了只能重打一遍；现在每一版配一个「回滚」。
   function openFactHistory(f) {
@@ -5127,37 +5328,18 @@ dialog.ev-dialog::backdrop{
   setTimeout(showWeekly, 600);
   // 云端「界面编排」已停用：面板顺序改成写死在页面里，不再从 KV 拉配置重排（也就不再产 ui_change 卡）。
 
-  // ---------- 恢复上次对话（本机） ----------
-  if (chatHistory.length) {
-    hideEmpty();
-    chatHistory.forEach(function (m) {
-      if (!m) return;
-      if (m.r === 'u') addUser(m.t, true);
-      else if (m.r === 'a') addAi(m.t, null, m.meta || '', true,
-        { understanding: m.und, question: m.uq, cites: m.cites,
-          inboxId: m.inbox || '', savedAt: m.saved || '', docId: m.doc || '',
-          intent: m.rev ? '' : (m.it || ''), recordKind: m.rev ? '' : (m.rk || ''),
-          revoked: !!m.rev });
-    });
-    chat.scrollTop = chat.scrollHeight;
-  }
+  // ---------- 启动即空白新会话（2026-11-22 Owner 定，对齐 DeepSeek App）----------
+  // 以前这里会从 localStorage 恢复上次对话、启动还会 pullSession 从云端拉回来——
+  // 每次打开都是"上次的尾巴"，像没清理过的草稿纸。现在默认永远新会话：
+  //   · 历史不丢：都在左侧「对话记录」里，点开即回看、续写（switchSession）；
+  //   · 不主动清 CHAT_STORE：从历史会话点开时它本来就要写回，冷启动不读它就等于空白；
+  //   · sessionId 照常新生成（见上文 SESSION_STORE 逻辑），旧会话照常可查可续。
+  // 恢复代码整块停用，防止"刷新又跳回上次对话"的反馈再次出现。
+  // （原实现：if (chatHistory.length) { chatHistory.forEach(...) } —— 2026-11-22 停用）
 
-  // ---------- 跨设备会话：本机没有记录时，从云端把上次对话拉回来 ----------
-  function pullSession() {
-    if (chatHistory.length || !activeKey) return;
-    api('/m/api/session/load?session_id=' + encodeURIComponent(sessionId) + '&limit=40', { method: 'GET' })
-      .then(function (d) {
-        var ms = (d && d.messages) || [];
-        if (!ms.length) return;
-        hideEmpty();
-        ms.forEach(function (m) {
-          if (m.r === 'u') addUser(m.t, false);
-          else addNote(m.t);
-        });
-        setConn('已同步云端会话（' + ms.length + ' 条）');
-      })
-      .catch(function () {});
-  }
+  // pullSession 已随"启动即空白新会话"一起停用（2026-11-22）：
+  // 以前本机无记录时还会从云端把上次对话拉回当前屏，现在统一从「对话记录」点开。
+  // （原实现约 14 行 /m/api/session/load 逻辑，git 可查，不留死代码。）
   // 正在删除/已删除的会话 id：pushSession 的任何上传路径都要跳过它们，
   // 否则删除请求返回前的定时器竞态会把旧消息重新写回云端（删了又出现的根因之一）。
   var deletedSids = Object.create(null);
@@ -5211,7 +5393,7 @@ dialog.ev-dialog::backdrop{
     empty = null;
     if (!msgs || !msgs.length) {
       var ep = el('div', 'empty');
-      ep.appendChild(el('p', 't', '这是一段新对话。说一句，或问一句…'));
+      ep.appendChild(el('p', 't', '一段新对话。说一句，或问一句；点亮「回忆」，口述会逐字存进原版回忆录。'));
       chat.appendChild(ep);
       saveChat();   // 必须写空盘：否则删除/新建后 localStorage 仍留旧消息，刷新又被读回来
       return;
@@ -6391,7 +6573,7 @@ dialog.ev-dialog::backdrop{
     connect();
     exLoad();
     tLoad();
-    setTimeout(pullSession, 1200);
+    // 启动即空白新会话：pullSession 已从启动流程移除（2026-11-22），旧对话走「对话记录」。
   } else {
     setConn('未连接，请先输入访问密钥');
     openDrawer(setDrawer);

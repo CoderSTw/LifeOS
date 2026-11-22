@@ -1917,7 +1917,131 @@ export async function bigTasks(env) {
   return { ok: true, tasks: rows, by_status: byStatus };
 }
 
-// 折叠流时间线：年份 + 大事数，点开才展开
+// ---------------------------------------------------------------- 口述回忆录原版（2026-11-22）
+// Owner 定的产品口径：手机端「回忆模式」里输入的每段经历**逐字**追加进一份云端原版档案
+// （lifeos 口述回忆录.md），这份文件是一切衍生物（时间线、画像、事件候选）的源头。
+// 红线与全库一致：
+//   · 原文不可被系统/AI 改写——只做追加，绝不做润色、归纳、重排；AI 抽取走既有
+//     digest/咀嚼链路产出 pending 候选，由他确认才生效；
+//   · canonical=1 + quality_state=verified：他自己口述的一手叙事，天然有检索资格，
+//     并让夜间摘要池（排除账单/微信/system_status/manual）自动把它消化衍生；
+//   · 并发保护用 CAS：读旧内容 → UPDATE ... WHERE content=旧值；失败就重读重试。
+const MEMOIR_ORAL_PATH = "本地库/回忆录/lifeos 口述回忆录.md";
+const MEMOIR_ORAL_LOGICAL = "memoir|oral|original";
+const MEMOIR_ORAL_CAP = 1400 * 1024; // 与上传入口 1.4MB 正文上限同口径，防无限膨胀
+
+function memoirHeader(nseg, chars) {
+  return "# lifeos 口述回忆录（原版）\n\n" +
+    "> 本文件由 LifeOS「回忆模式」逐字累积：你输入的每段经历原样保存在这里，永不改写。\n" +
+    "> 时间线、画像、事件等一切衍生内容都从这份原版消化而来（AI 只出候选，你确认才生效）。\n" +
+    "> 共 " + nseg + " 段 · 正文 " + chars + " 字。最后更新：由每次追加时刷新。\n\n---\n\n";
+}
+
+const MEMOIR_SPLIT = "\n\n---\n\n";
+function memoirBody(content) {
+  const c = String(content || "");
+  const i = c.indexOf(MEMOIR_SPLIT);
+  return i < 0 ? c : c.slice(i + MEMOIR_SPLIT.length);
+}
+function memoirBodyChars(content) {
+  return memoirBody(content).replace(/\[口述·[^\]]+\]\n/g, "").trim().length;
+}
+
+// 统计"你按顺序说的话"里已经有多少段（[口述·日期 时间·第N段] 标头）。
+function parseMemoirSegments(content) {
+  const body = memoirBody(content);
+  const out = [];
+  const re = /\[口述·(\d{4}-\d{2}-\d{2} \d{2}:\d{2})·第(\d+)段\]\n([\s\S]*?)(?=\n\n\[口述·|$)/g;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    out.push({ at: m[1], n: Number(m[2]), text: m[3].trim() });
+  }
+  return out;
+}
+
+// POST memoir/say {text} —— 追加一段口述，返回回执（第 N 段、共 X 字）。
+// 头部（含段数/字数统计）每次整体重建，段与段之间以一个空行分隔——
+// 这样"原版文件"永远是一份干净的、可以按日期衍生的 Markdown。
+export async function memoirSay(env, body) {
+  const text = String(body.text || "").replace(/\r\n/g, "\n").trim();
+  if (!text) return fail("empty_text", 400);
+  if (text.length > 8000) return fail("segment_too_long", 400, { max: 8000 });
+  const at = bjDateTime(nowIso());
+  const cur = await one(env,
+    "SELECT doc_id, content FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
+  let docId;
+  if (!cur) {
+    docId = "doc_" + crypto.randomUUID();
+    const created = nowIso();
+    const content = memoirHeader(1, text.length) + "[口述·" + at + "·第1段]\n" + text + "\n";
+    const bytes = new TextEncoder().encode(content).length;
+    const sha256 = await sha256Text(content);
+    const meta = {
+      logical_key: MEMOIR_ORAL_LOGICAL, layer: "curated", authority: "L1",
+      canonical: 1, quality_state: "verified",
+      batch_id: "oral_memoir_20261122", source_model: "oral_input",
+      supersedes_doc_id: null, meta_note: "口述回忆录原版：逐字累积，系统只追加不改写"
+    };
+    await insertDocumentRow(env, {
+      doc_id: docId, path: MEMOIR_ORAL_PATH, title: "lifeos 口述回忆录.md",
+      category: "回忆录", source: "oral_memoir",
+      time_range: at.slice(0, 10), content,
+      body_bytes: bytes, sha256,
+      created, updated: created, created_at: created, updated_at: created,
+      occurred_at: null, recorded_at: created
+    }, meta);
+    return { ok: true, seg_n: 1, chars: text.length, total_chars: text.length, created: true, doc_id: docId };
+  }
+  docId = cur.doc_id;
+  let oldFull = String(cur.content || "");
+  if (oldFull.length + text.length > MEMOIR_ORAL_CAP) {
+    return fail("memoir_full", 413, { limit: MEMOIR_ORAL_CAP });
+  }
+  const segs = parseMemoirSegments(oldFull);
+  const n = segs.length + 1;
+  let next = memoirHeader(n, memoirBodyChars(oldFull) + text.length) +
+    memoirBody(oldFull).replace(/\s+$/, "") + "\n\n[口述·" + at + "·第" + n + "段]\n" + text + "\n";
+  // CAS 写回：内容没被并发请求改动才成功；失败重读重建重试（只他一人用，冲突概率极低）。
+  let saved = false, lastErr = "", finalN = n;
+  for (let tries = 0; tries < 3 && !saved; tries++) {
+    const now2 = nowIso();
+    const bytes = new TextEncoder().encode(next).length;
+    const sha256 = await sha256Text(next);
+    try {
+      const r = await env.DB.prepare(
+        "UPDATE documents SET content=?1, sha256=?2, body_bytes=?3, updated=?4, updated_at=?5 " +
+        "WHERE path=?6 AND content=?7"
+      ).bind(next, sha256, bytes, now2, now2, MEMOIR_ORAL_PATH, oldFull).run();
+      saved = Number((r && r.meta && r.meta.changes) || 0) === 1;
+      if (!saved) lastErr = "cas_miss";
+    } catch (e) { lastErr = String(e).slice(0, 120); }
+    if (saved) break;
+    const fresh = await one(env, "SELECT content FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
+    if (!fresh || !fresh.content) return fail("memoir_row_lost", 500);
+    oldFull = String(fresh.content);
+    finalN = parseMemoirSegments(oldFull).length + 1;
+    next = memoirHeader(finalN, memoirBodyChars(oldFull) + text.length) +
+      memoirBody(oldFull).replace(/\s+$/, "") + "\n\n[口述·" + bjDateTime(nowIso()) + "·第" + finalN + "段]\n" + text + "\n";
+  }
+  if (!saved) return fail("cas_conflict", 409, { note: "并发写入未落，请重试", detail: lastErr });
+  return { ok: true, seg_n: finalN, chars: text.length, total_chars: memoirBodyChars(next), created: false, doc_id: docId };
+}
+
+// GET memoir/original —— 原版全文 + 段数统计（查看面板与导出都吃它）。
+export async function memoirOriginal(env) {
+  const row = await one(env,
+    "SELECT doc_id, content, updated_at FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
+  if (!row || !row.content) return { ok: true, exists: false, content: "", segs: 0, chars: 0 };
+  const segs = parseMemoirSegments(row.content);
+  return {
+    ok: true, exists: true, doc_id: row.doc_id,
+    content: String(row.content).slice(0, 600000),
+    segs: segs.length,
+    chars: memoirBodyChars(row.content),
+    updated_at: row.updated_at
+  };
+}
+  // 折叠流时间线：年份 + 大事数，点开才展开
 export async function timelineYears(env) {
   const docs = await docsOf(env, "时间线", 1);
   const text = docs.length ? String(docs[0].content || "").slice(0, 600000) : "";
@@ -2192,6 +2316,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "relations" && method === "GET") return ok(await relationsList(env, q("status")));
     if (action === "relations/build" && method === "POST") return ok(await buildRelationCandidates(env, { days: Number(body.days) || 7 }));
     if (action === "cross/health-life" && method === "GET") return ok(await healthLifeCross(env));
+    if (action === "memoir/say" && method === "POST") return ok(await memoirSay(env, body));
+    if (action === "memoir/original" && method === "GET") return ok(await memoirOriginal(env));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));

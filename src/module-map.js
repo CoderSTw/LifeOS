@@ -32,6 +32,7 @@ export const MODULE_MAP = [
   { id: "recallFold", label: "回忆录查漏", place: "settings", topic: "recall", primary: true, sources: ["recall/matrix", "gaps"], note: "8 阶段×8 维度的覆盖热力图，与今天的缺口卡(tgapSec)不同：这里看长期历程空白" },
   { id: "lifeCurveFold", label: "历程曲线", place: "settings", topic: "life-curve", primary: true, sources: ["timeline/money", "timeline/relation"], note: "账单/微信按年月聚合的钱与关系曲线，与 timelineFold(事件列表)、recallFold(覆盖矩阵) 是三个不同主题；点柱子下钻 timeline/month 在同一板块内展开，不另立入口" },
   { id: "crossLinkFold", label: "多维联动", place: "settings", topic: "cross-link", primary: true, sources: ["relations", "relations/build", "cross/health-life"], note: "人物×事件×微信×账单 ±7 天邻近匹配候选 + 健康×生活对照；与 lifeCurveFold(曲线) / recallFold(查漏矩阵) 主题不同——这里看跨源关联" },
+  { id: "memoModal", label: "回忆录原版", place: "sheet", topic: "oral-memoir", primary: true, sources: ["memoir/say", "memoir/original"], note: "「回忆模式」逐字累积的口述原版（一份 documents 文档，path=本地库/回忆录/lifeos 口述回忆录.md）；入口在输入框上方浅黄「回忆」开关的＋菜单里。与 recallFold(查漏矩阵，看缺什么) 不同：这里看已经说过的原话，是一切衍生物的源文件" },
   { id: "exportFold", label: "带走我的数据", place: "settings", topic: "export", primary: true, sources: [] },
   { id: "moduleFold", label: "模块开关", place: "settings", topic: "module-switch", primary: true, sources: [] },
   { id: "uiFold", label: "界面编排", place: "settings", topic: "ui-layout", primary: true, sources: [] },

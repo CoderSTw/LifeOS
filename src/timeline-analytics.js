@@ -194,3 +194,75 @@ async function buildRelationCurve(env, person) {
 function topN(obj, n) {
   return Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => ({ key: k, n: v }));
 }
+
+// —————————————————— P3 曲线下钻（2026-11-22）
+// 点某月柱子 → 返回该月的账单/微信 top3 + 事件。口径与两条曲线完全一致（同一套 parse 函数），
+// 保证"曲线说 2026-04 支出 23 万，下钻也能看到是哪些分类"。
+// 红线：只读 documents 正文与 lifeos_event，不调模型、不臆造；关系数据是互动量代理指标，
+// 下钻里只列条目数与话题，不写"感情变好/变差"。
+export function filterBillRowsByMonth(content, ym) {
+  return parseBillRows(content).find((m) => m.ym === ym) || null;
+}
+export function filterWechatRowsByMonth(content, ym, seen) {
+  return parseWechatRows(content, seen).find((m) => m.ym === ym) || null;
+}
+
+export async function timelineMonth(env, ym, force) {
+  if (!/^(19|20)\d{2}-(0[1-9]|1[0-2])$/.test(String(ym || ""))) return { ok: false, error: "bad_ym" };
+  return cached(env, "month:" + ym, force, () => buildTimelineMonth(env, ym));
+}
+
+async function buildTimelineMonth(env, ym) {
+  const out = { ok: true, ym, bills: null, wechat: null, events: [], note: "关系数据是互动量代理指标（条目数），不等于感情亲疏" };
+  if (!env || !env.DB || !env.DB.prepare) return out;
+  // 账单：7 份逐笔，全量不大，按 source 取（与 moneyCurve 同源）
+  try {
+    let income = 0, expense = 0, rows = 0; const byCat = {};
+    for (const src of BILL_SOURCES) {
+      const r = await env.DB.prepare(
+        "SELECT content FROM documents WHERE COALESCE(deleted_at,'')='' AND category='账单' AND source=?1"
+      ).bind(src).all();
+      for (const d of (r && r.results) || []) {
+        const m = filterBillRowsByMonth(d.content, ym);
+        if (!m) continue;
+        income += m.income; expense += m.expense; rows += m.rows;
+        for (const [k, v] of Object.entries(m.byCat || {})) byCat[k] = (byCat[k] || 0) + v;
+      }
+    }
+    if (rows) out.bills = { income: +income.toFixed(2), expense: +expense.toFixed(2), rows, topCat: topN(byCat, 3) };
+  } catch {}
+  // 微信：按 doc_id 分页取（50MB 上限），跨文档共享去重集合（与 relationCurve 同源）
+  try {
+    const seen = new Set(); let self = 0, other = 0, msgs = 0; const dims = {}, tags = {};
+    let after = "", guard = 0;
+    while (guard++ < 100) {
+      const r = await env.DB.prepare(
+        "SELECT doc_id, content FROM documents WHERE COALESCE(deleted_at,'')='' AND category='微信' AND doc_id > ?1 ORDER BY doc_id LIMIT 25"
+      ).bind(after).all();
+      const batch = (r && r.results) || [];
+      if (!batch.length) break;
+      for (const d of batch) {
+        const m = filterWechatRowsByMonth(d.content, ym, seen);
+        if (!m) continue;
+        msgs += m.msgs; self += m.self; other += m.other;
+        for (const [k, v] of Object.entries(m.dims || {})) dims[k] = (dims[k] || 0) + v;
+        for (const [k, v] of Object.entries(m.tags || {})) tags[k] = (tags[k] || 0) + v;
+      }
+      after = batch[batch.length - 1].doc_id;
+      if (batch.length < 25) break;
+    }
+    if (msgs) out.wechat = { msgs, self, other, topDim: topN(dims, 3), topTag: topN(tags, 3) };
+  } catch {}
+  // 事件：lifeos_event 落在该月（date YYYY-MM 或 YYYY-MM-DD）
+  try {
+    const r = await env.DB.prepare(
+      "SELECT event_id, title, date, date_precision, category, notes, review_status FROM lifeos_event " +
+      "WHERE COALESCE(deleted_at,'')='' AND (date LIKE ?1 OR date LIKE ?2) ORDER BY date DESC LIMIT 20"
+    ).bind(ym + "-%", ym).all();
+    out.events = ((r && r.results) || []).map((e) => ({
+      event_id: e.event_id, title: e.title, date: e.date, category: e.category,
+      notes: String(e.notes || "").slice(0, 120), review_status: e.review_status
+    }));
+  } catch {}
+  return out;
+}

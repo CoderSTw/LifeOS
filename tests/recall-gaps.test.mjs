@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncRecallGaps } from "../src/recall-gaps.js";
+import { LIFE_STAGES, RECALL_DIMS, scoreCell, buildMatrix, gapQuestion, syncRecallGaps, recallInsertOrder, RECALL_EASE_ORDER } from "../src/recall-gaps.js";
+import { recallEaseRank } from "../src/lifeos-kit.js";
 
 test("scoreCell：空白/稀薄/合格/丰富 四档边界（只算维度匹配的证据）", () => {
   assert.equal(scoreCell({}).level, "blank");
@@ -82,6 +83,25 @@ test("回答 recall 缺口走「往事」通道（与 timeline 同语义）", ()
   const kit = fs.readFileSync(new URL("../src/lifeos-kit.js", import.meta.url), "utf8");
   assert.match(kit, /g\.kind === "recall"[^\n]*past|recall[^\n]*past/, "recall 回答必须 commitRecord kind=past");
   assert.match(kit, /recall\/matrix/, "kit 必须暴露 recall/matrix");
+});
+
+test("P2：补问题按易答度排序——听歌在前、恋爱在后（不代答，只调顺序）", () => {
+  assert.equal(RECALL_EASE_ORDER[0], "music", "听歌最容易起头");
+  assert.equal(RECALL_EASE_ORDER[RECALL_EASE_ORDER.length - 1], "love", "恋爱/性最难启齿，放最后");
+  const cells = [
+    { stage: "大学", dim: "love" },
+    { stage: "童年", dim: "music" },
+    { stage: "高中", dim: "study" },
+    { stage: "2020—2022", dim: "travel" }
+  ];
+  const order = recallInsertOrder(cells).map((c) => c.dim);
+  assert.deepEqual(order, ["music", "study", "travel", "love"]);
+  // 不改原数组
+  assert.equal(cells[0].dim, "love");
+  // gapsList 侧的读取排序与生成侧一致
+  assert.ok(recallEaseRank({ kind: "recall", domain: "music" }) < recallEaseRank({ kind: "recall", domain: "love" }));
+  assert.equal(recallEaseRank({ kind: "timeline", domain: "music" }), 999, "非 recall 不参与重排");
+  assert.ok(recallEaseRank({ kind: "recall", question: "那几年听谁的歌" }) < recallEaseRank({ kind: "recall", question: "恋爱细节" }), "文本兜底识别");
 });
 
 test("手机端必须有查漏板块并且读 recall/matrix", () => {

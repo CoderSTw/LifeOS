@@ -146,6 +146,15 @@ export function gapQuestion(st, d, ev) {
   return st.name + "（" + win + "）几乎没有「" + d.cn + "」的记录。" + (byDim[d.key] || "补几句那段时间的事？");
 }
 
+// P2（2026-11-22）：补问题的优先级——最容易回答的维度先问（听歌/学习/旅行…），
+// 恋爱/性这类最私密的排最后。每天最多补 8 条，所以顺序直接决定用户先看到什么。
+// 与 lifeos-kit.RECALL_EASE_ORDER 保持一致（这里不能 import lifeos-kit——会成环）。
+export const RECALL_EASE_ORDER = ["music", "study", "travel", "friend", "hobby", "family", "money", "love"];
+export function recallInsertOrder(cells) {
+  const rank = (c) => { const i = RECALL_EASE_ORDER.indexOf(c.dim); return i < 0 ? 99 : i; };
+  return (cells || []).slice().sort((a, b) => rank(a) - rank(b));
+}
+
 // 主入口：读真实数据 → 算矩阵 → 空白/稀薄格补一行 lifeos_gap(kind='recall')。
 // 幂等：question 全文唯一（hint 存 stage|dim）。每天最多补 8 条，防一次刷屏。
 export async function syncRecallGaps(env, opts = {}) {
@@ -186,7 +195,7 @@ export async function syncRecallGaps(env, opts = {}) {
   ).all().then((r) => (r && r.results) || []).catch(() => ({ results: [] }));
   const askedMap = {};
   for (const a of (asked.results || asked || [])) askedMap[a.hint] = a.status;
-  for (const c of blanks.slice(0, 24)) {
+  for (const c of recallInsertOrder(blanks).slice(0, 24)) {
     const hint = c.stage + "|" + c.dim;
     if (askedMap[hint]) continue; // 问过（含已回答）都不再插
     const st = LIFE_STAGES.find((s) => s.name === c.stage);

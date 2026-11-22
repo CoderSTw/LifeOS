@@ -1430,6 +1430,11 @@ dialog.ev-dialog::backdrop{
         <div class="subtle" style="margin:0 0 6px">点「采纳」才会写进小抄；不点就不动。</div>
         <p class="subtle" id="propAuditNote" style="margin:2px 0 8px"></p>
         <div id="propList"></div>
+        <details id="propBatch" style="margin-top:8px">
+          <summary class="subtle" style="cursor:pointer">批量处理（可撤销）</summary>
+          <div class="subtle" style="margin:6px 0">勾选后一次「不用」；批量采纳不提供，需逐条确认。只改候选状态，可回滚。</div>
+          <button id="propBatchReject" class="mini-btn" type="button">批量不用（最多 20 条）</button>
+        </details>
       </div>
       <div id="factList"></div>
     </div>
@@ -1628,6 +1633,16 @@ dialog.ev-dialog::backdrop{
         <p class="subtle">账单逐笔与微信条目按年月聚合出来的真实曲线。关系亲疏=每月消息条数（互动量代理指标，不等于感情判断）。数字全部来自你已上传的原文，没有模型推断。</p>
         <div id="moneyCurve"><p class="quiet">展开时加载…</p></div>
         <div id="relationCurve" style="margin-top:10px"><p class="quiet">展开时加载…</p></div>
+        <div id="curveDrill" style="margin-top:10px" hidden></div>
+      </div></div>
+    </div>
+    <div class="fold" id="crossLinkFold">
+      <button class="fold-h" type="button" aria-expanded="false"><span>多维联动（人物 × 事件 × 微信 × 账单）</span><span class="caret" aria-hidden="true"></span></button>
+      <div class="fold-body"><div class="fold-inner">
+        <p class="subtle">以人物档案为锚，把 ±7 天内的事件 / 微信 / 账单配成候选关系——这是「整合整理」的第一步。全部是候选，你点头才算数；时间邻近≠因果。</p>
+        <button id="crossBuildBtn" class="mini-btn" type="button">生成候选关系</button>
+        <div id="crossRel" style="margin-top:8px"><p class="quiet">展开时加载…</p></div>
+        <div id="crossHealth" style="margin-top:12px"></div>
       </div></div>
     </div>
     <div class="fold" id="archiveFold">
@@ -3161,7 +3176,11 @@ dialog.ev-dialog::backdrop{
         var bar = el('span', 'curve-bar');
         bar.style.height = Math.max(3, Math.round((m[key] / (max || 1)) * 46)) + 'px';
         bar.style.background = color;
-        bar.title = m.ym + '：' + m[key];
+        bar.title = m.ym + '：' + m[key] + '（点看当月明细）';
+        bar.style.cursor = 'pointer';
+        bar.setAttribute('role', 'button');
+        // P3 下钻：点柱子看该月账单/微信 top3 + 事件
+        bar.onclick = function () { drillMonth(m.ym); };
         box.appendChild(bar);
       });
       return box;
@@ -3185,6 +3204,69 @@ dialog.ev-dialog::backdrop{
       rel.appendChild(sparkline((d.months || []).slice(-24), 'msgs', '#5b7fc7'));
       rel.appendChild(el('p', 'subtle', '蓝柱=每月消息条数（近24个月）。这是互动量代理指标，不等于感情亲疏；' + (d.docs || 0) + ' 份微信条目参与聚合。'));
     }).catch(function () { rel.textContent = '微信汇总失败，稍后再试'; });
+  }
+  // P3 下钻：点某月柱子 → timeline/month 返回该月账单/微信 top3 + 事件，就地展开。
+  function drillMonth(ym) {
+    var box = $('curveDrill');
+    if (!box) return;
+    box.hidden = false;
+    box.textContent = '正在展开 ' + ym + ' …';
+    kit('timeline/month?ym=' + encodeURIComponent(ym)).then(function (d) {
+      box.textContent = '';
+      box.appendChild(el('div', 'curve-head', ym + ' 当月明细'));
+      if (d && d.bills) {
+        var cats = (d.bills.topCat || []).map(function (c) { return c.key + ' ¥' + Number(c.n).toLocaleString(); }).join('、');
+        box.appendChild(el('div', 'subtle', '账单：支出 ¥' + Number(d.bills.expense).toLocaleString() + ' · 收入 ¥' + Number(d.bills.income).toLocaleString() + ' · ' + d.bills.rows + ' 笔' + (cats ? '（' + cats + '）' : '')));
+      } else box.appendChild(el('div', 'subtle', '账单：当月无逐笔记录'));
+      if (d && d.wechat) {
+        var dims = (d.wechat.topDim || []).map(function (c) { return c.key + ' ' + c.n; }).join('、');
+        box.appendChild(el('div', 'subtle', '微信：' + d.wechat.msgs + ' 条（互动量代理指标）' + (dims ? ' · 话题 ' + dims : '')));
+      } else box.appendChild(el('div', 'subtle', '微信：当月无条目'));
+      var evs = (d && d.events) || [];
+      if (evs.length) {
+        box.appendChild(el('div', 'subtle', '当月事件 ' + evs.length + ' 条：'));
+        evs.slice(0, 5).forEach(function (e) {
+          box.appendChild(el('div', 'fact-meta', '· ' + (e.date || '') + ' ' + String(e.title).slice(0, 40)));
+        });
+      } else box.appendChild(el('div', 'subtle', '当月无事件档案'));
+      if (d && d.note) box.appendChild(el('div', 'subtle', d.note));
+    }).catch(function () { box.textContent = '下钻失败，稍后再试'; });
+  }
+  // P4 多维联动：候选关系列表 + 生成按钮 + 健康×生活对照（全部只读呈现，确认走既有卡片流）
+  var KIND_CN = { event: '事件', wechat: '微信', bill: '账单' };
+  function loadCrossLink() {
+    var box = $('crossRel'), hbox = $('crossHealth'), btn = $('crossBuildBtn');
+    if (!box) return;
+    if (btn) btn.onclick = function () {
+      btn.disabled = true; btn.textContent = '正在配对…';
+      post('relations/build', {}).then(function (d) {
+        btn.disabled = false; btn.textContent = '生成候选关系';
+        setConn('新增候选关系 ' + ((d && d.candidates) || 0) + ' 条（±7 天邻近匹配，全部待你确认）');
+        loadCrossLink();
+      }).catch(function () { btn.disabled = false; btn.textContent = '生成候选关系'; setConn('配对失败，稍后再试'); });
+    };
+    kit('relations?status=pending').then(function (d) {
+      box.textContent = '';
+      var rs = (d && d.relations) || [];
+      if (!rs.length) { box.appendChild(el('p', 'quiet', '还没有候选关系。点上方「生成候选关系」跑一轮多维邻近匹配。')); return; }
+      box.appendChild(el('p', 'subtle', '候选 ' + rs.length + ' 条（人物 × 时间邻近的事）：'));
+      rs.slice(0, 15).forEach(function (r) {
+        var row = el('div', 'fact-row');
+        row.appendChild(el('div', 'fact-value', r.person_name + ' ↔ ' + (KIND_CN[r.other_kind] || r.other_kind) + '「' + String(r.other_title || '').slice(0, 40) + '」'));
+        row.appendChild(el('div', 'fact-meta', (r.occurred_at || '') + ' · 相差 ' + (r.gap_days || 0) + ' 天 · ' + ((r.evidence && r.evidence.source) || '')));
+        box.appendChild(row);
+      });
+      if (rs.length > 15) box.appendChild(el('p', 'subtle', '……其余 ' + (rs.length - 15) + ' 条逐条确认'));
+    }).catch(function () { box.textContent = '关系候选读不到（表可能还没建，先点生成）。'; });
+    if (hbox) kit('cross/health-life').then(function (d) {
+      hbox.textContent = '';
+      if (!d || !d.ok || !(d.cross_lines || []).length) return;
+      hbox.appendChild(el('div', 'curve-head', '健康 × 生活 对照（离线报告在线化）'));
+      hbox.appendChild(el('div', 'subtle', d.note || ''));
+      (d.cross_lines || []).slice(0, 8).forEach(function (l) {
+        hbox.appendChild(el('div', 'fact-meta', String(l).slice(0, 120)));
+      });
+    }).catch(function () { /* 没有该报告就不显示 */ });
   }
 
   function loadArchive() {
@@ -3629,11 +3711,19 @@ dialog.ev-dialog::backdrop{
       if (head) {
         var done = Number(d.audit_done || 0), total = Number(d.audit_total || 0);
         head.textContent = total && done
-          ? ('已预检 ' + done + '/' + total + ' 条（建议在前，还没预检的排在后面）· 判断只是建议，点采纳才算数')
-          : (total ? ('共 ' + total + ' 条待你确认 · 后台正在逐条预检，判完一条排一条') : '');
+          ? ('待确认 ' + total + ' 条 · 已预检 ' + done + ' 条 · 这批先推 ' + ps.length + ' 条（建议采纳在前）')
+          : (total ? ('共 ' + total + ' 条待你确认 · 这批先推 ' + ps.length + ' 条 · 后台正在逐条预检') : '');
       }
       ps.forEach(function (p) {
         var row = el('div', 'fact-row');
+        // P1 分级标签：high=建议采纳 / mid=待预检 / low=存疑，帮用户先挑最有价值的看
+        var tierCn = { high: '建议先看', mid: '待预检', low: '存疑' };
+        if (p.tier) row.appendChild(el('div', 'fact-meta', '【' + (tierCn[p.tier] || p.tier) + '】'));
+        var pick = el('label', 'subtle');
+        pick.style.cssText = 'display:flex;align-items:center;gap:6px;margin:2px 0';
+        var cb = document.createElement('input'); cb.type = 'checkbox'; cb.setAttribute('data-pid', String(p.id));
+        pick.appendChild(cb); pick.appendChild(document.createTextNode('选中（用于批量不用）'));
+        row.appendChild(pick);
         row.appendChild(el('div', 'fact-value', String(p.value).slice(0, 80)));
         row.appendChild(el('div', 'fact-keys', '问法：' + p.fact_key));
         var src = (p.evidence || []).map(function (e) { return e.category || e.title || ''; }).filter(Boolean).slice(0, 3).join(' ｜ ');
@@ -3664,6 +3754,17 @@ dialog.ev-dialog::backdrop{
       if (action === 'accept') { loadFacts(); loadArchive(); setConn('已采纳进小抄'); }
     }).catch(function (e) { setConn('操作失败：' + ((e && e.message) || '稍后再试')); });
   }
+  // P1 批量不用：只处理勾选的候选，显式调用、可回滚；批量采纳刻意不提供。
+  var batchBtn = $('propBatchReject');
+  if (batchBtn) batchBtn.addEventListener('click', function () {
+    var box = $('propList');
+    var ids = box ? Array.prototype.map.call(box.querySelectorAll('input[data-pid]:checked'), function (c) { return Number(c.getAttribute('data-pid')); }) : [];
+    if (!ids.length) { setConn('先勾选要处理的候选'); return; }
+    post('proposals/decide-batch', { ids: ids, action: 'reject' }).then(function (d) {
+      setConn('已批量不用 ' + (d && d.done || ids.length) + ' 条（可回滚）');
+      loadProposals(); loadArchive();
+    }).catch(function (e) { setConn('批量操作失败：' + ((e && e.message) || '稍后再试')); });
+  });
 
   $('factAdd').addEventListener('click', function () { openFactModal(null); });
   $('factClose').addEventListener('click', closeFactModal);
@@ -3831,6 +3932,7 @@ dialog.ev-dialog::backdrop{
     archiveFold: loadArchive,
     recallFold: function () { loadRecall(); },
     lifeCurveFold: function () { loadCurve(); },
+    crossLinkFold: function () { loadCrossLink(); },
     bigFold: loadBigTasks, insightFold: loadInsights,
     timelineFold: loadTimeline, exportFold: loadExport,
     moduleFold: renderSwitches, uiFold: renderUiPanels

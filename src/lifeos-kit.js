@@ -19,7 +19,8 @@ import {
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
 import { syncRecallGaps } from "./recall-gaps.js";
-import { moneyCurve, relationCurve } from "./timeline-analytics.js";
+import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.js";
+import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -861,13 +862,33 @@ function proposalEvidence(raw) {
   try { const j = JSON.parse(String(raw || "[]")); return Array.isArray(j) ? j : []; } catch { return []; }
 }
 
+// P1（2026-11-22）：结构性垃圾候选的保守判定——只认"候选值本身就是个人称/性别代词"
+// 这种绝不可能是事实的，标 dismissed 留痕。判定宁可漏判不可误伤（与 daily-batch.junkVerdict 同口径，
+// 这里内联是因为 lifeos-kit 不能反向 import daily-batch——后者依赖前者，会成环）。
+export function isJunkProposalValue(value) {
+  const v = String(value == null ? "" : value).trim();
+  if (!v || v.length > 8) return false;
+  return /^(男|女|我|你|他|她|它|对方|本人|男声|女声|不知道|无|有|是|否|对|嗯|啊|的|了)$/.test(v);
+}
+
 export async function proposalsList(env) {
-  // 排序口径：后台预检给过分的（adopt 高分在前）排前面，还没预检的留在后面——
-  // 他要翻的是"值不值得点采纳"，不是"哪条来源多"。分数读不出来时按 -1 沉底，绝不报错。
+  // P1 分级呈现：一批只推 10 条（原 40 条把确认卡淹没），按 tier 分组——
+  //   high = 预检 adopt 高分；mid = 未预检；low = 预检 doubt/低分。
+  // 排序：high → mid → low，组内按分数/来源。垃圾候选（"男/女/我/对方"）先批量标
+  // dismissed 留痕（不是删除），不再占用他的注意力。
+  try {
+    const junk = await all(env, "SELECT id, value FROM pinned_proposal WHERE status='pending' LIMIT 2000");
+    for (const j of (junk || [])) {
+      if (isJunkProposalValue(j.value)) {
+        await run(env, "UPDATE pinned_proposal SET status='dismissed', decided_at=? WHERE id=? AND status='pending'", nowIso(), j.id);
+      }
+    }
+  } catch { /* 清理失败不影响主列表读取 */ }
+
   const pending = await all(env,
     "SELECT id, fact_key, value, evidence_json, sources, created_at, audit_json FROM pinned_proposal " +
     "WHERE status='pending' " +
-    "ORDER BY COALESCE(CAST(json_extract(audit_json, '$.score') AS INTEGER), -1) DESC, sources DESC, id DESC LIMIT 40");
+    "ORDER BY COALESCE(CAST(json_extract(audit_json, '$.score') AS INTEGER), -1) DESC, sources DESC, id DESC LIMIT 10");
   const audited = await one(env,
     "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending' AND audit_json IS NOT NULL");
   const total = await one(env, "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'");
@@ -875,6 +896,7 @@ export async function proposalsList(env) {
     ok: true,
     audit_done: Number((audited && audited.n) || 0),
     audit_total: Number((total && total.n) || 0),
+    tier_note: "high=预检建议采纳 / mid=待预检 / low=预检存疑；一批只推10条，其余折叠",
     proposals: pending.map((p) => {
       let audit = null;
       try {
@@ -884,10 +906,12 @@ export async function proposalsList(env) {
           why: String(a.why || "").slice(0, 40), at: String(a.at || "")
         };
       } catch { /* 脏数据不影响候选本体 */ }
+      const score = audit ? audit.score : -1;
+      const tier = !audit ? "mid" : (audit.verdict === "adopt" && score >= 60) ? "high" : "low";
       return {
         id: p.id, fact_key: p.fact_key, value: p.value, sources: Number(p.sources || 0),
         evidence: proposalEvidence(p.evidence_json),
-        audit
+        audit, tier
       };
     })
   };
@@ -915,6 +939,30 @@ export async function proposalDecide(env, body) {
   return fail("bad_action");
 }
 
+// P1 批量处置：用户显式勾选一批 id 后一次裁决。保守约束：
+//   · 单次上限 20 条，防手滑全选几百条；
+//   · 逐条复用 proposalDecide（accept 仍走 pinnedSet 版本账本，事后可用 facts/rollback 撤销）；
+//   · action 只接受 reject / dismiss（批量"采纳"风险高，必须逐条点，不提供）；
+//   · 只作用于同类同来源由调用方（UI）保证——这里只认 id 列表本身。
+export async function proposalsDecideBatch(env, body) {
+  const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter((x) => Number.isFinite(x) && x > 0) : [];
+  const action = s(body.action, 20).trim();
+  if (!ids.length) return fail("ids_required");
+  if (action !== "reject" && action !== "dismiss") return fail("bad_action");
+  const take = ids.slice(0, 20);
+  let done = 0, skipped = 0;
+  const now = nowIso();
+  for (const id of take) {
+    const p = await one(env, "SELECT id, status FROM pinned_proposal WHERE id=?", id);
+    if (!p || p.status !== "pending") { skipped++; continue; }
+    const target = action === "reject" ? "rejected" : "dismissed";
+    await run(env, "UPDATE pinned_proposal SET status=?, decided_at=? WHERE id=? AND status='pending'", target, now, id);
+    done++;
+  }
+  return { ok: true, action, requested: ids.length, done, skipped,
+    note: "批量驳回/忽略只改候选状态、可回滚；批量采纳刻意不提供，需逐条确认" };
+}
+
 // —— 每日额度产出 B：想问你的事（lifeos_gap：timeline 缺口 + followup 开放回路）——
 // 你回答后走统一写入口记一笔（缺口补的是往事，追问补的是当下近况），问题标 answered。
 // 出生年：时间线问题必须落在「你本人出生后、且已满 10 岁」的年份里。
@@ -936,6 +984,24 @@ function gapYearOk(g, birth, nowY) {
   return y >= birth + 10 && y <= nowY - 1;
 }
 
+// P2（2026-11-22）：recall 问题按"最容易回答先问"排序。口述补录越具体越容易开口——
+// 听歌/学习/旅行这类有明确锚点（一首歌、一次考试、一趟远行）的先问，恋爱/性这类最私密、
+// 最难启齿的排最后。真正内容只能本人填，系统只调整提问顺序，绝不代答。
+export const RECALL_EASE_ORDER = ["music", "study", "travel", "friend", "hobby", "family", "money", "love"];
+export function recallEaseRank(g) {
+  if (!g || g.kind !== "recall") return 999;
+  const d = String(g.domain || "");
+  const i = RECALL_EASE_ORDER.indexOf(d);
+  if (i >= 0) return i;
+  // domain 不是标准维度 key 时，用问题文本兜底识别
+  const q = String(g.question || "");
+  for (let j = 0; j < RECALL_EASE_ORDER.length; j++) {
+    const kw = { music: "歌", study: "考试", travel: "旅行", friend: "朋友", hobby: "爱好", family: "家里", money: "工资", love: "恋爱" }[RECALL_EASE_ORDER[j]];
+    if (kw && q.includes(kw)) return j;
+  }
+  return RECALL_EASE_ORDER.length;
+}
+
 export async function gapsList(env, kind) {
   const k = s(kind, 20).trim();
   const birth = await personaBirthYear(env);
@@ -947,7 +1013,13 @@ export async function gapsList(env, kind) {
     : await all(env,
       "SELECT id, kind, domain, question, hint, created_at FROM lifeos_gap " +
       "WHERE status='pending' ORDER BY id DESC LIMIT 30");
-  return { ok: true, gaps: (rows || []).filter((g) => gapYearOk(g, birth, nowY)) };
+  const usable = (rows || []).filter((g) => gapYearOk(g, birth, nowY));
+  // recall 类按易答度升序；同维度内旧的在前（id 小），其余 kind 保持原顺序
+  return { ok: true, gaps: usable.map((g, i) => ({ g, i })).sort((a, b) => {
+    const ra = recallEaseRank(a.g), rb = recallEaseRank(b.g);
+    if (ra !== rb) return ra - rb;
+    return a.i - b.i;
+  }).map((x) => x.g) };
 }
 
 export async function gapAnswer(env, body) {
@@ -2111,10 +2183,15 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "facts/conflicts" && method === "GET") return ok(await factConflicts(env));
     if (action === "proposals" && method === "GET") return ok(await proposalsList(env));
     if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
+    if (action === "proposals/decide-batch" && method === "POST") return ok(await proposalsDecideBatch(env, body));
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));
     if (action === "timeline/money" && method === "GET") return ok(await moneyCurve(env, q("force") === "1"));
     if (action === "timeline/relation" && method === "GET") return ok(await relationCurve(env, q("person") || null, q("force") === "1"));
+    if (action === "timeline/month" && method === "GET") return ok(await timelineMonth(env, q("ym"), q("force") === "1"));
+    if (action === "relations" && method === "GET") return ok(await relationsList(env, q("status")));
+    if (action === "relations/build" && method === "POST") return ok(await buildRelationCandidates(env, { days: Number(body.days) || 7 }));
+    if (action === "cross/health-life" && method === "GET") return ok(await healthLifeCross(env));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));

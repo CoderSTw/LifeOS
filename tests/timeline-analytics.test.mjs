@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseBillRows, parseWechatRows, moneyCurve, relationCurve } from "../src/timeline-analytics.js";
+import { parseBillRows, parseWechatRows, moneyCurve, relationCurve, timelineMonth, filterBillRowsByMonth, filterWechatRowsByMonth } from "../src/timeline-analytics.js";
 
 test("账单逐笔：按年月聚合、剔除重复行、收入支出分列", () => {
   const md = [
@@ -66,6 +66,64 @@ test("手机端：历程曲线板块存在且绑定 timeline/money + timeline/re
   assert.match(html, /timeline\/relation/);
   assert.match(html, /互动量代理指标/);
   assert.match(html, /lifeCurveFold:\s*function/);
+});
+
+test("P3 下钻：按月过滤账单/微信行，与曲线口径一致", () => {
+  const bill = [
+    "| 日期 | 时间 | 收/支 | 金额 | 交易类型 | 对方 | 摘要 | 支付方式 | 状态 | 余额 | 单号 | 自动分类 | 事件 | 来源 | 重复 |",
+    "| 2026-04-01 |  | 支出 | 230000.00 | 转账 | 开发商 | 房款 | CNY | ok | 0 |  | 住房 |  | 招商 | 否 |",
+    "| 2026-05-01 |  | 支出 | 100.00 | 消费 | A | x | CNY | ok | 0 |  | 餐饮 |  | 招商 | 否 |"
+  ].join("\n");
+  const m = filterBillRowsByMonth(bill, "2026-04");
+  assert.equal(m.expense, 230000);
+  assert.equal(filterBillRowsByMonth(bill, "2020-01"), null);
+  const wx = [
+    "| 2025-03-01 | 01 | 庄 | 在吗 | 问候 | 闲聊 | x |",
+    "| 2025-04-01 | 02 | 庄 | 哈哈 | 问候 | 闲聊 | x |"
+  ].join("\n");
+  assert.equal(filterWechatRowsByMonth(wx, "2025-03", new Set()).msgs, 1);
+});
+
+test("P3 timelineMonth：参数校验 + 汇总当月账单/微信/事件，关系只报条目数", async () => {
+  const bad = await timelineMonth({ DB: {} }, "not-a-ym");
+  assert.equal(bad.ok, false);
+  let billSourceServed = false;
+  const env = { DB: { prepare(sql) {
+    return { bind() { return this; }, async all() {
+      if (sql.includes("category='账单'")) {
+        // 5 个 source 各查一次，只让第一份返回数据（模拟真实：每个 source 内容不同、不重复）
+        if (billSourceServed) return { results: [] };
+        billSourceServed = true;
+        return { results: [
+          { content: "| 日期 | 时间 | 收/支 | 金额 | 交易类型 | 对方 | 摘要 | 支付方式 | 状态 | 余额 | 单号 | 自动分类 | 事件 | 来源 | 重复 |\n| 2026-04-01 |  | 支出 | 230000.00 | 转账 | 开发商 | 房款 | CNY | ok | 0 |  | 住房 |  | 招商 | 否 |" }
+        ] };
+      }
+      if (sql.includes("category='微信'")) return { results: [
+        { doc_id: "w1", content: "| 2025-01-01 | 01 | 庄 | 在吗 | 问候 | 闲聊 | x |" },
+        { doc_id: "w2", content: "| 2026-04-01 | 02 | 庄 | 搬家了吗 | 问候 | 闲聊 | x |" }
+      ] };
+      if (sql.includes("FROM lifeos_event")) return { results: [
+        { event_id: "E1", title: "付房款", date: "2026-04-01", category: "财务", notes: "月底付首付", review_status: "draft" }
+      ] };
+      return { results: [] };
+    } };
+  } } };
+  const d = await timelineMonth(env, "2026-04");
+  assert.equal(d.ok, true);
+  assert.equal(d.bills.expense, 230000);
+  assert.equal(d.bills.topCat[0].key, "住房");
+  assert.equal(d.wechat.msgs, 1, "只算 2026-04 的微信条目");
+  assert.equal(d.events.length, 1);
+  assert.equal(d.events[0].title, "付房款");
+  assert.match(d.note, /代理指标/);
+});
+
+test("手机端柱子可点下钻 timeline/month", async () => {
+  const fs = await import("node:fs");
+  const html = fs.readFileSync("src/mobile-page.js", "utf8");
+  assert.match(html, /timeline\/month\?ym=/);
+  assert.match(html, /curveDrill/);
+  assert.match(html, /drillMonth/);
 });
 
 test("微信去重：同一原话在多份报告重复出现只算一次", () => {

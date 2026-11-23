@@ -2230,14 +2230,13 @@ export async function homeFour(env) {
   const num = (v) => (v == null || Number.isNaN(Number(v)) ? "—" : Number(v));
   const todo = (Number.isFinite(cardsN) ? cardsN : 0) + (Number.isFinite(propN) ? propN : 0);
   const out = [];
-  // ① 我最近怎么样——健康近况 + 最新一句观察
+  // ① 我最近怎么样——最新观察落在健康板块（tstate），锚点必须指渲染得住的那块
   {
-    const h = (health && health.days) ? health : null;
     let line;
     if (state && state.content) line = String(state.content).slice(0, 64);
-    else if (h && h.line) line = String(h.line).slice(0, 64);
+    else if (health && (health.analysis || health.label)) line = ("健康：" + (health.label || "") + " " + (health.analysis || "")).trim().slice(0, 64);
     else line = "还没有今天的记录，跟我说一句就开始了";
-    out.push({ q: "我最近怎么样", a: line, anchor: "tsynSec" });
+    out.push({ q: "我最近怎么样", a: line, anchor: "thealthSec" });
   }
   // ② LifeOS 了解到什么——档案规模一句话
   out.push({
@@ -2247,6 +2246,7 @@ export async function homeFour(env) {
     anchor: "tcardSec"
   });
   // ③ 有什么要我确认补充——积压数 + 若访谈有题就点名
+  // 锚点：有访谈题→tintSec（此刻必然可见）；否则→tcardSec（确认中心，常驻）。
   out.push({
     q: "要我确认什么",
     a: question
@@ -2254,7 +2254,7 @@ export async function homeFour(env) {
       : (todo + (Number.isFinite(gapN) ? gapN : 0)) > 0
         ? todo + " 条待确认" + (Number.isFinite(gapN) && gapN ? "，另有 " + gapN + " 个想问你的" : "")
         : "暂时没有等你拍板的事",
-    anchor: "tintSec"
+    anchor: question ? "tintSec" : "tcardSec"
   });
   // ④ 有什么值得关注——复盘到期 > 系统异常 > 最近整理的一句话
   {

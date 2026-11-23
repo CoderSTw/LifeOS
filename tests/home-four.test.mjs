@@ -40,6 +40,9 @@ t("四问结构：恒为 4 条，每条有 q/a/anchor", async () => {
     assert.ok(it.q && typeof it.a === "string" && it.anchor, JSON.stringify(it));
   }
   assert.deepEqual(r.items.map((x) => x.q), ["我最近怎么样", "它了解到什么", "要我确认什么", "值得关注"]);
+  // 锚点回归：第①问的观察文本渲染在健康板块（tstate 在 thealthSec），
+  // 不能指 hidden 的 tsynSec——点了跳空是体验 bug
+  assert.equal(r.items[0].anchor, "thealthSec");
 });
 
 t("表全缺（老库）：不抛异常，四问照样出（数字为—）", async () => {
@@ -69,6 +72,7 @@ t("有积压数据：待确认数进第③问、复盘到期进第④问", async
   assert.equal(r.ok, true);
   assert.match(r.items[1].a, /人物 5 · 事件 8 · 事实 12/);
   assert.match(r.items[2].a, /93 条待确认|有 93 条等确认/, "第③问要报积压数: " + r.items[2].a);
+  assert.equal(r.items[2].anchor, "tcardSec", "无访谈题时第③问锚点须指常驻的确认板块");
   assert.match(r.items[3].a, /1 个决策到复盘时间/, "第④问优先报复盘到期: " + r.items[3].a);
 });
 

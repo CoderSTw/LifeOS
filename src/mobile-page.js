@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T06:32:27Z";
+export const MOBILE_BUILD = "2026-11-23T07:02:53Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -72,7 +72,10 @@ export const MOBILE_HTML = String.raw`<!doctype html>
   --green:#22A06B; --yellow:#D89614; --red:#E5484D;
   --group:#F4F5F7; --sub:#FFFFFF;
   --ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
-  --safe-b:env(safe-area-inset-bottom);
+  --safe-b:env(safe-area-inset-bottom,0px);
+  /* 极简输入区配色（2026-11-23）：白底/细灰边/极淡影；暗色档在下方 media 覆盖 */
+  --composer-bg:#FFFFFF; --composer-line:#E4E7EC;
+  --composer-shadow:0 1px 3px rgba(20,22,28,.04),0 4px 14px rgba(20,22,28,.03);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:var(--bg);height:100%;overflow:hidden;overscroll-behavior:none}
@@ -308,11 +311,14 @@ body{
 }
 /* 输入区两层结构（2026-11-23 Owner 定，全局统一：手机/电脑、竖屏/横屏一致）：
    上层文字框（起步两行、随字长高），下层左侧两枚模式胶囊 + 右侧单独圆形发送钮。
-   参照 DeepSeek 输入框：一个圆角大框包住全部，不再是一行挤在一起。 */
+   参照 DeepSeek 输入框：一个圆角大框包住全部，不再是一行挤在一起。
+   极简档（2026-11-23 Owner）：白底 + 1px 细灰边 + 很淡阴影；模式态边框/阴影换对应色。 */
 .composer{
   display:flex;flex-direction:column;align-items:stretch;gap:4px;
-  background:var(--card);border:1px solid var(--line);border-radius:20px;
-  padding:7px 8px 6px;
+  background:var(--composer-bg);border:1px solid var(--composer-line);border-radius:16px;
+  box-shadow:var(--composer-shadow);
+  padding:8px 10px 7px;
+  transition:border-color .2s ease,box-shadow .2s ease;
 }
 #input{
   display:block;width:100%;resize:none;border:0;background:transparent;color:var(--ink);
@@ -332,8 +338,12 @@ body{
 .send svg{width:16px;height:16px;display:block;transform:none}
 .send:disabled{background:var(--card);color:var(--ink3);cursor:default}
 /* 抽屉 */
+/* scrim 是「点外部关闭」的命中层，视觉上近乎不可见（深色遮罩由 scrim2 负责）。
+   背景色恒定近透明，不随 set-open/sess-open 切换——否则关闭瞬间 body class 先掉、
+   背景从 .28 跳深再随 opacity .2s 淡出，会闪一下灰（2026-11-23 真机反馈）。
+   iOS Safari 对完全 transparent 元素偶发不做命中测试，故用极低 alpha 实色稳定可点。 */
 .scrim{
-  position:fixed;inset:0;background:rgba(20,22,28,.28);opacity:0;pointer-events:none;
+  position:fixed;inset:0;background:rgba(20,22,28,0.008);opacity:0;pointer-events:none;
   transition:opacity .2s;z-index:30;
 }
 .scrim.on{opacity:1;pointer-events:auto}
@@ -460,7 +470,11 @@ body.posture-cover.sess-open #app{transform-origin:0 50%}
    窗口再宽也只到 340px 封顶，窄到 700px 时兜底 300px。 */
 body.posture-wide{--wide-left:clamp(300px,39%,340px)}
 body.posture-wide #app{margin-left:var(--wide-left);transform:none!important;border-radius:0!important;box-shadow:none!important}
-body.posture-wide .rail{display:none}
+/* wide 下隐藏右轨三个圆钮，但「运动」弧面板(exPanel)也在 rail 内，不能连它一起 display:none——
+   否则点左上角运动钮时弧按钮被祖先隐藏，永远出不来（2026-11-23 真机反馈根因）。
+   弧面板由 arcOpenFn 用 hidden 属性控制显隐；这里让 rail 容器保持可渲染。 */
+body.posture-wide .rail{display:block;position:static;width:0;height:0;overflow:visible}
+body.posture-wide .rail > .rail-btn{display:none}
 /* 今天列：常驻左侧，圆形展开/收回只在折叠态用，这里一律关掉动画与裁剪 */
 body.posture-wide .tpage{
   position:fixed;left:0;top:0;bottom:0;right:auto;width:var(--wide-left);z-index:10;
@@ -868,6 +882,8 @@ body{background:var(--bg)}
     --line:rgba(255,255,255,.075); --soft:#232833;
     --group:#15181F; --sub:#1E222B;
     --btn-face:rgba(255,255,255,0); --btn-rim:rgba(255,255,255,.22); --btn-hi:rgba(255,255,255,.16); --btn-sh:inset 0 -1px 1px rgba(0,0,0,.28); --field-face:#20252F;
+    --composer-bg:#161920; --composer-line:rgba(255,255,255,.12);
+    --composer-shadow:0 1px 3px rgba(0,0,0,.24),0 4px 14px rgba(0,0,0,.18);
   }
   body{font-weight:300}
   body.set-open,body.sess-open{background:#0B0D11}
@@ -1161,10 +1177,15 @@ html{interpolate-size:allow-keywords}
 }
 .composer{
   display:flex;flex-direction:column;align-items:stretch;gap:2px;
-  /* 页面底是纯白，输入条必须比底深一档才看得出来；不加描边、不加阴影 */
-  background:var(--field-face);border:0;box-shadow:none;border-radius:20px;
-  padding:7px 8px 6px 12px;
+  /* 极简档（2026-11-23）：白底 + 1px 细灰边 + 极淡阴影，靠细边和微影勾出轮廓，不用灰底。 */
+  background:var(--composer-bg);border:1px solid var(--composer-line);border-radius:16px;
+  box-shadow:var(--composer-shadow);
+  padding:8px 10px 7px 12px;
+  transition:border-color .2s ease,box-shadow .2s ease;
 }
+/* 模式联动：切到 AI 详答=蓝边淡蓝影，切到回忆=黄边淡黄影；默认极简灰。互斥由 JS 保证。 */
+.composer.ai-on{border-color:rgba(77,107,254,.55);box-shadow:0 1px 3px rgba(77,107,254,.06),0 4px 16px rgba(77,107,254,.10)}
+.composer.memo-on{border-color:rgba(216,150,20,.55);box-shadow:0 1px 3px rgba(216,150,20,.06),0 4px 16px rgba(216,150,20,.10)}
 #input{
   display:block;width:100%;resize:none;border:0;background:transparent;color:var(--ink);
   padding:2px 0;font-family:inherit;
@@ -2138,16 +2159,37 @@ dialog.ev-dialog::backdrop{
   }
   applyPosture();
 
-  // ---------- 键盘让位（2026-11-17）：iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面 ----------
+  // ---------- 键盘让位（2026-11-17，2026-11-23 修 iOS 26 白条）----------
+  // iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面；但 iOS 26 有已知 bug：
+  // 键盘收回后 visualViewport.offsetTop 不复位（Apple 开发者论坛 thread/800125），
+  // 单靠 hidden=innerHeight-vv.height-vv.offsetTop 会误判、dock 底部留白条。
+  // 修复：以 input 的 focus/blur 为主信号，vv 只做辅助；键盘收回时把 visualViewport 滚回顶部。
   (function keyboardChrome() {
     var vv = window.visualViewport;
-    function kbd() {
-      if (!vv) return;
-      var hidden = Math.max(0, (window.innerHeight || 0) - vv.height - vv.offsetTop);
-      document.body.classList.toggle('kbd-open', hidden > 120);
+    var focused = false;
+    function apply() {
+      document.body.classList.toggle('kbd-open', focused);
     }
-    try { vv.addEventListener('resize', kbd); vv.addEventListener('scroll', kbd); } catch (e) {}
-    kbd();
+    function onFocusIn(e) {
+      if (e.target && (e.target.id === 'input' || (e.target.tagName === 'TEXTAREA'))) {
+        focused = true; apply();
+      }
+    }
+    function onFocusOut(e) {
+      if (e.target && (e.target.id === 'input' || (e.target.tagName === 'TEXTAREA'))) {
+        focused = false; apply();
+        // iOS 26：键盘收回后 visualViewport.offsetTop 停在 >0，fixed/flex 底部错位露白。
+        // 下一帧强制把 visual viewport 滚回顶部，让布局与 dvh 重新对齐。
+        setTimeout(function () {
+          try {
+            if (vv && vv.offsetTop > 0 && vv.scrollTo) vv.scrollTo(vv.offsetLeft, 0);
+            window.scrollTo(0, 0);
+          } catch (err) {}
+        }, 60);
+      }
+    }
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
   })();
 
   // ---------- 滑动手势：设置右缘左滑、对话记录左缘右滑（两侧镜像，分区明确） ----------
@@ -4877,7 +4919,11 @@ dialog.ev-dialog::backdrop{
     if (!arcPanel) return;
     arcPanel.hidden = false; arcLayout(false); document.body.classList.add('ex-open'); arcOpen = true;
     void arcPanel.offsetWidth;
-    requestAnimationFrame(function () { arcLayout(true); });
+    // 用 rAF + setTimeout 双保险：部分 iOS 26 WebView 里点击当帧的 rAF 会被推迟到键盘/滚动之后，
+    // 弧会停在 scale(.2) 看不见。setTimeout 兜底确保一定会走到展开位置。
+    function reveal() { if (arcOpen) arcLayout(true); }
+    if (window.requestAnimationFrame) requestAnimationFrame(reveal);
+    setTimeout(function () { if (arcOpen) reveal(); }, 24);
   }
   function arcCloseFn() {
     if (!arcOpen) return;

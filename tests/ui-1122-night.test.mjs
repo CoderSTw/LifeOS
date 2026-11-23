@@ -91,6 +91,43 @@ t("E：输入框两层结构全局统一（上文字 + 左下两胶囊 + 右下�
   assert.ok(!page.includes("'AI 详答 · 开'"), "胶囊文案恒定，不拼「· 开」");
 });
 
+t("F：横屏运动弧不被 rail 隐藏（真机不展开根因）+ rAF 双保险", () => {
+  // 真机根因：exPanel 在 .rail 内，wide 下整条 rail display:none 会把弧面板一起藏掉。
+  assert.ok(/body\.posture-wide \.rail\{display:block;position:static/.test(page),
+    "wide 下 rail 不再整条 display:none");
+  assert.ok(/body\.posture-wide \.rail > \.rail-btn\{display:none\}/.test(page),
+    "改为只隐藏三个 rail 圆钮");
+  assert.ok(/body\.posture-cover #exPanel,body\.posture-wide #exPanel\{/.test(page),
+    "exPanel 两姿态都保留 fixed 定位");
+  // iOS 26：点击当帧 rAF 可能被推迟，加 setTimeout 兜底展开。
+  assert.ok(page.includes("setTimeout(function () { if (arcOpen) reveal(); }, 24)"),
+    "弧展开有 setTimeout 兜底");
+});
+
+t("F：键盘回退白条修复——focus 主信号 + iOS 26 offsetTop 复位", () => {
+  assert.ok(/document\.addEventListener\('focusin', onFocusIn, true\)/.test(page), "focusin 主信号");
+  assert.ok(/document\.addEventListener\('focusout', onFocusOut, true\)/.test(page), "focusout 主信号");
+  // 不再用 innerHeight - vv.height - vv.offsetTop 做唯一判定（iOS 26 offsetTop 不复位的坑）。
+  assert.ok(!/hidden > 120/.test(page), "移除旧 offsetTop 差值判定");
+  assert.ok(/vv\.offsetTop > 0 && vv\.scrollTo/.test(page), "键盘收回时复位 visualViewport");
+  assert.ok(page.includes("--safe-b:env(safe-area-inset-bottom,0px)"), "safe-b 带 0px 兜底");
+});
+
+t("F：抽屉关闭灰闪修复——scrim 背景恒定近透明", () => {
+  assert.ok(/\.scrim\{\s*position:fixed;inset:0;background:rgba\(20,22,28,0\.008\)/.test(page),
+    "scrim 默认近透明，关时不跳深");
+});
+
+t("F：输入区极简白底+细灰边+淡影，模式联动配色", () => {
+  assert.ok(/--composer-bg:#FFFFFF; --composer-line:#E4E7EC/.test(page), "亮色变量：白底细灰边");
+  assert.ok(/--composer-shadow:0 1px 3px rgba\(20,22,28,\.04\)/.test(page), "极淡阴影");
+  assert.ok(page.includes("background:var(--composer-bg);border:1px solid var(--composer-line)"),
+    "composer 用变量而非灰底");
+  assert.ok(/\.composer\.ai-on\{border-color:rgba\(77,107,254/.test(page), "AI 详答蓝边蓝影");
+  assert.ok(/\.composer\.memo-on\{border-color:rgba\(216,150,20/.test(page), "回忆黄边黄影");
+  assert.ok(/--composer-bg:#161920; --composer-line/.test(page), "暗色档也有对应变量");
+});
+
 // 全部 t() 的微任务排空后再汇总（否则 n 还没加就打印）。
 setTimeout(() => {
   console.log(`\n${n - bad}/${n} passed`);

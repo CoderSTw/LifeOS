@@ -101,12 +101,16 @@ t("interviewNext：只返一条、priority 最高者胜出、未到 next_ask_at 
   assert.equal(r.question.id, 1, "0.9 的最高");
   assert.equal(r.question.source, "timeline");
 });
-t("每天最多 1 问：KV 日锁命中时返回 today_done（force 可越过）", async () => {
+t("每天最多 1 问：锁的是别题→拦；锁的就是当前题→放行（没答刷新不能消失）；force 越过", async () => {
   const env = makeEnv();
-  env._store["dq:interview:day:2026-11-23"] = "1";
+  env._store["dq:interview:day:2026-11-23"] = "2"; // 今天展示的是 id=2，当前最优是 id=1 → 换题要拦
   const r = await interviewNext(env, { now: NOW });
   assert.equal(r.question, null);
   assert.equal(r.muted, "today_done");
+  const env2 = makeEnv();
+  env2._store["dq:interview:day:2026-11-23"] = "1"; // 锁的就是这道题本身 → 重复请求放行
+  const same = await interviewNext(env2, { now: NOW });
+  assert.equal(same.question.id, 1, "看到没答，刷新后题还在");
   const f = await interviewNext(env, { now: NOW, force: true });
   assert.equal(f.question.id, 1);
 });

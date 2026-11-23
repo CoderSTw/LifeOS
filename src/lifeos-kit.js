@@ -29,6 +29,8 @@ import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 // P3 主动访谈端点。依赖方向只有 kit→interview→recall-gaps（recallEaseRank 本体在 recall-gaps，
 // 不在 kit——避免成环）。
 import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interviewSnooze, interviewStats, refreshInterviewPriority } from "./interview.js";
+// P3-B 数据源统一管理 + 日历 ICS 只读导入（零依赖模块，不成环）
+import { sourcesOverview, importCalendarIcs, calendarList } from "./data-sources.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2366,6 +2368,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "interview/snooze" && method === "POST") return ok(await interviewSnooze(env, body));
     if (action === "interview/stats" && method === "GET") return ok(await interviewStats(env));
     if (action === "interview/refresh" && method === "POST") return ok(await refreshInterviewPriority(env, {}));
+    // P3-B 数据源统一管理 + 日历只读导入（情境层，绝不当事实）
+    if (action === "sources/overview" && method === "GET") return ok(await sourcesOverview(env, {}));
+    if (action === "calendar/import" && method === "POST") return ok(await importCalendarIcs(env, body));
+    if (action === "calendar/list" && method === "GET") return ok(await calendarList(env, Number(q("days")) || 7));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

@@ -103,11 +103,10 @@ export async function interviewNext(env, opts = {}) {
     const snz = await env.DB.prepare("SELECT snooze_until FROM lifeos_gap WHERE snooze_until IS NOT NULL AND snooze_until > ?1 LIMIT 1").bind(isoNow).first();
     if (snz && snz.snooze_until) return { ok: true, question: null, muted: "snoozed", snooze_until: snz.snooze_until };
   } catch { /* 列不存在（迁移未跑）等老库场景：当没静音继续 */ }
-  // ② 日锁
-  if (!opts.force) {
-    try { if (env.KV && await env.KV.get("dq:interview:day:" + day)) return { ok: true, question: null, muted: "today_done" }; } catch {}
-  }
-  // ③④ 选最高优先
+  // ②③④ 先选出今天的题，再对照日锁放行/拦截：
+  // 日锁语义 = 锁值是"今天已展示那道题的 id"（interviewShown 写入）。
+  // 同一道题重复请求要放行——看到了没答、刷新页面不能那道题就消失（体验 bug）；
+  // 锁的是**别的题**才拦（今天已经问过一道了，换题明天再说）。force（手动/测试）无视锁。
   let rows = [];
   try {
     rows = (await env.DB.prepare(
@@ -124,6 +123,12 @@ export async function interviewNext(env, opts = {}) {
   }
   if (!rows.length) return { ok: true, question: null, muted: "empty" };
   const g = rows[0];
+  if (!opts.force && env.KV) {
+    try {
+      const locked = await env.KV.get("dq:interview:day:" + day);
+      if (locked != null && String(locked) !== String(g.id)) return { ok: true, question: null, muted: "today_done" };
+    } catch {}
+  }
   return { ok: true, question: {
     id: g.id, kind: g.kind, source: sourceKindOf(g), domain: g.domain || "",
     question: g.question || "", hint: g.hint || "", priority: Number(g.priority || 0),

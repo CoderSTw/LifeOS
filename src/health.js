@@ -5,6 +5,8 @@
 
 import { callModel } from "./model-router.js";
 import { HEALTH_BASELINE_6Y } from "./health_baseline_6y.js";
+// P3-B 数据源状态打点（data-sources.js 零依赖，不成环）
+import { sourceBegin, sourceDone } from "./data-sources.js";
 
 const BJ_MS = 8 * 3600 * 1000;
 const QINGDAO = { lat: 36.0671, lon: 120.3826 };
@@ -81,7 +83,19 @@ function cleanWorkouts(input) {
   return out;
 }
 
+// P3-B 数据源状态打点包装：原逻辑在 healthIngestCore（一字未动），
+// 这里只在入口/出口给 lifeos_data_source 记"手表健康"来源的同步状态。
+// 打点失败绝不影响摄入（sourceBegin/sourceDone 内部全 catch）。dry_run 不打点。
 export async function healthIngest(env, input) {
+  const b = input && typeof input === "object" ? input : {};
+  const dry = b.dry_run === true;
+  if (!dry) await sourceBegin(env, "health_shortcuts");
+  const out = await healthIngestCore(env, input);
+  if (!dry) await sourceDone(env, "health_shortcuts", !!(out && out.ok), out && !out.ok ? ((out.code || "") + " " + (out.detail || "")) : null);
+  return out;
+}
+
+async function healthIngestCore(env, input) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const body = input && typeof input === "object" ? input : {};
   const rawDate = String(body.date || "").trim();

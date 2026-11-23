@@ -19,6 +19,7 @@ import { classifyIntent } from "./intent.js";
 import { buildDailySynthesis } from "./synthesis.js";
 import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
 import { RECALL_DIMS, LIFE_STAGES } from "./recall-gaps.js";
+import { normalizeWhoAndLog, refreshNameEquiv } from "./name-normalize.js";
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
@@ -323,6 +324,12 @@ async function jobRecordExtract(env, ctx, limit = 12) {
       continue;
     }
     ctxo.who = ex.who || ctxo.who || null;
+    // P1-6 人名错字自动归一：同音/形近 + 学习门槛 + 档案唯一命中才改，
+    // 只改派生 ctx.who，original_text（用户原话）一字不动；纠正留痕。
+    if (ctxo.who) {
+      const fix = await normalizeWhoAndLog(env, ctxo.who);
+      if (fix) { ctxo.who = fix.to; ctxo.who_normalized_from = fix.from; }
+    }
     ctxo.when = ex.when;
     ctxo.what = ex.what || ctxo.what || null;
     ctxo.extracted = "model";
@@ -939,6 +946,22 @@ async function jobSynthesis(env, ctx) {
   };
 }
 
+// 任务：人名等价学习刷新（P1-6）。扫 doc_corrections 新更正→lifeos_name_equiv。
+// KV 游标只扫新行，重复执行不虚增 hits；0 次模型调用，纯 SQL。
+async function jobNameEquiv(env, ctx) {
+  let afterId = 0;
+  try {
+    const st = env.KV ? await env.KV.get("dq:name-equiv:cursor", "json") : null;
+    if (st && Number.isFinite(Number(st.after_id))) afterId = Number(st.after_id);
+  } catch {}
+  const r = await refreshNameEquiv(env, { limit: 300, afterId });
+  try { if (env.KV) await env.KV.put("dq:name-equiv:cursor", JSON.stringify({ after_id: r.max_id, at: ctx.day })); } catch {}
+  return {
+    status: r.ok ? "ok" : "error", calls: 0, rows: r.learned,
+    detail: JSON.stringify({ scanned: r.scanned, learned: r.learned, after_id: afterId, max_id: r.max_id })
+  };
+}
+
 const JOBS = [
   // 攒下来的候选预检是这几天的正事，排在轮转外面每轮先跑：
   // 放进轮转时它每轮只能捡前面剩下的零头（实测 1–2 条），三百多条要拖一天多。
@@ -949,6 +972,7 @@ const JOBS = [
   { name: "followups", run: jobFollowups },
   { name: "weekly_recap", run: jobWeeklyRecap },
   { name: "record_extract", run: jobRecordExtract },
+  { name: "name_equiv", run: jobNameEquiv },
   { name: "intent_hardening", run: jobIntentHardening },
   { name: "doc_digest", run: jobDocDigest },
   { name: "synthesis", run: jobSynthesis },

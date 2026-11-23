@@ -7,6 +7,7 @@ import { callModel } from "./model-router.js";
 import { parseReminder, createReminder } from "./reminders.js";
 import { ensureDailyDocument } from "./v3-pipeline.js";
 import { latestSynthesis } from "./synthesis.js";
+import { normalizeWhoAndLog } from "./name-normalize.js";
 
 export const RECORD_KINDS = ["past", "now", "idea", "todo"];
 
@@ -262,6 +263,15 @@ export async function createFactCandidate(env, { content, date, kind, inboxId, v
     ).bind(inboxId || null).first();
     if (dup) return { ok: true, duplicate: true, id: dup.id };
     const ev = extractEventSummary(text, d, k);
+    // P1-6：regex 抽出的 who 若是同音错字且学习门槛已到、档案唯一命中，自动归一。
+    // 只改派生字段，original_text（用户原话）不动；纠正留痕在 lifeos_confirm_batch。
+    if (ev.who) {
+      try {
+        const fix = await normalizeWhoAndLog(env, ev.who);
+        if (fix) ev.who = fix.to;
+      } catch { /* 归一失败不影响记录本体 */ }
+    }
+
     // 卡片上不出现「当下 ·」这类内部标签；日期写成给人看的「11月16日」。
     const dl = claimDateLabel(ev.when || (k === "now" ? d : ""), d);
     const claim = ((dl ? dl + " " : "") + (ev.what || text.slice(0, 60))).trim().slice(0, 200);

@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-22T16:10:00Z";
+export const MOBILE_BUILD = "2026-11-23T06:32:27Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -306,18 +306,23 @@ body{
   content:'⌄';position:absolute;right:5px;top:50%;transform:translateY(-60%);
   font-size:10px;color:var(--ink3);pointer-events:none;
 }
+/* 输入区两层结构（2026-11-23 Owner 定，全局统一：手机/电脑、竖屏/横屏一致）：
+   上层文字框（起步两行、随字长高），下层左侧两枚模式胶囊 + 右侧单独圆形发送钮。
+   参照 DeepSeek 输入框：一个圆角大框包住全部，不再是一行挤在一起。 */
 .composer{
-  display:flex;align-items:center;gap:6px;
-  background:var(--card);border:1px solid var(--line);border-radius:26px;
-  padding:6px 6px 6px 8px;
+  display:flex;flex-direction:column;align-items:stretch;gap:4px;
+  background:var(--card);border:1px solid var(--line);border-radius:20px;
+  padding:7px 8px 6px;
 }
 #input{
-  flex:1;resize:none;border:0;background:transparent;color:var(--ink);
-  border-radius:22px;padding:10px 10px 10px 12px;font-family:inherit;
+  display:block;width:100%;resize:none;border:0;background:transparent;color:var(--ink);
+  padding:2px 4px;font-family:inherit;
   /* 必须 >=16px：iOS 对小于 16px 的输入框会自动放大页面 */
   font-size:16px;line-height:1.5;
-  max-height:120px;min-height:42px;outline:none;
+  max-height:110px;min-height:48px;outline:none;
 }
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.composer-toggles{display:flex;align-items:center;gap:6px;min-width:0}
 #input:focus{border-color:transparent;background:transparent}
 .send{
   flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:0;cursor:pointer;
@@ -399,12 +404,13 @@ body.posture-cover #btnToday{order:1}
 body.posture-cover #btnExercise{order:2}
 body.posture-cover #btnRefresh{order:3}
 body.posture-cover .dock{padding-left:8px;padding-right:8px}
-/* ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30） ---- */
-body.posture-cover #exPanel{
+/* ---- 训练弧：以训练钮为圆心的放射菜单。外屏(left-up 弧) / 横屏电脑版(right-down 弧) 共用
+   同一块 exPanel 与三个 .ex-btn，只是 arcLayout() 按姿态换圆心和角度（2026-11-23） ---- */
+body.posture-cover #exPanel,body.posture-wide #exPanel{
   position:fixed;left:0;top:0;right:0;bottom:0;width:auto;max-width:none;
   padding:0;gap:0;pointer-events:none;z-index:16;
 }
-body.posture-cover #exPanel .ex-btn{
+body.posture-cover #exPanel .ex-btn,body.posture-wide #exPanel .ex-btn{
   position:absolute;left:0;top:0;margin:0;pointer-events:auto;
   transition:transform .42s var(--spring-sheet);
   will-change:transform;
@@ -485,6 +491,8 @@ body.posture-wide .drawer.left.on{transform:translateX(0)}
 }
 .wide-today:active{background:var(--soft)}
 body.posture-wide .wide-today{display:inline-flex}
+/* 横屏「运动」钮：打开右下放射弧时高亮成主色，和竖屏训练钮打开变×同一语义 */
+body.ex-open #wideExercise{background:var(--blue);border-color:var(--blue);color:#fff}
 @keyframes wideFlash{0%{box-shadow:inset 0 0 0 2px rgba(77,107,254,0)}30%{box-shadow:inset 0 0 0 2px rgba(77,107,254,.55)}100%{box-shadow:inset 0 0 0 2px rgba(77,107,254,0)}}
 .wide-flash{animation:wideFlash .7s ease}
 /* 横屏开设置：右栏不缩放不虚化（scale/blur 是外屏推入专用），否则 fixed 今天列会被祖先 transform 拽偏 */
@@ -877,8 +885,10 @@ body{background:var(--bg)}
 }
 .rail-btn:active{background:var(--soft)}
 .rail-btn svg{transform:none;width:22px;height:22px}
-/* 非外屏姿态右轨只留设置：运动/健康走今天区图标行 */
-body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth,body:not(.posture-cover) #exPanel{display:none}
+/* 非外屏姿态右轨只留设置：健康走今天区图标行。
+   运动在 2026-11-23 改为横屏左上角「运动」钮触发（复用 exPanel 右下放射弧），
+   故 #exPanel 不再随 #btnExercise/#btnHealth 一起隐藏。 */
+body:not(.posture-cover) #btnExercise,body:not(.posture-cover) #btnHealth{display:none}
 #btnExercise .ex-done{display:flex;flex-direction:column;align-items:center;line-height:1.05;font-size:13px;font-weight:600;color:var(--blue)}
 #btnExercise .ex-done[hidden]{display:none}
 #btnExercise .ex-done i{font-style:normal;font-size:10px;font-weight:500;color:var(--ink3)}
@@ -1150,21 +1160,22 @@ html{interpolate-size:allow-keywords}
   padding:4px 8px calc(6px + var(--safe-b));
 }
 .composer{
-  display:flex;align-items:flex-end;gap:6px;
+  display:flex;flex-direction:column;align-items:stretch;gap:2px;
   /* 页面底是纯白，输入条必须比底深一档才看得出来；不加描边、不加阴影 */
-  background:var(--field-face);border:0;box-shadow:none;border-radius:24px;
-  padding:3px 4px 3px 10px;
+  background:var(--field-face);border:0;box-shadow:none;border-radius:20px;
+  padding:7px 8px 6px 12px;
 }
 #input{
-  flex:1;resize:none;border:0;background:transparent;color:var(--ink);
-  padding:6px 4px 6px 0;font-family:inherit;
+  display:block;width:100%;resize:none;border:0;background:transparent;color:var(--ink);
+  padding:2px 0;font-family:inherit;
   /* 必须 >=16px：iOS 对小于 16px 的输入框会自动放大页面 */
-  font-size:16px;line-height:1.45;
-  max-height:120px;min-height:30px;outline:none;
+  font-size:16px;line-height:1.5;
+  max-height:110px;min-height:48px;outline:none;
 }
 #input:focus{outline:none;box-shadow:none;border-color:transparent;background:transparent}
-/* AI 详答：固定宽度两态开关，放输入框前；ON 用主色实心，OFF 透明描边。
-   .ctrlrow 是故意隐藏的（Owner 决策），开关必须活在 composer 里。 */
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.composer-toggles{display:flex;align-items:center;gap:6px;min-width:0}
+/* AI 详答 / 回忆：输入区下沿两枚胶囊，放输入框前；ON 用主色实心，OFF 透明描边。 */
 .ai-toggle{
   flex:0 0 auto;align-self:center;border:1px solid var(--line);border-radius:999px;
   background:transparent;color:var(--ink3);font-family:inherit;font-size:12px;line-height:1;
@@ -1173,21 +1184,12 @@ html{interpolate-size:allow-keywords}
 }
 .ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
 .ai-toggle:active{opacity:.75}
-/* AI 详答态：输入条左侧一行小字 + 发送键一圈主色光晕，模式一眼可辨，不动整页主题 */
-.ai-hint{
-  display:none;flex:0 0 auto;align-self:center;white-space:nowrap;
-  font-size:11.5px;color:var(--blue);font-weight:var(--fw-strong);letter-spacing:.02em;
-}
-.composer.ai-on .ai-hint{display:inline}
+/* AI 详答态：发送键一圈主色光晕，模式一眼可辨，不动整页主题。
+   （2026-11-23 按图去掉输入条旁的小字提示：按钮本身已经是状态反馈，不再占横向空间） */
 .composer.ai-on .send{box-shadow:0 0 0 3px rgba(77,107,254,.16)}
 /* 回忆模式（2026-11-22 Owner 定浅黄）：与详答互斥的第三个开关。
-   ON 用琥珀实心 + composer 光晕换黄；hint 说明"逐字进原版、AI 不动原文"，让输入有方向感。 */
+   ON 用琥珀实心 + composer 光晕换黄；按钮文案恒定，靠底色表达状态。 */
 .memo-toggle[aria-pressed="true"]{background:var(--yellow);border-color:var(--yellow);color:#fff;font-weight:var(--fw-strong)}
-.memo-hint{
-  display:none;flex:0 0 auto;align-self:center;white-space:nowrap;
-  font-size:11.5px;color:var(--yellow);font-weight:var(--fw-strong);letter-spacing:.02em;
-}
-.composer.memo-on .memo-hint{display:inline}
 .composer.memo-on .send{box-shadow:0 0 0 3px rgba(216,150,20,.18)}
 /* 原版查看弹窗里的正文块：保留逐字换行，别当富文本洗 */
 .memo-doc{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.65;color:var(--ink);
@@ -1239,9 +1241,9 @@ dialog.ev-dialog::backdrop{
 <div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
 
-<button id="wideToday" class="wide-today" type="button" aria-label="回到今天" title="回到今天页">
-  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
-  今天
+<button id="wideExercise" class="wide-today wide-ex" type="button" aria-label="运动" title="运动：俯卧撑 / 深蹲 / 高抬腿">
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
+  运动
 </button>
 <button id="wideSess" class="wide-today" style="left:92px" type="button" aria-label="对话记录" title="对话记录">
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
@@ -1267,14 +1269,16 @@ dialog.ev-dialog::backdrop{
     <input id="fileInput" type="file" accept=".md,.txt,.csv,.json,.log" multiple style="display:none">
   </div>
   <div class="composer" id="composer">
-    <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
-    <button id="memoToggle" class="ai-toggle memo-toggle" type="button" aria-pressed="false" aria-label="回忆模式开关">回忆</button>
-    <span id="memoHint" class="memo-hint" aria-hidden="true">逐字存入原版回忆录</span>
-    <span id="aiHint" class="ai-hint" aria-hidden="true">联网长答</span>
-    <textarea id="input" rows="1" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
-    <button id="send" class="send" type="button" aria-label="发送">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
-    </button>
+    <textarea id="input" rows="2" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
+    <div class="composer-foot">
+      <span class="composer-toggles">
+        <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
+        <button id="memoToggle" class="ai-toggle memo-toggle" type="button" aria-pressed="false" aria-label="回忆模式开关">回忆</button>
+      </span>
+      <button id="send" class="send" type="button" aria-label="发送">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
+      </button>
+    </div>
   </div>
 </div>
 
@@ -2031,22 +2035,12 @@ dialog.ev-dialog::backdrop{
   $('taskClose').addEventListener('click', closeDrawers);
   $('sessClose').addEventListener('click', closeDrawers);
   $('wideSet').addEventListener('click', function () { openDrawer(setDrawer); });
-  // 横屏「今天」钮：收起所有抽屉/面板 → 今天列滚回顶部 → 整列闪一下蓝光，
-  // 让人一眼确认"这就是今天页"。今天列常驻时它的作用就是定位与确认。
-  $('wideToday').addEventListener('click', function () {
+  // 横屏「运动」钮（2026-11-23）：今天列已常驻，顶部不再需要「今天」入口。
+  // 这里复用竖屏训练弧的同一套 exPanel/exRender/exTap，只是换成右下放射、圆心在左上角此钮。
+  // 注意：真正的 arcOpenFn 绑定在下面运动模块里（同一 IIFE，函数声明已提升），此处直接调用。
+  $('wideExercise').addEventListener('click', function () {
     closeDrawers();
-    var tp = $('tpage');
-    if (tp) {
-      tp.classList.add('on');
-      tp.setAttribute('aria-hidden', 'false');
-      var sc = tp.querySelector('.tpage-scroll');
-      if (sc) sc.scrollTop = 0;
-      tp.classList.remove('wide-flash');
-      void tp.offsetWidth;
-      tp.classList.add('wide-flash');
-      setTimeout(function () { tp.classList.remove('wide-flash'); }, 760);
-    }
-    try { if (typeof tLoad === 'function') tLoad(); } catch (e) {}
+    if (typeof arcToggleFn === 'function') arcToggleFn($('wideExercise'));
   });
   // 横屏「记录」钮：对话记录抽屉入口（wide 下手势禁用，没有它就翻不到历史会话）。
   $('wideSess').addEventListener('click', function () {
@@ -2287,7 +2281,7 @@ dialog.ev-dialog::backdrop{
   function renderAiToggle() {
     if (!aiToggleBtn) return;
     aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
-    aiToggleBtn.textContent = aiMode ? 'AI 详答 · 开' : 'AI 详答';
+    // 按图文案恒定：状态靠底色 + aria-pressed，不再把「· 开」拼进胶囊（2026-11-23）
     input.placeholder = aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…';
     var composer = $('composer');
     if (composer) composer.classList.toggle('ai-on', aiMode);
@@ -2297,12 +2291,10 @@ dialog.ev-dialog::backdrop{
   function renderMemoToggle() {
     if (!memoToggleBtn) return;
     memoToggleBtn.setAttribute('aria-pressed', memoMode ? 'true' : 'false');
-    memoToggleBtn.textContent = memoMode ? '回忆 · 开' : '回忆';
     var composer = $('composer');
     if (composer) composer.classList.toggle('memo-on', memoMode);
     if (aiToggleBtn) {
       aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
-      aiToggleBtn.textContent = aiMode ? 'AI 详答 · 开' : 'AI 详答';
       if (composer) composer.classList.toggle('ai-on', aiMode);
     }
     input.placeholder = memoMode ? '想到哪写到哪，原话存进回忆录原版…'
@@ -4850,15 +4842,26 @@ dialog.ev-dialog::backdrop{
   Array.prototype.forEach.call(document.querySelectorAll('.ex-btn'), function (b) {
     b.addEventListener('click', function () { exTap(b.getAttribute('data-kind'), b); });
   });
-  // ---- 训练弧（外屏）：以训练钮为圆心的左侧放射菜单（10:30 / 9:00 / 7:30）+ q弹弹出 ----
-  var arcPanel = $('exPanel'), btnEx = $('btnExercise'), arcOpen = false;
-  var ARC_ANG = [155, 110, 65];   // 逆时针转 20°：俯卧撑(左上) / 深蹲(上偏左) / 高抬腿(右上偏正)，避开右边缘被裁
+  // ---- 训练弧：同一套 exPanel/ex-btn，按姿态换圆心与方向 ----
+  //   外屏(cover)：圆心=右下训练钮，左侧放射 10:30/9:00/7:30（ARC_COVER_ANG）
+  //   横屏/电脑(wide)：圆心=左上角「运动」钮，右下放射（ARC_WIDE_ANG）——2026-11-23 Owner 定
+  //   dy 取负号因为屏幕 y 向下而角度用数学系（逆时针为正）。
+  var arcPanel = $('exPanel'), btnEx = $('btnExercise'), wideEx = $('wideExercise'), arcOpen = false;
+  var ARC_COVER_ANG = [155, 110, 65];   // 左上 / 上偏左 / 右上，避开右边缘被裁
+  var ARC_WIDE_ANG = [-28, -55, -82];   // 右下扇形（负角→dy 向下）：俯卧撑(右偏下)/深蹲(右下)/高抬腿(下偏右)
+  function arcAnchor() {
+    return document.body.classList.contains('posture-wide') ? wideEx : btnEx;
+  }
   function arcLayout(final) {
-    if (!btnEx || !arcPanel) return;
-    var r = btnEx.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 94;
+    if (!arcPanel) return;
+    var anchor = arcAnchor();
+    if (!anchor) return;
+    var wide = document.body.classList.contains('posture-wide');
+    var r = anchor.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 94;
+    var angs = wide ? ARC_WIDE_ANG : ARC_COVER_ANG;
     var btns = arcPanel.querySelectorAll('.ex-btn');
     for (var i = 0; i < btns.length; i++) {
-      var b = btns[i], a = ARC_ANG[i] * Math.PI / 180;
+      var b = btns[i], a = angs[i] * Math.PI / 180;
       var dx = Math.cos(a) * R, dy = -Math.sin(a) * R;
       b.style.left = cx + 'px'; b.style.top = cy + 'px';
       if (final) {
@@ -4881,10 +4884,15 @@ dialog.ev-dialog::backdrop{
     arcOpen = false; arcLayout(false); document.body.classList.remove('ex-open');
     setTimeout(function () { if (!arcOpen && arcPanel) arcPanel.hidden = true; }, 420);
   }
-  if (btnEx) btnEx.addEventListener('click', function () { if (arcOpen) arcCloseFn(); else arcOpenFn(); });
+  // 统一开合：竖屏训练钮 / 横屏运动钮都走这里；传锚点是为了点开合钮时不被"点外部关闭"误伤。
+  function arcToggleFn(anchor) {
+    if (arcOpen && arcAnchor() === anchor) arcCloseFn();
+    else { if (arcOpen) arcCloseFn(); arcOpenFn(); }
+  }
+  if (btnEx) btnEx.addEventListener('click', function () { arcToggleFn(btnEx); });
   document.addEventListener('click', function (e) {
     if (!arcOpen) return;
-    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise'))) return;
+    if (e.target.closest && (e.target.closest('#exPanel') || e.target.closest('#btnExercise') || e.target.closest('#wideExercise'))) return;
     arcCloseFn();
   });
   window.addEventListener('resize', function () { if (arcOpen) arcCloseFn(); });

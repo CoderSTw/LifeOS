@@ -942,7 +942,8 @@ async function jobSynthesis(env, ctx) {
   };
 }
 
-// 任务：人名等价学习刷新（P1-6）。扫 doc_corrections 新更正→lifeos_name_equiv。
+// 任务：人名等价学习刷新（P1-6 / P1-10 整名对）。扫 doc_corrections 新更正→lifeos_name_pair；
+// 源名与目标都是档案真人的更正直接拒绝学习（束磊≠王磊，Owner 点名的逻辑红线）。
 // KV 游标只扫新行，重复执行不虚增 hits；0 次模型调用，纯 SQL。
 async function jobNameEquiv(env, ctx) {
   let afterId = 0;

@@ -94,6 +94,22 @@ export async function decisionTrack(env, body = {}) {
   return decisionTransit(env, body.decision_id, "tracking");
 }
 
+// changed（被新决策取代）带双向指针：旧行记 superseded_by（借鉴 ADR superseded 语义——
+// 不改写旧判断，只标注"后来换决定了"，经验库可回溯演化链）。
+export async function decisionChanged(env, body = {}) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  const r = await decisionTransit(env, body.decision_id, "changed");
+  if (r.ok && body.superseded_by) {
+    const sid = clampStr(body.superseded_by, 40);
+    const tgt = await env.DB.prepare("SELECT decision_id FROM lifeos_decisions WHERE decision_id=?1").bind(sid).first();
+    if (tgt) {
+      await env.DB.prepare("UPDATE lifeos_decisions SET superseded_by=?1, updated_at=?2 WHERE decision_id=?3")
+        .bind(sid, nowIso(), clampStr(body.decision_id, 40)).run().catch(() => {});
+    }
+  }
+  return r;
+}
+
 async function decisionTransit(env, decisionId, to) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const id = clampStr(decisionId, 40);

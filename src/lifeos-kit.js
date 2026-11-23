@@ -32,7 +32,7 @@ import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interv
 // P3-B 数据源统一管理 + 日历 ICS 只读导入（零依赖模块，不成环）
 import { sourcesOverview, importCalendarIcs, calendarList } from "./data-sources.js";
 // P4 决策历史与复盘闭环（decisionPropose 只进访谈队列；AI 无权直接建正式决策）
-import { decisionCreate, decisionConfirm, decisionTrack, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, REVIEW_QUESTIONS } from "./decisions.js";
+import { decisionCreate, decisionConfirm, decisionTrack, decisionChanged, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, REVIEW_QUESTIONS } from "./decisions.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2379,6 +2379,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "decisions/create" && method === "POST") return ok(await decisionCreate(env, body));
     if (action === "decisions/confirm" && method === "POST") return ok(await decisionConfirm(env, body));
     if (action === "decisions/track" && method === "POST") return ok(await decisionTrack(env, body));
+    if (action === "decisions/changed" && method === "POST") return ok(await decisionChanged(env, body)); // 被新决策取代：带 superseded_by 指针
     if (action === "decisions/update" && method === "POST") return ok(await decisionUpdate(env, body));
     if (action === "decisions/review" && method === "POST") return ok(await decisionReview(env, body));
     if (action === "decisions/due" && method === "GET") return ok(await decisionDueReviews(env, {}));

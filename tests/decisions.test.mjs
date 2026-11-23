@@ -3,7 +3,7 @@
 // 全部假环境（fake db），不连库。
 import assert from "node:assert/strict";
 import {
-  decisionCreate, decisionConfirm, decisionTrack, decisionUpdate, decisionReview,
+  decisionCreate, decisionConfirm, decisionTrack, decisionChanged, decisionUpdate, decisionReview,
   decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose,
   REVIEW_QUESTIONS
 } from "../src/decisions.js";
@@ -92,6 +92,10 @@ function makeEnv(seedDecisions = [], seedGaps = []) {
           if (/^SELECT decision_id, status FROM lifeos_decisions/.test(sql)) {
             const r = D.find((d) => d.decision_id === step.binds[0]);
             return r ? { decision_id: r.decision_id, status: r.status } : null;
+          }
+          if (/^SELECT decision_id FROM lifeos_decisions/.test(sql)) {
+            const r = D.find((d) => d.decision_id === step.binds[0]);
+            return r ? { decision_id: r.decision_id } : null;
           }
           if (/^SELECT chosen_option FROM lifeos_decisions/.test(sql)) {
             const r = D.find((d) => d.decision_id === step.binds[0]);
@@ -198,6 +202,20 @@ t("track：confirmed→tracking", async () => {
   const r = await decisionTrack(env, { decision_id: "DC-A" });
   assert.equal(r.ok, true);
   assert.equal(env.DB._D[0].status, "tracking");
+});
+t("changed 带 superseded_by 双向指针（借鉴 ADR：不改旧判断只标替代）", async () => {
+  const env = makeEnv([
+    ...seedConfirmed(),
+    { decision_id: "DC-A2", problem: "改回周报", status: "confirmed", chosen_option: "改回", created_at: "1", updated_at: "1" }
+  ]);
+  const r = await decisionChanged(env, { decision_id: "DC-A", superseded_by: "DC-A2" });
+  assert.equal(r.ok, true);
+  assert.equal(env.DB._D[0].status, "changed");
+  assert.equal(env.DB._D[0].superseded_by, "DC-A2", "旧决策记下被谁取代");
+  // 目标不存在时不写指针，状态照常迁移
+  const r2 = await decisionChanged(env, { decision_id: "DC-A2", superseded_by: "NOT-EXIST" });
+  assert.equal(r2.ok, true);
+  assert.equal(env.DB._D[1].superseded_by, undefined);
 });
 
 // ---------------------------------------------------------------- 版本快照与历史锁定

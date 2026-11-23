@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T08:02:52Z";
+export const MOBILE_BUILD = "2026-11-23T08:15:07Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -78,6 +78,11 @@ export const MOBILE_HTML = String.raw`<!doctype html>
   --composer-shadow:0 1px 3px rgba(20,22,28,.04),0 4px 14px rgba(20,22,28,.03);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+/* 2026-11-23 Owner：全局取消滚动条（所有可上下滑的页面都不要右侧灰条）。
+   WebKit 用 ::-webkit-scrollbar{display:none}，Firefox 用 scrollbar-width:none。
+   滚动本身保留，只是不画滚动条。 */
+*{scrollbar-width:none;-ms-overflow-style:none}
+*::-webkit-scrollbar{display:none;width:0;height:0}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:var(--bg);height:100%;overflow:hidden;overscroll-behavior:none}
 html,body{height:100%}
 body{
@@ -108,11 +113,7 @@ body{
 #btnSettings svg{transform:none}
 .top h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
 /* 首页顶部两条提示（今日一句条、外屏挤窄提示）已按 Owner 2026-11-17 要求彻底移除。
-   滚动条用页面自己的视觉语言 */
-.chat::-webkit-scrollbar,.drawer-body::-webkit-scrollbar{width:4px}
-.chat::-webkit-scrollbar-track,.drawer-body::-webkit-scrollbar-track{background:transparent}
-.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(20,22,28,.14);border-radius:99px}
-.chat::-webkit-scrollbar-thumb:hover,.drawer-body::-webkit-scrollbar-thumb:hover{background:rgba(20,22,28,.26)}
+   滚动条已在全局统一取消（见顶部 *::-webkit-scrollbar 规则）。 */
 #btnTasks{display:none}
 .icon{
   border:0;background:none;font-size:18px;line-height:1;cursor:pointer;
@@ -126,6 +127,9 @@ body{
   flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
   padding:20px 16px 8px;display:flex;flex-direction:column;gap:14px;
 }
+/* 2026-11-23 Owner：外屏空态首页（只有品牌+引导语）不该能上下拉动。
+   有对话后 hideEmpty() 移除 .empty-state，滚动恢复（历史消息仍需滑）。 */
+.chat.empty-state{overflow:hidden}
 .empty{margin:auto;text-align:center;color:var(--ink3);padding:40px 24px}
 .empty .t{font-size:15px;color:var(--ink2);margin:0}
 .empty .brand{width:54px;height:54px;margin:0 auto 16px;display:block;color:var(--blue)}
@@ -532,8 +536,9 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .composer{max-width:760px;margin-left:auto;margin-right:auto}
 .drawer.on{transform:translateX(0)}
 .drawer-h{
-  flex:0 0 auto;height:52px;display:flex;align-items:center;justify-content:space-between;
-  padding:0 8px 0 16px;border-bottom:1px solid var(--line);font-weight:600;font-size:15px;
+  flex:0 0 auto;height:56px;display:flex;align-items:center;justify-content:space-between;
+  /* 2026-11-23 Owner：圆角屏遮挡小字，抽屉标题（含对话记录）放大到 22px */
+  padding:0 8px 0 16px;border-bottom:1px solid var(--line);font-weight:600;font-size:22px;
 }
 .drawer-body{flex:1;overflow-y:auto;padding:12px 16px calc(16px + var(--safe-b))}
 /* 双 Tab */
@@ -904,7 +909,6 @@ body{background:var(--bg)}
   body.set-open,body.sess-open{background:#0B0D11}
   .tcheck{border-color:rgba(255,255,255,.18)}
   .tbadge{background:rgba(255,255,255,.08)}
-  .today-items::-webkit-scrollbar-thumb,.chat::-webkit-scrollbar-thumb,.drawer-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16)}
   .md th{background:#20252F}
 }
 
@@ -976,7 +980,8 @@ body.today-open .top{display:none}
 .tpage-scroll{flex:1;min-height:0;overflow-y:auto;padding:4px 16px calc(30px + var(--safe-b))}
 /* 顶部名言：不做卡片，直接当页首大字号（iOS 的 title 层级） */
 .tpage-h{display:none;align-items:center;justify-content:space-between;flex:0 0 auto;padding:6px 10px 2px 14px}
-.tpage-t{font-size:15px;font-weight:600;color:var(--ink2);letter-spacing:.2px}
+/* 2026-11-23 Owner：圆角屏会遮挡小字，标题放大到 22px */
+.tpage-t{font-size:22px;font-weight:600;color:var(--ink2);letter-spacing:.2px}
 .thero{display:block;padding:12px 4px 20px}
 .thero-row{display:flex;align-items:flex-start;gap:10px}
 .tquote{flex:1;min-width:0;font-size:17px;color:var(--ink);font-weight:600;line-height:1.55;letter-spacing:.1px;text-wrap:pretty}
@@ -1286,7 +1291,7 @@ dialog.ev-dialog::backdrop{
   记录
 </button>
 
-<main id="chat" class="chat">
+<main id="chat" class="chat empty-state">
   <div id="empty" class="empty">
     <svg class="brand" viewBox="0 0 180 180" fill="none" aria-hidden="true">
       <path d="M115 47A50 50 0 1 0 139 99" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
@@ -2474,6 +2479,8 @@ dialog.ev-dialog::backdrop{
   function hideEmpty() {
     if (empty && empty.parentNode) empty.parentNode.removeChild(empty);
     empty = null;
+    // 空态结束，恢复对话区滚动（历史消息需要上下翻）
+    if (chat) chat.classList.remove('empty-state');
   }
 
   function addUser(text, noSave) {

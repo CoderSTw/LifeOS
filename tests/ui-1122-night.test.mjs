@@ -156,6 +156,19 @@ t("H：横屏按钮互换 + 三处左对齐 + 竖屏三按钮上移", () => {
     "竖屏 rail bottom 提到 118px");
 });
 
+t("I：标题字号 22px（圆角屏遮挡）+ 全局无滚动条 + 空态首页禁滑", () => {
+  assert.ok(/\.tpage-t\{font-size:22px/.test(page), "今天标题 22px");
+  assert.ok(/\.drawer-h\{[\s\S]{0,260}?font-size:22px/.test(page), "对话记录等抽屉标题 22px");
+  // 全局滚动条取消：WebKit + Firefox 两套
+  assert.ok(/\*::-webkit-scrollbar\{display:none;width:0;height:0\}/.test(page), "全局隐藏 WebKit 滚动条");
+  assert.ok(/\*\{scrollbar-width:none;-ms-overflow-style:none\}/.test(page), "Firefox/Edge 滚动条也隐藏");
+  assert.ok(!/\.chat::-webkit-scrollbar\{width:4px\}/.test(page), "旧的 4px 灰滚动条已删");
+  // 空态首页禁滑，有对话恢复
+  assert.ok(/<main id="chat" class="chat empty-state">/.test(page), "chat 初始空态 class");
+  assert.ok(/\.chat\.empty-state\{overflow:hidden\}/.test(page), "空态禁止滚动");
+  assert.ok(/if \(chat\) chat\.classList\.remove\('empty-state'\)/.test(page), "hideEmpty 恢复滚动");
+});
+
 // 全部 t() 的微任务排空后再汇总（否则 n 还没加就打印）。
 setTimeout(() => {
   console.log(`\n${n - bad}/${n} passed`);

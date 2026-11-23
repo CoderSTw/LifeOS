@@ -23,6 +23,7 @@ import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.j
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
+import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats } from "./confirmations.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -2253,6 +2254,12 @@ export async function todaySummary(env, date) {
   };
 }
 
+// P1-5 确认中心桥接：confirmations.js 不反向 import 本模块（会成环），
+// 处置/读写函数从这里按引用注入。新增处置动作只改这一处。
+function kitBridge(e) {
+  return { all, one, run, isJunkProposalValue, proposalDecide, eventDecide, confirmDecide, pinnedSet };
+}
+
 export async function handleKit(request, env, url) {  const raw = url.pathname.replace(/^\/m/, "");
   const seg = raw.replace(/^\/api\/kit\/?/, "").split("/").filter(Boolean);
   const action = seg.join("/") || "";
@@ -2307,6 +2314,22 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "proposals" && method === "GET") return ok(await proposalsList(env));
     if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
     if (action === "proposals/decide-batch" && method === "POST") return ok(await proposalsDecideBatch(env, body));
+    // P1-5 确认中心：三表逻辑视图（数据原位不动，处置桥接回现有函数）
+    if (action === "confirmations/list" && method === "GET") {
+      return ok(await confirmationsList(env, kitBridge(env)));
+    }
+    if (action === "confirmations/decide" && method === "POST") {
+      return ok(await confirmationDecide(env, kitBridge(env), body));
+    }
+    if (action === "confirmations/adopt-low-risk" && method === "POST") {
+      return ok(await adoptLowRiskBatch(env, kitBridge(env), body));
+    }
+    if (action === "confirmations/undo-batch" && method === "POST") {
+      return ok(await undoConfirmBatch(env, kitBridge(env), body));
+    }
+    if (action === "confirmations/stats" && method === "GET") {
+      return ok(await confirmationsStats(env, kitBridge(env)));
+    }
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));
     if (action === "timeline/money" && method === "GET") return ok(await moneyCurve(env, q("force") === "1"));

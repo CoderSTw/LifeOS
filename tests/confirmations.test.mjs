@@ -1,0 +1,151 @@
+// P1-5 确认中心逻辑视图单测：纯函数 + 假桥接，不连库、不 import lifeos-kit（避长依赖链）。
+import assert from "node:assert/strict";
+import {
+  classifyImpact, isLowRiskAdoptable, confirmationsList,
+  confirmationDecide, adoptLowRiskBatch, undoConfirmBatch
+} from "../src/confirmations.js";
+
+let n = 0, bad = 0;
+const t = (name, fn) => Promise.resolve().then(fn).then(
+  () => { n++; console.log("  ok - " + name); },
+  (e) => { bad++; n++; console.log("  FAIL - " + name + "\n    " + (e && e.stack || e)); process.exitCode = 1; });
+
+// ---------------------------------------------------------------- 假数据与假桥接
+const PROPS = [
+  { id: 1, fact_key: "常用手机", value: "iPhone 15", sources: 2, audit_json: '{"verdict":"adopt","score":90}',
+    evidence_json: '[{"title":"回忆录一"}]', created_at: "2026-11-22 01:00:00", status: "pending" },
+  { id: 2, fact_key: "体重", value: "70公斤", sources: 1, audit_json: '{"verdict":"adopt","score":90}',
+    evidence_json: '[]', created_at: "2026-11-21 01:00:00", status: "pending" },       // sources=1 不低风险
+  { id: 3, fact_key: "婚姻状况", value: "已婚", sources: 3, audit_json: '{"verdict":"adopt","score":95}',
+    evidence_json: '[{"title":"微信"}]', created_at: "2026-11-20 01:00:00", status: "pending" }, // 高危拦截
+  { id: 4, fact_key: "爱好", value: "登山", sources: 2, audit_json: '{"verdict":"doubt","score":30}',
+    evidence_json: '[]', created_at: "2026-11-19 01:00:00", status: "pending" },       // doubt 不低风险
+  { id: 5, fact_key: "性别", value: "男", sources: 9, audit_json: '{"verdict":"adopt","score":99}',
+    evidence_json: '[]', created_at: "2026-11-18 01:00:00", status: "pending" }        // 垃圾值直接不进中心
+];
+const EVENTS = [
+  { event_id: "EV-1", title: "做了胃镜", date: "2026-05-01", category: "健康", notes: "结果正常",
+    evidence_json: '[{"doc_id":"d1","title":"报告"}]', confidence: "mid", created_at: "2026-11-21" },
+  { event_id: "EV-2", title: "换工作", date: "2026-07-01", category: "工作", notes: "调入新部门",
+    evidence_json: '[]', confidence: "high", created_at: "2026-11-22" }
+];
+const CARDS = [
+  { id: 7, kind: "user_report", original_text: "AI把妈名字安到配偶", ai_claim: "这条回答不对",
+    status: "pending", created_at: "2026-11-22 10:00:00" }
+];
+
+function makeKit() {
+  const decided = [];
+  return {
+    decided,
+    async all(env, sql) {
+      if (/pinned_proposal/.test(sql)) return PROPS;
+      if (/lifeos_event/.test(sql)) return EVENTS;
+      if (/confirm_cards/.test(sql)) return CARDS;
+      if (/lifeos_confirm_batch/.test(sql)) return makeKit._batchRows || [];
+      return [];
+    },
+    async one(env, sql, ...binds) {
+      if (/FROM pinned_proposal WHERE id/.test(sql)) return PROPS.find((p) => p.id === binds[0]) || null;
+      if (/lifeos_confirm_batch/.test(sql)) return null;
+      return null;
+    },
+    async run(env, sql, ...binds) {
+      (makeKit._writes = makeKit._writes || []).push({ sql, binds });
+      return { success: true };
+    },
+    isJunkProposalValue(v) { return /^(男|女|我|你|他|她|它|对方|本人)$/.test(String(v).trim()); },
+    async proposalDecide(env, body) { decided.push(["prop", body.id, body.action]); return { ok: true }; },
+    async eventDecide(env, body) { decided.push(["event", body.event_id, body.action]); return { ok: true }; },
+    async confirmDecide(env, body) { decided.push(["card", body.id, body.action]); return { ok: true }; },
+    async pinnedSet(env, body) { decided.push(["pin", body.fact_key, body.remove ? "remove" : "set"]); return { ok: true }; }
+  };
+}
+
+// ---------------------------------------------------------------- 影响级别
+await t("健康/财务/身份类判 high，一般事实判 mid", () => {
+  assert.equal(classifyImpact("fact", { fact_key: "血压", value: "130/85" }), "high");
+  assert.equal(classifyImpact("fact", { fact_key: "婚姻状况", value: "已婚" }), "high");
+  assert.equal(classifyImpact("fact", { fact_key: "常用手机", value: "iPhone 15" }), "mid");
+  assert.equal(classifyImpact("event", { category: "健康" }), "high");
+  assert.equal(classifyImpact("event", { category: "工作" }), "mid");
+  assert.equal(classifyImpact("correction", { ai_claim: "这条回答不对" }), "mid");
+});
+
+await t("低风险=adopt≥85+双来源+非高危，四道门槛缺一不可", () => {
+  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), true);
+  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: { verdict: "adopt", score: 80 }, impact: "mid" }), false); // 分不够
+  assert.equal(isLowRiskAdoptable({ sources: 1 }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), false); // 来源不够
+  assert.equal(isLowRiskAdoptable({ sources: 3 }, { audit: { verdict: "adopt", score: 95 }, impact: "high" }), false); // 高危
+  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: null, impact: "mid" }), false);   // 未预检
+});
+
+// ---------------------------------------------------------------- 统一列表
+const kit = makeKit();
+const list = await confirmationsList({}, kit, { limit: 10 });
+await t("三表合成统一卡片形状，高危置顶，垃圾值不进中心", () => {
+  assert.equal(list.total_pending, 7);   // 提案 4 条（id5 垃圾被排除）+ 事件 2 + 卡 1
+  const types = new Set(list.items.map((x) => x.item_id.split("#")[0]));
+  assert.deepEqual([...types].sort(), ["card", "event", "fact"]);
+  assert.ok(list.items.every((x) => !String(x.item_id).endsWith("#5")), "垃圾候选不该在");
+  assert.equal(list.items[0].impact_level, "high", "高危必须排最前");
+});
+await t("counts 分型分档正确", () => {
+  assert.equal(list.counts.fact, 4);
+  assert.equal(list.counts.event, 2);
+  assert.equal(list.counts.correction, 1);
+  assert.equal(list.counts.high, 3, "婚姻状况提案 + 健康事件 + 含「配偶」的纠错卡");
+  assert.equal(list.counts.low_risk, 1, "只有 id1 常用手机够低风险");
+});
+
+// ---------------------------------------------------------------- 处置路由
+await t("decide 把统一动作路由回各表原生函数", async () => {
+  const k = makeKit();
+  await confirmationDecide({}, k, { item_id: "fact#1", action: "accept" });
+  await confirmationDecide({}, k, { item_id: "event#EV-1", action: "accept" });
+  await confirmationDecide({}, k, { item_id: "card#7", action: "reject" });
+  assert.deepEqual(k.decided, [
+    ["prop", 1, "accept"], ["event", "EV-1", "confirm"], ["card", 7, "reject"]
+  ]);
+});
+await t("item_id 非法/动作非法直接拒，不碰任何表", async () => {
+  const k = makeKit();
+  const a = await confirmationDecide({}, k, { item_id: "bogus#1", action: "accept" });
+  const b = await confirmationDecide({}, k, { item_id: "fact#1", action: "nuke" });
+  assert.equal(a.ok, false); assert.equal(b.ok, false);
+  assert.equal(k.decided.length, 0);
+});
+await t("source=auto 的机器路径一律拒绝（高影响必须人工）", async () => {
+  const k = makeKit();
+  const r = await confirmationDecide({}, k, { item_id: "card#7", action: "accept", source: "auto" });
+  assert.equal(r.code, "high_impact_requires_human");
+  assert.equal(k.decided.length, 0);
+});
+
+// ---------------------------------------------------------------- 批量采纳与撤销
+await t("批量采纳只吃低风险（1条），写批次审计行，上限20", async () => {
+  makeKit._writes = [];
+  const k = makeKit();
+  const r = await adoptLowRiskBatch({}, k, {});
+  assert.equal(r.done, 1);
+  assert.match(r.batch_id, /^CFB-\d{14}$/);
+  assert.equal(k.decided[0][1], 1, "只采纳了 id1");
+  const w = makeKit._writes.find((x) => /INSERT OR REPLACE INTO lifeos_confirm_batch/.test(x.sql));
+  assert.ok(w, "必须先写批次审计行");
+});
+await t("撤销批次=移除小抄条目+提案退回 pending+台账标 undone", async () => {
+  makeKit._writes = [];
+  makeKit._batchRows = [{
+    item_type: "fact", target_ref: "1", fact_key: "出生年份", before_status: "pending", wrote_fact: 1
+  }];
+  const k = makeKit();
+  const r = await undoConfirmBatch({}, k, { batch_id: "CFB-X" });
+  assert.equal(r.undone, 1);
+  assert.deepEqual(k.decided[0], ["pin", "出生年份", "remove"]);
+  const back = makeKit._writes.find((x) => /UPDATE pinned_proposal SET status/.test(x.sql));
+  assert.equal(back.binds[0], "pending");
+  makeKit._batchRows = [];
+});
+
+console.log("confirmations: " + n + " tests, " + bad + " failed");
+if (bad) process.exitCode = 1;

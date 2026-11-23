@@ -1,0 +1,248 @@
+// LifeOS 确认中心 · P1-5（2026-11-23）：三张物理表的逻辑视图，零迁移零改写入。
+//
+// 设计（用户拍板：第一版走逻辑视图；将来若要物化成 confirmation_item，
+// 本文件的 map 函数就是现成的导入脚本）：
+//   · 数据本体原位不动：pinned_proposal（事实提案）/ lifeos_event（事件草稿）/
+//     confirm_cards（纠错与冲突卡）。处置动作一律桥接回各表现有函数
+//     （proposalDecide / eventDecide / confirmDecide），复用它们的留痕与撤销路径。
+//   · 本模块只负责：统一卡片形状 + 影响级别判定 + 低风险批量采纳护栏 + 批次撤销。
+//   · 循环约束：lifeos-kit 导入本模块，本模块绝不反向 import lifeos-kit——
+//     处置函数由 handleKit 以 kit 桥接参数注入（同 daily-batch 的内联教训）。
+//
+// 影响级别（用户 2026-11-23 批准的草案）：
+//   high 健康医疗 / 财务合同 / 身份关系——必须逐条确认，永不进批量采纳；
+//   mid  一般事实候选——逐条确认，批量不提供采纳（沿用 11-22 保守策略）；
+//   low  审计预检 adopt≥85 且独立来源≥2 且非高危——可批量采纳，留痕可撤销。
+
+export const CONFIRM_IMPACT_HIGH_RE =
+  /(健康|疾病|症状|诊断|用药|吃药|手术|体检|停经|月经|血压|血糖|心率|血氧|睡眠|抑郁|焦虑|戒烟|酒|健身|康复|医院|门诊|财务|金额|存款|借(款|给?)|欠|工资|报销|发票|合同|签约|赔偿|投资|理财|股票|基金|保险|婚姻|结婚|离婚|未婚|配偶|妻子|丈夫|老婆|对象|恋爱|初恋|相亲|亲属|父子|母子|父女|母女|兄弟姐妹|出生|生日|户籍|身份|姓名是|名叫|改名)/;
+
+// event 按 category 粗分：这三类归 high（与上面口径一致），其余 mid。
+const EVENT_HIGH_CATEGORIES = new Set(["健康", "财务", "感情"]);
+
+export function classifyImpact(type, row) {
+  if (type === "event") {
+    return EVENT_HIGH_CATEGORIES.has(String(row.category || "")) ? "high" : "mid";
+  }
+  const text = [row.fact_key, row.value, row.title, row.original_text, row.ai_claim]
+    .filter(Boolean).join(" ");
+  return CONFIRM_IMPACT_HIGH_RE.test(text) ? "high" : "mid";
+}
+
+// 低风险 = fact 类 + 审计 adopt + score≥85 + sources≥2 + 非高危 + 非垃圾值。
+export function isLowRiskAdoptable(factRow, { audit, impact }) {
+  if (impact === "high") return false;
+  if (!audit || audit.verdict !== "adopt") return false;
+  if (Number(audit.score) < 85) return false;
+  if (Number(factRow.sources) < 2) return false;
+  return true;
+}
+
+function parseAudit(raw) {
+  try {
+    const a = JSON.parse(String(raw || "null"));
+    if (a && a.verdict) return { verdict: String(a.verdict), score: Number(a.score) || 0 };
+  } catch { /* 脏数据不影响本体 */ }
+  return null;
+}
+
+function srcRefs(evidenceJson) {
+  try {
+    const j = JSON.parse(String(evidenceJson || "[]"));
+    if (!Array.isArray(j)) return [];
+    return j.slice(0, 3).map((e) => String(e.title || e.path || e.doc || "").slice(0, 60)).filter(Boolean);
+  } catch { return []; }
+}
+
+// ---------------------------------------------------------------- 统一列表
+export async function confirmationsList(env, kit, opts = {}) {
+  const limit = Math.max(1, Math.min(50, Number(opts.limit) || 10));
+  const items = [];
+
+  // 1) 事实提案（pending）
+  const props = await kit.all(env,
+    "SELECT id, fact_key, value, sources, evidence_json, audit_json, created_at " +
+    "FROM pinned_proposal WHERE status='pending' ORDER BY created_at DESC LIMIT 400");
+  for (const p of (props || [])) {
+    if (kit.isJunkProposalValue(p.value)) continue;   // 垃圾候选不进中心（列表读时已由老路径 dismiss 留痕）
+    const impact = classifyImpact("fact", p);
+    const audit = parseAudit(p.audit_json);
+    items.push({
+      item_id: "fact#" + p.id, item_type: "fact",
+      subject: p.fact_key, candidate: String(p.value || "").slice(0, 300),
+      source_refs: srcRefs(p.evidence_json), evidence_count: Number(p.sources || 0),
+      confidence: audit ? audit.score : null, audit_verdict: audit ? audit.verdict : null,
+      impact_level: impact,
+      low_risk: isLowRiskAdoptable(p, { audit, impact }),
+      status: "pending", created_at: p.created_at
+    });
+  }
+
+  // 2) 事件草稿（draft）
+  const evs = await kit.all(env,
+    "SELECT event_id, title, date, category, notes, evidence_json, confidence, created_at " +
+    "FROM lifeos_event WHERE status='draft' AND COALESCE(deleted_at,'')='' " +
+    "ORDER BY (date IS NULL), date DESC LIMIT 100");
+  for (const e of (evs || [])) {
+    const impact = classifyImpact("event", e);
+    items.push({
+      item_id: "event#" + e.event_id, item_type: "event",
+      subject: String(e.title || "").slice(0, 120),
+      candidate: [e.date || "日期不明", e.category || "", String(e.notes || "").slice(0, 200)].filter(Boolean).join(" · "),
+      source_refs: srcRefs(e.evidence_json), evidence_count: srcRefs(e.evidence_json).length,
+      confidence: e.confidence || null, audit_verdict: null,
+      impact_level: impact, low_risk: false,
+      status: "draft", created_at: e.created_at
+    });
+  }
+
+  // 3) 纠错/冲突卡（pending）
+  const cards = await kit.all(env,
+    "SELECT id, kind, original_text, ai_claim, status, created_at FROM confirm_cards " +
+    "WHERE status='pending' ORDER BY created_at DESC LIMIT 50");
+  for (const c of (cards || [])) {
+    const impact = classifyImpact("correction", c);
+    items.push({
+      item_id: "card#" + c.id, item_type: "correction",
+      subject: c.kind || "conflict",
+      candidate: String(c.ai_claim || c.original_text || "").slice(0, 300),
+      original: String(c.original_text || "").slice(0, 200),
+      source_refs: [], evidence_count: 0,
+      confidence: null, audit_verdict: null,
+      impact_level: impact, low_risk: false,
+      status: "pending", created_at: c.created_at
+    });
+  }
+
+  // 排序：high 置顶（必须人看），其次 mid，low 可批量垫底；组内新→旧。
+  const rank = { high: 0, mid: 1 };
+  items.sort((a, b) =>
+    (rank[a.impact_level] ?? 1) - (rank[b.impact_level] ?? 1) ||
+    String(b.created_at || "").localeCompare(String(a.created_at || "")));
+
+  const lowRisk = items.filter((x) => x.low_risk);
+  return {
+    ok: true,
+    total_pending: items.length,
+    counts: {
+      high: items.filter((x) => x.impact_level === "high").length,
+      mid: items.filter((x) => x.impact_level === "mid" && !x.low_risk).length,
+      low_risk: lowRisk.length,
+      fact: items.filter((x) => x.item_type === "fact").length,
+      event: items.filter((x) => x.item_type === "event").length,
+      correction: items.filter((x) => x.item_type === "correction").length
+    },
+    items: items.slice(0, limit),
+    note: "高危（健康/财务/身份关系）必须逐条确认；低风险=审计adopt≥85+双来源，可批量采纳，整批可撤销"
+  };
+}
+
+// ---------------------------------------------------------------- 单条处置
+// 统一动作词 → 各表原生动作；处置复用现有函数，不重写业务。
+export async function confirmationDecide(env, kit, body) {
+  const itemId = String(body.item_id || "").trim();
+  const action = String(body.action || "").trim();
+  const m = itemId.match(/^(fact|event|card)#(.+)$/);
+  if (!m) return { ok: false, code: "item_id_bad" };
+  const [, type, ref] = m;
+  if (!["accept", "reject", "dismiss", "edit"].includes(action)) {
+    return { ok: false, code: "bad_action" };
+  }
+  // 高危拦截：批量之外的逐条动作允许 accept，但高影响信息必须带证据展示过——
+  // 前端负责展示证据；后端在这里只挡「高影响 + 非人工按钮」的机器路径（source=auto）。
+  if (body.source === "auto") return { ok: false, code: "high_impact_requires_human" };
+
+  if (type === "fact") {
+    if (action === "accept") return await kit.proposalDecide(env, { id: Number(ref), action: "accept" });
+    if (action === "edit") return await kit.proposalDecide(env, { id: Number(ref), action: "accept" });
+    return await kit.proposalDecide(env, { id: Number(ref), action: "reject" });
+  }
+  if (type === "event") {
+    if (action === "accept") return await kit.eventDecide(env, { event_id: ref, action: "confirm" });
+    if (action === "dismiss") return await kit.eventDecide(env, { event_id: ref, action: "delete" });
+    return await kit.eventDecide(env, { event_id: ref, action: "reject" });
+  }
+  // card
+  if (action === "accept") return await kit.confirmDecide(env, { id: Number(ref), action: "accept" });
+  if (action === "edit") return await kit.confirmDecide(env, { id: Number(ref), action: "edit", edit: body.edit });
+  return await kit.confirmDecide(env, { id: Number(ref), action: "reject" });
+}
+
+// ---------------------------------------------------------------- 低风险批量采纳
+// 护栏（用户 2026-11-23 批准）：仅 fact 且 low_risk；单批 ≤20；整批留痕，一键撤销。
+export async function adoptLowRiskBatch(env, kit, body) {
+  const list = await confirmationsList(env, kit, { limit: 200 });
+  const cands = list.items.filter((x) => x.low_risk).slice(0, 20);
+  if (!cands.length) return { ok: true, done: 0, batch_id: null, note: "没有符合条件的低风险候选" };
+  const batchId = "CFB-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+  const now = new Date().toISOString();
+  let done = 0, failed = 0;
+  const details = [];
+  for (const c of cands) {
+    const id = Number(c.item_id.split("#")[1]);
+    const p = await kit.one(env,
+      "SELECT id, fact_key, value, status FROM pinned_proposal WHERE id=?", id);
+    if (!p || p.status !== "pending") { failed++; continue; }
+    // 先记审计行，再处置：中途失败时批次可见、能撤。
+    await kit.run(env,
+      "INSERT OR REPLACE INTO lifeos_confirm_batch " +
+      "(batch_id, item_type, target_ref, fact_key, action, before_status, wrote_fact, created_at) " +
+      "VALUES (?,?,?,?,?,?,?,?)",
+      batchId, "fact", String(id), p.fact_key, "accept", "pending", 1, now);
+    const r = await kit.proposalDecide(env, { id, action: "accept" });
+    if (r && r.ok) { done++; details.push({ id, fact_key: p.fact_key, value: String(p.value).slice(0, 80) }); }
+    else { failed++; }
+  }
+  return {
+    ok: true, batch_id: batchId, done, failed,
+    items: details.slice(0, 20),
+    note: "本批只含审计adopt≥85+双来源+非高危事实；可在确认中心一键撤销（撤销=退回 pending 并移除小抄条目，版本账本留痕）"
+  };
+}
+
+// ---------------------------------------------------------------- 批次撤销
+export async function undoConfirmBatch(env, kit, body) {
+  const batchId = String(body.batch_id || "").trim();
+  if (!batchId) return { ok: false, code: "batch_id_required" };
+  const rows = await kit.all(env,
+    "SELECT item_type, target_ref, fact_key, before_status, wrote_fact FROM lifeos_confirm_batch " +
+    "WHERE batch_id=? AND undone_at IS NULL", batchId);
+  if (!rows || !rows.length) return { ok: true, undone: 0, note: "该批次没有待撤销记录（可能已撤销或不存在）" };
+  const now = new Date().toISOString();
+  let undone = 0;
+  for (const r of rows) {
+    if (r.item_type !== "fact") continue;   // P1 第一版批量只产 fact 类
+    // 1) 移除本次写入的小抄条目（走 pinnedSet remove：版本账本 + 审计全复用）
+    if (Number(r.wrote_fact) && r.fact_key) {
+      await kit.pinnedSet(env, { fact_key: r.fact_key, remove: true });
+    }
+    // 2) 提案退回处置前状态
+    await kit.run(env, "UPDATE pinned_proposal SET status=?, decided_at=NULL WHERE id=?",
+      r.before_status, Number(r.target_ref));
+    await kit.run(env, "UPDATE lifeos_confirm_batch SET undone_at=? WHERE batch_id=? AND target_ref=?",
+      now, batchId, r.target_ref);
+    undone++;
+  }
+  return { ok: true, batch_id: batchId, undone, note: "已退回待确认；小抄移除记录在版本账本，可再查" };
+}
+
+// ---------------------------------------------------------------- 治理统计（P1-8 用）
+export async function confirmationsStats(env, kit) {
+  const q = async (sql) => { const r = await kit.one(env, sql); return Number((r && Object.values(r)[0]) || 0); };
+  const [pp, ppPending, ev, evDraft, cc, ccPending, batches] = await Promise.all([
+    q("SELECT COUNT(*) FROM pinned_proposal"),
+    q("SELECT COUNT(*) FROM pinned_proposal WHERE status='pending'"),
+    q("SELECT COUNT(*) FROM lifeos_event WHERE COALESCE(deleted_at,'')=''"),
+    q("SELECT COUNT(*) FROM lifeos_event WHERE status='draft' AND COALESCE(deleted_at,'')=''"),
+    q("SELECT COUNT(*) FROM confirm_cards"),
+    q("SELECT COUNT(*) FROM confirm_cards WHERE status='pending'"),
+    q("SELECT COUNT(DISTINCT batch_id) FROM lifeos_confirm_batch WHERE undone_at IS NULL")
+  ]);
+  const list = await confirmationsList(env, kit, { limit: 200 });
+  return {
+    ok: true,
+    tables: { pinned_proposal: pp, proposal_pending: ppPending, event_all: ev, event_draft: evDraft, cards: cc, cards_pending: ccPending },
+    unified: { total_pending: list.total_pending, counts: list.counts },
+    open_batches: batches
+  };
+}

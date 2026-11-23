@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T15:56:00Z";
+export const MOBILE_BUILD = "2026-11-23T16:35:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1677,7 +1677,9 @@ dialog.ev-dialog::backdrop{
 </div>
 
 <div id="sheetScrim" class="scrim2"></div>
-<script type="application/json" id="changelogData">__LIFEOS_CHANGELOG__</script>
+<!-- P5-B：升级记录全文不再随首屏内嵌（曾 65KB JSON 全量下发）。
+     只带最新日期（红点离线判定用），点开「升级记录」面板时才拉 /m/api/changelog。 -->
+<meta name="lifeos-log-date" content="__LIFEOS_LOG_DATE__">
 <div id="plusSheet" class="sheet" aria-hidden="true">
   <div class="sheet-grab"></div>
   <div id="plusSheetBody"></div>
@@ -1917,13 +1919,17 @@ dialog.ev-dialog::backdrop{
 (function () {
   'use strict';
 
-  // 升级记录随页面一起下发：不联网、不鉴权、不占后端额度也能看。
-  // 2026-11-05 后端 D1 读额度打满那天，问答全部 503，只有这个板块还能正常打开。
-  var CHANGELOG_DATA = null;
-  try {
-    var clNode = document.getElementById('changelogData');
-    if (clNode) CHANGELOG_DATA = JSON.parse(clNode.textContent);
-  } catch (e) { CHANGELOG_DATA = null; }
+  // P5-B 升级记录改按需加载：65KB 全文不再随首屏下发，点开面板才拉 /m/api/changelog。
+  // 离线保障仍在：该端点读的是 Worker 打包常量（不碰 D1）——2026-11-05 那天
+  // D1 读额度打满问答全 503，/m/api/changelog 照样能出，当时靠内嵌是因为整页都要离线；
+  // 现在只要红点判定离线可用即可（最新日期走下面的 meta，不联网）。
+  var CHANGELOG_DATA = null; // 打开过才填充，会话内缓存
+  var LOG_LATEST = (function () {
+    try {
+      var m = document.querySelector('meta[name="lifeos-log-date"]');
+      return m ? (m.getAttribute('content') || '') : '';
+    } catch (e) { return ''; }
+  })();
 
   var KEY_STORE = 'lifeos_key_v1';
   var MODEL_STORE = 'lifeos_model_pref_v1';
@@ -4043,6 +4049,8 @@ dialog.ev-dialog::backdrop{
     $('logBody').appendChild(el('p', 'subtle', '加载中…'));
     api('/m/api/changelog').then(function (d) {
       cl = d.changelog || d;
+      CHANGELOG_DATA = cl; // 会话内缓存：第二次打开不重拉
+      if (cl && cl.days && cl.days[0] && cl.days[0].date) LOG_LATEST = cl.days[0].date;
       renderChangelog(cl);
       rememberLogSeen(cl);
     }).catch(function (e) {
@@ -4055,15 +4063,14 @@ dialog.ev-dialog::backdrop{
     markLogSeen();
   }
   function latestLogDate() {
-    var host = $('logFold') ? $('logFold').querySelector('[data-latest]') : null;
-    return host ? (host.getAttribute('data-latest') || '') : '';
+    return LOG_LATEST || '';
   }
   function markLogSeen() {
     var dot = $('logDot');
     if (!dot) return;
     var seen = '';
     try { seen = localStorage.getItem(LOG_SEEN) || ''; } catch (e) {}
-    // 最新日期已经随页面下发（data-latest），红点判定不联网、不需要密钥。
+    // 最新日期来自 meta（随页面下发），红点判定不联网、不需要密钥。
     var latest = (CHANGELOG_DATA && CHANGELOG_DATA.days && CHANGELOG_DATA.days[0] &&
       CHANGELOG_DATA.days[0].date) || latestLogDate();
     dot.hidden = !(latest && latest !== seen);

@@ -1601,13 +1601,11 @@ async function mobileRateLimit(env, request, scope, limit) {
 
 function mobilePage() {
   // 把构建号注入 HTML：页面靠它和 /m/version 比对，判断自己是不是旧快照
-  // 升级记录的最新日期直接写进页面：红点不必联网就能判定，离线也准。
+  // 升级记录的最新日期直接写进页面 meta：红点不必联网就能判定，离线也准。
+  // P5-B：65KB 的 changelog 全文不再内嵌首屏（点开面板才拉 /m/api/changelog）。
   const logLatest = (CHANGELOG.days && CHANGELOG.days[0] && CHANGELOG.days[0].date) || "";
-  // 升级记录整份内嵌进页面。JSON 里的 < 必须转义，否则正文里出现 </script> 会把页面截断。
-  const changelogJson = JSON.stringify(CHANGELOG).replace(/</g, "\u003c");
   const html = MOBILE_HTML.split("__LIFEOS_BUILD__").join(MOBILE_BUILD)
-    .split("__LIFEOS_LOG_DATE__").join(logLatest)
-    .split("__LIFEOS_CHANGELOG__").join(changelogJson);
+    .split("__LIFEOS_LOG_DATE__").join(logLatest);
   return new Response(html, {
     status: 200,
     headers: {
@@ -7540,6 +7538,7 @@ async function handleRequest(request, env, requestId) {
         }
       });
     }
+    if (path === "/m/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
     if (path.startsWith("/m/api/")) {
       const ma = await mobileAuthorize(env, request);
       if (!ma.ok) {
@@ -7593,7 +7592,7 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/intent" && method === "POST") return intentPreview(request, env);
       if (path === "/m/api/record" && method === "POST") return recordEndpoint(request, env);
       if (path === "/m/api/cost" && method === "GET") return json(await costPanel(env));
-      if (path === "/m/api/changelog" && method === "GET") return json({ ok: true, changelog: CHANGELOG });
+      // /m/api/changelog 已上移到鉴权 gate 之前（P5-B：全文随 Worker 常量下发、无个人数据）
       if (path === "/m/api/session/save" && method === "POST") return sessionEndpoint(request, env);
       if (path === "/m/api/session/delete" && method === "POST") return sessionDeleteEndpoint(request, env);
       if (path === "/m/api/session/load" && method === "GET") return json(await sessionLoad(env, {

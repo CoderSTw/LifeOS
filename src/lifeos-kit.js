@@ -2203,6 +2203,21 @@ export async function factConflicts(env) {
   return { ok: true, count: out.length, conflicts: out.slice(0, 20) };
 }
 
+// P5 只读聚合缓存：今天页四问 / 健康摘要每次要跑 ~10 个 D1 查询。
+// 2026-11-05 曾因 D1 读额度打满全站 503——这类纯展示聚合加 3 分钟 KV 缓存，
+// 把"每次刷新都全表 COUNT"压成"每 3 分钟一次"。读写失败一律回退直查，绝不因缓存挂页面。
+async function cachedRead(env, key, ttlSec, producer) {
+  try {
+    if (env.KV) {
+      const hit = await env.KV.get(key, "json");
+      if (hit && hit.v != null) return hit.v;
+    }
+  } catch { /* 缓存读失败：当未命中 */ }
+  const val = await producer();
+  try { if (env.KV && val && val.ok) await env.KV.put(key, JSON.stringify({ v: val }), { expirationTtl: ttlSec }); } catch {}
+  return val;
+}
+
 // P5-B 首页四问（五阶段方案）：打开这页只需要答案——
 //   ① 我最近怎么样 ② LifeOS 了解到什么 ③ 有什么要我确认补充 ④ 有什么值得关注
 // 每问一句人话 + 跳转锚点（anchor 对应今天页已有 section id / 抽屉页）。
@@ -2337,7 +2352,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
 
   try {
     if (action === "today" && method === "GET") return ok(await todayLine(env));
-    if (action === "home/four" && method === "GET") return ok(await homeFour(env));
+    if (action === "home/four" && method === "GET") return ok(await cachedRead(env, "kit:home-four", 180, () => homeFour(env)));
     if (action === "today/summary" && method === "GET") return ok(await todaySummary(env, q("date")));
     if (action === "reminders/today" && method === "GET") return ok(await todayReminders(env, q("date")));
     if (action === "reminders/done" && method === "POST") return ok(await completeReminder(env, body.id));
@@ -2457,7 +2472,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "decisions/accept" && method === "POST") return ok(await decisionAcceptPropose(env, body)); // 人点确认 → 才成 draft 卡
     if (action === "decisions/questions" && method === "GET") return ok({ questions: REVIEW_QUESTIONS });
     // P5-A 可观测性：健康摘要（今天页"系统自己还好吗"数据源）
-    if (action === "health/summary" && method === "GET") return ok(await makeHealth(env).healthSummary());
+    if (action === "health/summary" && method === "GET") return ok(await cachedRead(env, "kit:health-summary", 300, () => makeHealth(env).healthSummary()));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

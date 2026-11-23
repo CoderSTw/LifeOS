@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T08:15:07Z";
+export const MOBILE_BUILD = "2026-11-23T09:19:14Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -840,6 +840,18 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 .mini-btn{border:0.5px solid var(--line);background:transparent;color:var(--ink2);font-family:inherit;font-size:12px;padding:4px 9px;border-radius:8px;cursor:pointer}
 .mini-btn.on{background:var(--blue);border-color:var(--blue);color:#fff}
 .mini-btn.tint{background:rgba(77,107,254,.10);border-color:transparent;color:var(--blue)}
+/* P1-5 确认中心（2026-11-23）：三表统一视图的分级徽章与卡片 */
+.cc-imp{display:inline-block;font-size:10px;padding:2px 7px;border-radius:999px;vertical-align:2px;margin-right:5px}
+.cc-imp.high{background:rgba(229,72,77,.12);color:var(--red)}
+.cc-imp.mid{background:rgba(77,107,254,.10);color:var(--blue)}
+.cc-imp.low{background:rgba(31,163,92,.12);color:var(--green)}
+.cc-item{border:0.5px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}
+.cc-item-h{font-size:13px;font-weight:var(--fw-strong);color:var(--ink);line-height:1.45}
+.cc-item-c{font-size:12px;color:var(--ink2);margin-top:4px;line-height:1.5}
+.cc-item-s{font-size:11px;color:var(--ink3);margin-top:4px;line-height:1.5}
+.cc-item-a{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.cc-batchbar{display:flex;align-items:center;gap:8px;padding:9px 10px;border:0.5px dashed var(--line);border-radius:12px;margin:8px 0;font-size:12px;color:var(--ink2)}
+.cc-batchbar .mini-btn{margin-left:auto}
 .ui-row{display:flex;align-items:center;gap:6px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
 .ui-row:last-child{border-bottom:0}
 
@@ -1665,6 +1677,7 @@ dialog.ev-dialog::backdrop{
   <div class="drawer-h"><span>任务队列</span><button id="taskClose" class="icon" type="button" aria-label="关闭">✕</button></div>
   <div class="task-tabs" role="tablist">
     <button id="tabConfirm" class="task-tab on" type="button" role="tab" aria-selected="true">待确认</button>
+    <button id="tabCenter" class="task-tab" type="button" role="tab" aria-selected="false">确认中心</button>
     <button id="tabOpen" class="task-tab" type="button" role="tab" aria-selected="false">待完成</button>
     <button id="tabDone" class="task-tab" type="button" role="tab" aria-selected="false">已完成</button>
   </div>
@@ -3280,6 +3293,7 @@ dialog.ev-dialog::backdrop{
   function renderTasks() {
     taskList.textContent = '';
     if (taskTab === 'confirm') { renderCards(); return; }
+    if (taskTab === 'center') { renderCenter(); return; }
     var list = allTasks.filter(function (t) {
       if (taskTab === 'open') return t.status === 'pending' || t.status === 'processing';
       return t.status === 'completed' || t.status === 'failed';
@@ -3292,11 +3306,108 @@ dialog.ev-dialog::backdrop{
     list.forEach(function (t) { taskList.appendChild(taskCard(t)); });
   }
 
+  // ---------- P1-5 确认中心：三表统一视图（提案/事件草稿/纠错卡一屏分级） ----------
+  var centerData = null, centerLoading = false, lastCenterBatch = null;
+  function centerFetch(force) {
+    if (centerData && !force) return Promise.resolve(centerData);
+    if (centerLoading) return Promise.resolve(null);
+    centerLoading = true;
+    return kit('confirmations/list?limit=30').then(function (d) {
+      centerData = d || null; centerLoading = false; return centerData;
+    }).catch(function (e) { centerLoading = false; return null; });
+  }
+  function renderCenter() {
+    taskList.appendChild(el('p', 'quiet', '确认中心加载中…'));
+    centerFetch(false).then(function (d) {
+      if (taskTab !== 'center') return;
+      taskList.textContent = '';
+      if (!d || !d.ok) { taskList.appendChild(el('p', 'quiet', '读取失败，稍后再试。')); return; }
+      var c = d.counts || {};
+      taskList.appendChild(el('p', 'cc-note',
+        '共 ' + d.total_pending + ' 条 · 高危 ' + (c.high || 0) + ' · 一般 ' + (c.mid || 0) + ' · 可批量 ' + (c.low_risk || 0)));
+      // 低风险批量采纳条：只在有待采纳时出现；确认后执行，整批可撤销
+      if (c.low_risk > 0) {
+        var bar = el('div', 'cc-batchbar');
+        bar.appendChild(el('span', '', '有 ' + c.low_risk + ' 条低风险候选（审计建议采纳+双来源+非高危）'));
+        var ab = el('button', 'mini-btn on', '批量采纳'); ab.type = 'button';
+        ab.onclick = function () {
+          if (!window.confirm('一次采纳最多 20 条低风险候选，整批可撤销。确认执行？')) return;
+          ab.disabled = true; ab.textContent = '处理中…';
+          post('confirmations/adopt-low-risk', {}).then(function (r) {
+            if (r && r.batch_id) lastCenterBatch = r.batch_id;
+            setConn('已批量采纳 ' + ((r && r.done) || 0) + ' 条（可撤销）');
+            centerData = null; renderCenter();
+          }).catch(function () { setConn('批量采纳失败'); ab.disabled = false; ab.textContent = '批量采纳'; });
+        };
+        bar.appendChild(ab);
+        if (lastCenterBatch) {
+          var ub = el('button', 'mini-btn', '撤销上一批'); ub.type = 'button';
+          ub.onclick = function () {
+            if (!window.confirm('撤销批次 ' + lastCenterBatch + '：小抄条目退回候选，可重查。')) return;
+            post('confirmations/undo-batch', { batch_id: lastCenterBatch }).then(function (r) {
+              setConn('已撤销 ' + ((r && r.undone) || 0) + ' 条');
+              lastCenterBatch = null; centerData = null; renderCenter();
+            }).catch(function () { setConn('撤销失败'); });
+          };
+          bar.appendChild(ub);
+        }
+        taskList.appendChild(bar);
+      }
+      (d.items || []).forEach(function (it) { taskList.appendChild(centerCard(it)); });
+      if (!d.items || !d.items.length) taskList.appendChild(el('p', 'quiet', '没有待确认的，干净了。'));
+      taskList.appendChild(el('p', 'cc-note', '高危（健康/财务/身份）必须逐条确认；低风险批量采纳整批可撤销。你的原话一个字都不改。'));
+    });
+  }
+  function centerCard(it) {
+    var box = el('div', 'cc-item');
+    var head = el('div', 'cc-item-h');
+    var impTxt = { high: '高危', mid: '一般', low: '低风险' };
+    var badge = el('span', 'cc-imp ' + (it.low_risk ? 'low' : it.impact_level),
+      impTxt[it.low_risk ? 'low' : it.impact_level] || it.impact_level);
+    head.appendChild(badge);
+    head.appendChild(document.createTextNode(String(it.subject || '候选')));
+    box.appendChild(head);
+    box.appendChild(el('div', 'cc-item-c', String(it.candidate || '').slice(0, 140)));
+    var metaBits = [];
+    var typeCn = { fact: '事实候选', event: '事件草稿', correction: '纠错卡' };
+    metaBits.push(typeCn[it.item_type] || it.item_type);
+    if (it.evidence_count) metaBits.push('对照 ' + it.evidence_count + ' 个来源');
+    if (it.source_refs && it.source_refs.length) metaBits.push('来自 ' + it.source_refs.slice(0, 2).join('、'));
+    box.appendChild(el('div', 'cc-item-s', metaBits.join(' · ')));
+    var acts = el('div', 'cc-item-a');
+    var ok = el('button', 'mini-btn on', it.item_type === 'event' ? '确认' : '采纳'); ok.type = 'button';
+    ok.onclick = function () { centerDecide(it.item_id, 'accept', box); };
+    var no = el('button', 'mini-btn', it.item_type === 'event' ? '不是这事' : '不用'); no.type = 'button';
+    no.onclick = function () { centerDecide(it.item_id, 'reject', box); };
+    acts.appendChild(ok); acts.appendChild(no);
+    if (it.item_type === 'event') {
+      var dsp = el('button', 'mini-btn', '搁置'); dsp.type = 'button';
+      dsp.onclick = function () { centerDecide(it.item_id, 'dismiss', box); };
+      acts.appendChild(dsp);
+    }
+    box.appendChild(acts);
+    return box;
+  }
+  function centerDecide(itemId, action, box) {
+    Array.prototype.forEach.call(box.querySelectorAll('button'), function (b) { b.disabled = true; });
+    post('confirmations/decide', { item_id: itemId, action: action }).then(function (r) {
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+      if (centerData) {
+        centerData.items = (centerData.items || []).filter(function (x) { return x.item_id !== itemId; });
+        centerData.total_pending = Math.max(0, (centerData.total_pending || 1) - 1);
+      }
+      if (action === 'accept') setConn('已确认进档案');
+    }).catch(function (e) {
+      setConn('操作失败：' + ((e && e.message) || '稍后再试'));
+      Array.prototype.forEach.call(box.querySelectorAll('button'), function (b) { b.disabled = false; });
+    });
+  }
+
   var lastTaskFetch = 0;
 
   function setTaskTab(tab) {
     taskTab = tab;
-    [['tabConfirm', 'confirm'], ['tabOpen', 'open'], ['tabDone', 'done']].forEach(function (x) {
+    [['tabConfirm', 'confirm'], ['tabCenter', 'center'], ['tabOpen', 'open'], ['tabDone', 'done']].forEach(function (x) {
       var b = $(x[0]), on = x[1] === tab;
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
@@ -3333,6 +3444,7 @@ dialog.ev-dialog::backdrop{
   }
 
   $('tabConfirm').addEventListener('click', function () { setTaskTab('confirm'); });
+  $('tabCenter').addEventListener('click', function () { setTaskTab('center'); });
 
   // ---------- 档案库：目录树 + 一字不改的原文 ----------
   var archiveData = null, expanded = {};

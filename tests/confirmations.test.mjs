@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {
   classifyImpact, isLowRiskAdoptable, confirmationsList,
-  confirmationDecide, adoptLowRiskBatch, undoConfirmBatch
+  confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, dismissDropProposals
 } from "../src/confirmations.js";
 
 let n = 0, bad = 0;
@@ -125,6 +125,31 @@ await t("source=auto 的机器路径一律拒绝（高影响必须人工）", as
 });
 
 // ---------------------------------------------------------------- 批量采纳与撤销
+// 治理第一轮：drop 档忽略（游标续跑 + 台账留痕，不碰小抄）
+await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小抄", async () => {
+  const dropRows = Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, fact_key: "k" + i, value: "v" + i }));
+  const writes = [];
+  const k = {
+    async all(env, sql, ...binds) {
+      if (/pinned_proposal/.test(sql) && /drop/.test(sql)) {
+        const after = Number(binds[0]) || 0;
+        return dropRows.filter((r) => r.id > after).slice(0, 20);
+      }
+      return [];
+    },
+    async run(env, sql, ...binds) { writes.push({ sql, binds }); return { success: true }; }
+  };
+  const r = await dismissDropProposals({}, k, { after_id: 0 });
+  assert.equal(r.done, 20);
+  assert.equal(r.has_more, true);
+  assert.equal(r.after_id, 119);
+  assert.match(r.batch_id, /^TRG-\d{14}$/);
+  const ledger = writes.filter((w) => /lifeos_confirm_batch/.test(w.sql));
+  assert.equal(ledger.length, 20, "每条一行台账");
+  assert.equal(ledger[0].binds[4], "dismiss");
+  assert.equal(ledger[0].binds[5], "pending");
+  assert.equal(ledger[0].binds[6], 0, "wrote_fact 必须为 0（不碰小抄）");
+});
 await t("批量采纳只吃低风险（1条），写批次审计行，上限20", async () => {
   makeKit._writes = [];
   const k = makeKit();

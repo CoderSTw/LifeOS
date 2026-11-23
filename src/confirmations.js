@@ -208,7 +208,43 @@ export async function adoptLowRiskBatch(env, kit, body) {
   };
 }
 
-// ---------------------------------------------------------------- 批次撤销
+// ---------------------------------------------------------------- 治理第一轮：drop 档忽略
+// 用户 11-23 批准的规则：预检判 drop 的候选属"低价值自动 dismiss（留痕可撤销）"。
+// 游标续跑（id 升序，每批 ≤20），全部写 lifeos_confirm_batch action='dismiss'，
+// undoConfirmBatch 可整批退回 pending。数据只改 status，不删任何行。
+export async function dismissDropProposals(env, kit, body = {}) {
+  const afterId = Number(body.after_id) || 0;
+  const rows = await kit.all(env,
+    "SELECT id, fact_key, value FROM pinned_proposal " +
+    "WHERE status='pending' AND json_extract(audit_json,'$.verdict')='drop' AND id > ?1 " +
+    "ORDER BY id ASC LIMIT 20", afterId);
+  if (!rows || !rows.length) return { ok: true, done: 0, after_id: afterId, has_more: false, note: "drop 档已清空" };
+  const batchId = String(body.batch_id || "").trim() ||
+    ("TRG-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
+  const now = new Date().toISOString();
+  let done = 0, lastId = afterId;
+  for (const r of rows) {
+    const id = Number(r.id);
+    lastId = Math.max(lastId, id);
+    await kit.run(env,
+      "INSERT OR REPLACE INTO lifeos_confirm_batch " +
+      "(batch_id, item_type, target_ref, fact_key, action, before_status, wrote_fact, created_at) " +
+      "VALUES (?,?,?,?,?,?,?,?)",
+      batchId, "fact", String(id), r.fact_key, "dismiss", "pending", 0, now);
+    await kit.run(env,
+      "UPDATE pinned_proposal SET status='dismissed', decided_at=? WHERE id=? AND status='pending'",
+      now, id);
+    done++;
+  }
+  return {
+    ok: true, batch_id: batchId, done, after_id: lastId, has_more: rows.length === 20,
+    note: "只标 dismissed 留痕（不删数据），整批可在确认中心撤销"
+  };
+}
+
+// 批次撤销的 fact 分支现在同时覆盖 accept（退 pending + 撤小抄）与
+// dismiss（退 pending）：undo 的 UPDATE 用的是台账里的 before_status，天然支持。
+
 export async function undoConfirmBatch(env, kit, body) {
   const batchId = String(body.batch_id || "").trim();
   if (!batchId) return { ok: false, code: "batch_id_required" };

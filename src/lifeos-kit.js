@@ -23,7 +23,7 @@ import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.j
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
-import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats } from "./confirmations.js";
+import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals } from "./confirmations.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -2329,6 +2329,9 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     if (action === "confirmations/stats" && method === "GET") {
       return ok(await confirmationsStats(env, kitBridge(env)));
+    }
+    if (action === "confirmations/dismiss-drop" && method === "POST") {
+      return ok(await dismissDropProposals(env, kitBridge(env), body));
     }
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));

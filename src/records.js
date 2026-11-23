@@ -638,7 +638,8 @@ function bjHHMM(iso) {
 
 // 文档正文头部是元信息（# 日常记录 / 记录时间 / 来源 / Inbox），回看只显示用户原话。
 function recordBodyText(row) {
-  const body = String(row.body_md || row.content || "");
+  // P1-B（2026-11-23）：正文入口统一为 content，body_md 仅历史兜底（全表已归空串）。
+  const body = String(row.content || row.body_md || "");
   const k = body.indexOf("- Inbox：");
   if (k >= 0) {
     const n = body.indexOf("\n\n", k);

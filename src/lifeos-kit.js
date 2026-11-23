@@ -729,20 +729,19 @@ export async function correctionSave(env, body) {
   const d = await one(env,
     "SELECT doc_id, title, content, body_md FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
   if (!d) return fail("doc_not_found", 404);
-  const content0 = String(d.content || "");
-  const body0 = String(d.body_md || "");
-  let content = content0, bodyMd = body0, applied = false;
+  const content0 = String(d.content || d.body_md || "");
+  // P1-B（2026-11-23）：正文入口统一为 content；body_md 只兜底读，不再双写。
+  let content = content0, applied = false;
   if (content0.includes(oldText)) { content = content0.replace(oldText, newText); applied = true; }
-  if (body0.includes(oldText)) { bodyMd = body0.replace(oldText, newText); applied = true; }
   if (!applied) return fail("old_text_not_found", 404);
   const title = String(d.title || "").includes(oldText) ? String(d.title).replace(oldText, newText) : String(d.title || "");
   const now = nowIso();
   const bytes = new TextEncoder().encode(content).length;
   const sha = await sha256Text(content);
   await run(env,
-    "UPDATE documents SET title=?, content=?, body_md=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
+    "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
     "WHERE doc_id=?",
-    title.slice(0, 60), content, bodyMd, bytes, sha, now, now, docId);
+    title.slice(0, 60), content, bytes, sha, now, now, docId);
   await run(env,
     "INSERT INTO doc_corrections (doc_id, old_text, new_text, edited_at) VALUES (?,?,?,?)",
     docId, oldText, newText, now);

@@ -186,10 +186,12 @@ export async function buildDailySynthesis(env, { day, call, force } = {}) {
     const old = await env.DB.prepare("SELECT doc_id FROM documents WHERE logical_key=?1 LIMIT 1").bind(logical).first();
     if (old && old.doc_id) {
       docId = old.doc_id;
+      // P1-B（2026-11-23）：正文入口统一为 content。body_md 列保留但不再双写
+      // （11-19 主链路已停，这里补上综合文档这一漏网路径；生产旧值与 content 全等）。
       await env.DB.prepare(
-        "UPDATE documents SET title=?, content=?, body_md=?, body_bytes=?, sha256=?, updated=?, updated_at=?, " +
+        "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=?, " +
         "canonical=1, deleted_at=NULL WHERE doc_id=?"
-      ).bind(title, body, body, bytes, sha, now, now, docId).run();
+      ).bind(title, body, bytes, sha, now, now, docId).run();
     } else {
       docId = "doc_syn_" + g.day.replace(/-/g, "") + "_" + Math.random().toString(36).slice(2, 6);
       await env.DB.prepare(
@@ -197,7 +199,7 @@ export async function buildDailySynthesis(env, { day, call, force } = {}) {
         "content,status,created_at,updated_at,logical_key,layer,authority,canonical,quality_state)" +
         " VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,'active',?8,?8,?11,'derived','daily_synthesis',1,'ok')"
       ).bind(
-        docId, "综合/" + g.day + ".md", title, CATEGORY, sha, body, bytes, now,
+        docId, "综合/" + g.day + ".md", title, CATEGORY, sha, "", bytes, now,
         "daily_synthesis", body, logical
       ).run();
     }

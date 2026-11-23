@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T16:35:00Z";
+export const MOBILE_BUILD = "2026-11-23T16:48:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1001,6 +1001,14 @@ body.today-open .top{display:none}
 .thero .mini-btn{flex:0 0 auto;margin-top:0;border-color:transparent;background:var(--group);color:var(--ink2);padding:5px 10px;border-radius:999px}
 /* 模块 = 分组卡：圆角容器 + 留白分隔，不用任何分割线（iOS 26/27 grouped 版式） */
 .tsec{background:var(--group);border-radius:24px;padding:14px 15px 13px;margin:0 0 12px;corner-shape:squircle}
+/* P5-B 首页四问：每行 = 问题 + 一句结论，点击滚到对应板块 */
+.tfour{display:flex;flex-direction:column;gap:2px}
+.tfour-row{display:flex;align-items:baseline;gap:8px;padding:7px 4px;border:0;background:none;width:100%;text-align:left;font-family:inherit;color:inherit;border-radius:12px;-webkit-tap-highlight-color:transparent}
+button.tfour-row{cursor:pointer}
+button.tfour-row:active{opacity:.7}
+.tfour-q{flex:0 0 auto;font-size:11.5px;color:var(--ink3);font-weight:600}
+.tfour-a{flex:1;min-width:0;font-size:13px;color:var(--ink);line-height:1.45;overflow-wrap:anywhere}
+.tfour-a b{font-weight:650}
 .tsec-h{display:flex;align-items:center;gap:7px;width:100%;border:0;background:none;padding:0;margin:0 0 10px;font-family:inherit;text-align:left;color:inherit;cursor:default}
 button.tsec-h{cursor:pointer;-webkit-tap-highlight-color:transparent}
 button.tsec-h:active{opacity:.7}
@@ -1349,6 +1357,17 @@ dialog.ev-dialog::backdrop{
         <button id="quoteImportBtn" class="mini-btn" type="button">导入摘抄</button>
       </div>
     </div>
+
+    <!-- P5-B 首页四问：打开这页只答四件事（我最近怎么样/它了解到什么/要我确认什么/什么值得关注）。
+         每行一句结论 + 点击跳到对应板块；模型/数据库/任务这类技术账不放主区域。 -->
+    <section class="tsec" id="tfourSec">
+      <div class="tsec-h">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.6v.4M12 11v5"/></svg></span>
+        <span class="tlabel">四句话</span>
+        <span class="tmeta" id="tfourMeta"></span>
+      </div>
+      <div id="tfourList" class="tfour"></div>
+    </section>
 
     <section class="tsec" id="tsynSec" hidden>
       <div class="tsec-h">
@@ -5948,6 +5967,7 @@ dialog.ev-dialog::backdrop{
   var tpage = $('tpage'), btnToday = $('btnToday'), tpageTimer = null;
   // 今天页数据缓存：再次点开先画上次的数据，后台静默刷新——不再闪「加载中…」
   var tSumCache = null, tGapCache = null, tEventCache = null;
+  var tFourCache = null; // P5-B 首页四问缓存
 
   function tFmtMin(m) {
     var mm = Math.max(0, Math.round(Number(m) || 0));
@@ -6060,10 +6080,42 @@ dialog.ev-dialog::backdrop{
     tLoadInterview();
     tLoadEvents();
     tLoadSyn();
+    tLoadFour();
     tLoadSys();
     tLoadPh();
     rvLoad();
     tLoadDigest();
+  }
+  // ---------- P5-B 首页四问：一句结论 + 点击滚到对应板块并展开 ----------
+  function tLoadFour() {
+    if (tFourCache) { tPaintFour(tFourCache); return; }
+    kit('home/four').then(function (d) {
+      if (!d || !d.ok || !d.items || !d.items.length) return;
+      tFourCache = d;
+      tPaintFour(d);
+    }).catch(function () { /* 四问读不到：板块保持空，不影响其它加载 */ });
+  }
+  function tPaintFour(d) {
+    var box = $('tfourList');
+    if (!box) return;
+    box.textContent = '';
+    (d.items || []).forEach(function (it) {
+      var row = el('button', 'tfour-row'); row.type = 'button';
+      row.appendChild(el('span', 'tfour-q', it.q || ''));
+      row.appendChild(el('span', 'tfour-a', String(it.a || '')));
+      row.onclick = function () {
+        var anchor = it.anchor && $(it.anchor);
+        if (!anchor) return;
+        // 折叠类板块（综合/确认/访谈/系统健康）先展开再滚动，hidden 的访谈题由它自己的加载决定
+        anchor.classList.add('open');
+        var tog = anchor.querySelector('button[id$="Toggle"]');
+        if (tog) tog.setAttribute('aria-expanded', 'true');
+        anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+      box.appendChild(row);
+    });
+    var meta = $('tfourMeta');
+    if (meta && d.day) meta.textContent = d.day.slice(5);
   }
   // ---------- 系统健康（2026-11-21 重构）：三格数字一眼看完，细节才折叠 ----------
   function tLoadSys() {

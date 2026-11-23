@@ -2203,6 +2203,72 @@ export async function factConflicts(env) {
   return { ok: true, count: out.length, conflicts: out.slice(0, 20) };
 }
 
+// P5-B 首页四问（五阶段方案）：打开这页只需要答案——
+//   ① 我最近怎么样 ② LifeOS 了解到什么 ③ 有什么要我确认补充 ④ 有什么值得关注
+// 每问一句人话 + 跳转锚点（anchor 对应今天页已有 section id / 抽屉页）。
+// 全部只读、不调模型：数字来自现有台账聚合，失败项按"未知"降级不挂整块。
+export async function homeFour(env) {
+  const d = beijingDate(Date.now());
+  let health = { ok: false }, state = null, archive = null, cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null;
+  await Promise.all([
+    healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
+    latestObservation(env, d).then((x) => { state = x; }).catch(() => {}),
+    env.DB.prepare(
+      "SELECT (SELECT COUNT(*) FROM lifeos_person WHERE COALESCE(deleted_at,'')='') AS persons," +
+      "(SELECT COUNT(*) FROM lifeos_event WHERE COALESCE(deleted_at,'')='') AS events," +
+      "(SELECT COUNT(*) FROM pinned_facts WHERE active=1) AS facts"
+    ).first().then((x) => { archive = x; }).catch(() => {}),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report')").first().then((x) => { cardsN = Number(x && x.n); }).catch(() => {}),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'").first().then((x) => { propN = Number(x && x.n); }).catch(() => {}),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM lifeos_gap WHERE status='pending'").first().then((x) => { gapN = Number(x && x.n); }).catch(() => {}),
+    decisionDueReviews(env, {}).then((x) => { dueN = ((x && x.due) || []).length; }).catch(() => {}),
+    interviewNext(env, {}).then((x) => { question = (x && x.question) || null; }).catch(() => {}),
+    env.DB.prepare("SELECT title FROM insight_cards ORDER BY created_at DESC LIMIT 1").first()
+      .then((x) => { digestLine = String((x && x.title) || "").slice(0, 40); }).catch(() => {}),
+    makeHealth(env).healthSummary().then((x) => { sys = x; }).catch(() => {})
+  ]);
+  const num = (v) => (v == null || Number.isNaN(Number(v)) ? "—" : Number(v));
+  const todo = (Number.isFinite(cardsN) ? cardsN : 0) + (Number.isFinite(propN) ? propN : 0);
+  const out = [];
+  // ① 我最近怎么样——健康近况 + 最新一句观察
+  {
+    const h = (health && health.days) ? health : null;
+    let line;
+    if (state && state.content) line = String(state.content).slice(0, 64);
+    else if (h && h.line) line = String(h.line).slice(0, 64);
+    else line = "还没有今天的记录，跟我说一句就开始了";
+    out.push({ q: "我最近怎么样", a: line, anchor: "tsynSec" });
+  }
+  // ② LifeOS 了解到什么——档案规模一句话
+  out.push({
+    q: "它了解到什么",
+    a: "人物 " + num(archive && archive.persons) + " · 事件 " + num(archive && archive.events) +
+       " · 事实 " + num(archive && archive.facts) + "，都在等你拍板后才算数",
+    anchor: "tcardSec"
+  });
+  // ③ 有什么要我确认补充——积压数 + 若访谈有题就点名
+  out.push({
+    q: "要我确认什么",
+    a: question
+      ? "有 " + todo + " 条等确认；另外想问你：" + String(question.question || "").slice(0, 42)
+      : (todo + (Number.isFinite(gapN) ? gapN : 0)) > 0
+        ? todo + " 条待确认" + (Number.isFinite(gapN) && gapN ? "，另有 " + gapN + " 个想问你的" : "")
+        : "暂时没有等你拍板的事",
+    anchor: "tintSec"
+  });
+  // ④ 有什么值得关注——复盘到期 > 系统异常 > 最近整理的一句话
+  {
+    let line = "没有特别的事";
+    if (dueN > 0) line = dueN + " 个决策到复盘时间了";
+    else if (sys && Array.isArray(sys.alerts) && sys.alerts.some((a) => a.level === "warn")) {
+      const w = sys.alerts.find((a) => a.level === "warn");
+      line = "系统提醒：" + String(w.message).slice(0, 42);
+    } else if (digestLine) line = "最新整理：" + digestLine;
+    out.push({ q: "值得关注", a: line, anchor: dueN > 0 ? "tsysSec" : "tsynSec" });
+  }
+  return { ok: true, day: d, items: out };
+}
+
 // 今天页的唯一聚合接口：一次拿齐今日一句、健康、待办、待确认、昨天运动、后台状态。
 // 全部只读；健康分析用确定性规则，不在打开页面时调模型。
 export async function todaySummary(env, date) {
@@ -2271,6 +2337,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
 
   try {
     if (action === "today" && method === "GET") return ok(await todayLine(env));
+    if (action === "home/four" && method === "GET") return ok(await homeFour(env));
     if (action === "today/summary" && method === "GET") return ok(await todaySummary(env, q("date")));
     if (action === "reminders/today" && method === "GET") return ok(await todayReminders(env, q("date")));
     if (action === "reminders/done" && method === "POST") return ok(await completeReminder(env, body.id));

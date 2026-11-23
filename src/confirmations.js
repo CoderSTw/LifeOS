@@ -64,7 +64,10 @@ function srcRefs(evidenceJson) {
 
 // ---------------------------------------------------------------- 统一列表
 export async function confirmationsList(env, kit, opts = {}) {
-  const limit = Math.max(1, Math.min(50, Number(opts.limit) || 10));
+  // 上限 550=三类数据源之和（400+100+50）：排序把高危置顶，钳太小（原 50/200）
+  // 会把中/低风险整档挤出返回集——批量采纳与抽样治理拿不到目标条目
+  // （11-23 实测 limit=300 只回 50 条全 high）。前端 UI 自己传小 limit 不受影响。
+  const limit = Math.max(1, Math.min(550, Number(opts.limit) || 10));
   const items = [];
 
   // 1) 事实提案（pending）
@@ -179,7 +182,7 @@ export async function confirmationDecide(env, kit, body) {
 // ---------------------------------------------------------------- 低风险批量采纳
 // 护栏（用户 2026-11-23 批准）：仅 fact 且 low_risk；单批 ≤20；整批留痕，一键撤销。
 export async function adoptLowRiskBatch(env, kit, body) {
-  const list = await confirmationsList(env, kit, { limit: 200 });
+  const list = await confirmationsList(env, kit, { limit: 550 });
   const cands = list.items.filter((x) => x.low_risk).slice(0, 20);
   if (!cands.length) return { ok: true, done: 0, batch_id: null, note: "没有符合条件的低风险候选" };
   const batchId = "CFB-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);

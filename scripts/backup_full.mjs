@@ -173,6 +173,20 @@ fs.writeFileSync(path.join(BASE, "latest.json"), JSON.stringify({
   counts: manifest.counts
 }, null, 2), "utf8");
 
+// P5-A 可观测性：备份成功后上报心跳到 lifeos_backup_heartbeat（Workers 侧读此表判"24h 未备份"）。
+// 复用 d1q 直接写远程 D1，不依赖 HTTP 鉴权。失败不影响备份产物，仅打印告警。
+try {
+  const esc = (s) => String(s || "").replace(/'/g, "''");
+  d1q(
+    "INSERT INTO lifeos_backup_heartbeat (id, backup_id, ok, sql_bytes, sql_sha256, documents, error, finished_at) " +
+    "VALUES ('BH-" + esc(stamp) + "', '" + esc(stamp) + "', 1, " + sqlBytes + ", '" + esc(sqlSha) + "', " +
+    Number(manifest.counts.documents || 0) + ", NULL, '" + new Date().toISOString() + "')"
+  );
+  console.log("  心跳已上报 lifeos_backup_heartbeat");
+} catch (e) {
+  console.log("  心跳上报失败（不影响备份产物）：", String(e).slice(0, 120));
+}
+
 console.log("4/4 完成。");
 console.log("  文档 " + manifest.counts.documents + " 篇 / " + manifest.counts.chars + " 字 / " + (sqlBytes / 1048576).toFixed(1) + " MB");
 console.log("  导出 INSERT " + insertCount + " 条（与 D1 一致）");

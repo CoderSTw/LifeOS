@@ -33,6 +33,8 @@ import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interv
 import { sourcesOverview, importCalendarIcs, calendarList } from "./data-sources.js";
 // P4 决策历史与复盘闭环（decisionPropose 只进访谈队列；AI 无权直接建正式决策）
 import { decisionCreate, decisionConfirm, decisionTrack, decisionChanged, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, REVIEW_QUESTIONS } from "./decisions.js";
+// P5-A 可观测性：每日健康摘要 + 5 条异常阈值（只读聚合现有台账）
+import { makeHealth } from "./observability.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2387,6 +2389,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "decisions/propose" && method === "POST") return ok(await decisionPropose(env, body)); // AI 提议：只进访谈队列
     if (action === "decisions/accept" && method === "POST") return ok(await decisionAcceptPropose(env, body)); // 人点确认 → 才成 draft 卡
     if (action === "decisions/questions" && method === "GET") return ok({ questions: REVIEW_QUESTIONS });
+    // P5-A 可观测性：健康摘要（今天页"系统自己还好吗"数据源）
+    if (action === "health/summary" && method === "GET") return ok(await makeHealth(env).healthSummary());
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

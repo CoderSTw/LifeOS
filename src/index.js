@@ -7289,7 +7289,7 @@ export default {
               .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
               .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
             ctx.waitUntil(runDailyBatch(env, {
-              jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+              jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
               budget: 60
             }).then((r) => console.log("daily_batch", JSON.stringify({
               day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
@@ -7302,7 +7302,7 @@ export default {
       if (!bigRun) {
         try {
           ctx.waitUntil(runDailyBatch(env, {
-            jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+            jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
             budget: 8
           })
             .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
@@ -7689,7 +7689,7 @@ async function handleRequest(request, env, requestId) {
         const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
         const v = (b && b.value) || {};
         return json(await runDailyBatch(env, {
-          jobs: Array.isArray(v.jobs) ? v.jobs : ["proposal_audit", "insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest"],
+          jobs: Array.isArray(v.jobs) ? v.jobs : ["proposal_audit", "insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
           budget: v.budget != null ? Number(v.budget) : 8
         }));
       }

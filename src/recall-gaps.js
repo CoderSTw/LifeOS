@@ -148,8 +148,26 @@ export function gapQuestion(st, d, ev) {
 
 // P2（2026-11-22）：补问题的优先级——最容易回答的维度先问（听歌/学习/旅行…），
 // 恋爱/性这类最私密的排最后。每天最多补 8 条，所以顺序直接决定用户先看到什么。
-// 与 lifeos-kit.RECALL_EASE_ORDER 保持一致（这里不能 import lifeos-kit——会成环）。
+// P3（2026-11-23）：这份顺序升为**唯一本体**（recallEaseRank 也搬了进来）——
+// lifeos-kit 从这里 re-export（旧调用零改动），interview.js 直接 import 这里。
+// 以前两处各有一份导致要么成环要么漂移，现在依赖方向只有  kit→recall-gaps、interview→recall-gaps。
 export const RECALL_EASE_ORDER = ["music", "study", "travel", "friend", "hobby", "family", "money", "love"];
+
+// recall 问题按"最容易回答先问"排序的打分函数（0 最好答；非 recall 返回 999 不参与重排）。
+export function recallEaseRank(g) {
+  if (!g || g.kind !== "recall") return 999;
+  const d = String(g.domain || "");
+  const i = RECALL_EASE_ORDER.indexOf(d);
+  if (i >= 0) return i;
+  // domain 不是标准维度 key 时，用问题文本兜底识别
+  const q = String(g.question || "");
+  for (let j = 0; j < RECALL_EASE_ORDER.length; j++) {
+    const kw = { music: "歌", study: "考试", travel: "旅行", friend: "朋友", hobby: "爱好", family: "家里", money: "工资", love: "恋爱" }[RECALL_EASE_ORDER[j]];
+    if (kw && q.includes(kw)) return j;
+  }
+  return RECALL_EASE_ORDER.length;
+}
+
 export function recallInsertOrder(cells) {
   const rank = (c) => { const i = RECALL_EASE_ORDER.indexOf(c.dim); return i < 0 ? 99 : i; };
   return (cells || []).slice().sort((a, b) => rank(a) - rank(b));

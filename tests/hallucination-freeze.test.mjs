@@ -42,10 +42,11 @@ t("聊天短答防幻觉规则：逐条逐字在冻结基线上（主链路两�
 });
 
 t("聊天短答两处 askSystem 完全同构（防漂移结构断言）", () => {
+  // 工作区是 CRLF（core.autocrlf=true），正则统一 \r?\n，别让行尾符假阳性挡住真问题。
   const blocks = [];
-  const re = /const askSystem = \[\n([\s\S]*?)\n    \]\.join\("\\n"\);/g;
+  const re = /const askSystem = \[\r?\n([\s\S]*?)\r?\n    \]\.join\("\\n"\);/g;
   let m;
-  while ((m = re.exec(src))) blocks.push(m[1]);
+  while ((m = re.exec(src))) blocks.push(m[1].replace(/\r/g, ""));
   assert.equal(blocks.length, 2, "应当恰好两处 askSystem（流式+非流式），现在 " + blocks.length + " 处");
   assert.equal(blocks[0], blocks[1], "两处 askSystem 文本不一致——必须同步修改并更新冻结基线");
 });

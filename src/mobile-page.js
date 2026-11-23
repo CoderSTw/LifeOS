@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T13:55:00Z";
+export const MOBILE_BUILD = "2026-11-23T15:25:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1420,6 +1420,16 @@ dialog.ev-dialog::backdrop{
         <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
         <button class="tmore" id="tcardMore" type="button" hidden></button>
       </div>
+    </section>
+
+    <section class="tsec" id="tintSec" hidden>
+      <button class="tsec-h" id="tintToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 1 1-3.2-6.4"/><path d="M12 8v4l2.5 2.5"/></svg></span>
+        <span class="tlabel">想问你一件事</span>
+        <span class="tmeta" id="tintMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body"><div id="tintList"></div></div>
     </section>
 
     <section class="tsec" id="tgapSec" hidden>
@@ -6040,6 +6050,7 @@ dialog.ev-dialog::backdrop{
       $('thealthAnalysis').textContent = (e && e.message) || '';
     });
     tLoadGaps();
+    tLoadInterview();
     tLoadEvents();
     tLoadSyn();
     tLoadSys();
@@ -6228,6 +6239,63 @@ dialog.ev-dialog::backdrop{
     sec.hidden = gs.length === 0;
     if (meta) meta.textContent = gs.length ? ('共 ' + gs.length + ' 件') : '';
     gs.slice(0, 6).forEach(function (g) { box.appendChild(buildGap(g)); });
+  }
+  // P3 主动访谈（2026-11-23）：每次只展示**一个**问题（后端 interviewNext 已按
+  // priority=信息价值×缺口重要性×可回答性×当前相关性 选好、每天最多 1 问）。
+  // 回答走 interview/answer——先把原话记一笔（commitRecord via=访谈），AI 绝不代答。
+  // 卡片渲染成功后向后端打点 interview/shown（fire-and-forget，失败不影响使用）。
+  var tintCache = null;
+  function tPaintInterview(d) {
+    var sec = $('tintSec'), box = $('tintList'), meta = $('tintMeta');
+    if (!sec || !box) return;
+    box.textContent = '';
+    var q = d && d.question;
+    sec.hidden = !q;
+    if (!q) { if (meta) meta.textContent = ''; return; }
+    var SRC = { timeline: '时间线', event: '事件', relation: '人物关系', decision: '决策', cognition: '认知', goal: '目标' };
+    if (meta) meta.textContent = SRC[q.source] || '想问你';
+    var row = el('div', 'gap');
+    row.appendChild(el('div', 'gap-kind', '想问你 · ' + (SRC[q.source] || '补一档')));
+    row.appendChild(el('div', 'gap-q', String(q.question || '').slice(0, 200)));
+    var inp = el('input', 'gap-a');
+    inp.type = 'text';
+    inp.placeholder = '随口一句就行，记的是你的原话…';
+    var acts = el('div', 'gap-actions');
+    var send = el('button', 'mini-btn on', '就这个答案'); send.type = 'button';
+    function answer() {
+      var v = String(inp.value || '').trim();
+      if (!v) { setConn('先写一句再记。'); return; }
+      send.disabled = true;
+      post('interview/answer', { id: q.id, text: v }).then(function (r) {
+        if (r && r.ok) { tintCache = null; if (sec) sec.hidden = true; if (box) box.textContent = ''; setConn('已记下原话，谢谢你回答'); }
+        else { send.disabled = false; setConn((r && (r.message || r.code)) || '这条没记上，再试一次'); }
+      }).catch(function () { send.disabled = false; setConn('这条没记上，稍后再试'); });
+    }
+    send.onclick = answer;
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
+    var skip = el('button', 'mini-btn', '这次先跳过'); skip.type = 'button';
+    skip.onclick = function () {
+      post('interview/decide', { id: q.id, action: 'skip' }).then(function () {
+        tintCache = null; if (sec) sec.hidden = true;
+      }).catch(function () { setConn('没跳过，稍后再试'); });
+    };
+    var more = el('button', 'mini-btn', '不想被问'); more.type = 'button';
+    more.onclick = function () {
+      post('interview/decide', { id: q.id, action: 'dismiss' }).then(function () {
+        tintCache = null; if (sec) sec.hidden = true; setConn('好，这件事不再问');
+      }).catch(function () { setConn('没处理，稍后再试'); });
+    };
+    acts.appendChild(send); acts.appendChild(skip); acts.appendChild(more);
+    row.appendChild(inp); row.appendChild(acts);
+    box.appendChild(row);
+    try { post('interview/shown', { id: q.id }).catch(function () {}); } catch {}
+  }
+  function tLoadInterview() {
+    if (tintCache) tPaintInterview(tintCache);
+    kit('interview/next').then(function (d) {
+      if (d && d.question) { tintCache = d; tPaintInterview(d); }
+      else { tintCache = null; var sec = $('tintSec'); if (sec) sec.hidden = true; }
+    }).catch(function () { /* 访谈读不到不影响今天页 */ });
   }
   // 「想问你几件事」：系统从时间线缺口、以及你以前随口说要做的里挑出来的问题。
   // 回答一句就走统一写入口记一笔（缺口=往事，追问=当下），不必离开这一页。
@@ -6701,7 +6769,7 @@ dialog.ev-dialog::backdrop{
       var items = filt(d.items);
       if (items.length) days.push({ date: d.date, label: d.label, items: items });
     });
-    var todayItems = filt(rvCache.today_items || []);
+    var todayList = filt(rvCache.today_items || []);
     if (!gone) return;
     var set = {};
     days.forEach(function (d) { set[d.date] = 1; });
@@ -6711,7 +6779,7 @@ dialog.ev-dialog::backdrop{
     while (cur && set[cur]) { streak++; cur = rvShift(cur, -1); }
     rvCache = {
       ok: true, today: rvCache.today, week_start: rvCache.week_start,
-      days: days, today_items: todayItems,
+      days: days, today_items: todayList,
       total: Math.max(0, Number(rvCache.total || 1) - 1),
       week_count: Math.max(0, Number(rvCache.week_count || 0) - 1),
       streak_days: streak
@@ -6792,6 +6860,7 @@ dialog.ev-dialog::backdrop{
     });
   }
   tFold('tcardSec', 'tcardToggle');
+  tFold('tintSec', 'tintToggle');
   tFold('tgapSec', 'tgapToggle');
   tFold('teventSec', 'teventToggle');
   document.getElementById('tHealthUpload').addEventListener('click', function () { openHealthShortcut(); });

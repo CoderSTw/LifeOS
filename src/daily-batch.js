@@ -975,7 +975,26 @@ const JOBS = [
   { name: "intent_hardening", run: jobIntentHardening },
   { name: "doc_digest", run: jobDocDigest },
   { name: "synthesis", run: jobSynthesis },
+  // P3 主动访谈：重算 lifeos_gap 四因子 priority（信息价值×缺口重要性×可回答性×当前相关性），
+  // 0 模型调用纯 SQL；回答处理走 interview/answer 端点（先存原话）。
+  { name: "interview_refresh", run: jobInterviewRefresh },
 ];
+
+// 访谈 priority 刷新：懒加载避免顶部引入 interview→recall-gaps 依赖链拖累批处理加载。
+// 日锁一天一次就够（priority 是缓变量，10 分钟级重算没有意义还吃子请求）。
+async function jobInterviewRefresh(env, ctx) {
+  const guardKey = "dq:interview-refresh:" + ctx.day;
+  try {
+    if (!ctx.force && env.KV && await env.KV.get(guardKey)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"today_done"}' };
+  } catch {}
+  const { refreshInterviewPriority } = await import("./interview.js");
+  const r = await refreshInterviewPriority(env, { now: Date.now() });
+  try { if (env.KV) await env.KV.put(guardKey, nowIso(), { expirationTtl: 60 * 60 * 26 }); } catch {}
+  return {
+    status: r.ok ? "ok" : "error", calls: 0, rows: r.touched || 0,
+    detail: JSON.stringify({ scanned: r.scanned, touched: r.touched })
+  };
+}
 
 // 跑一轮。opts.force 绕过「今天已自动跑过」的 KV 锁；opts.jobs 限定子集（单测/手动）。
 export async function runDailyBatch(env, opts = {}) {

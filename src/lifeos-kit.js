@@ -18,7 +18,7 @@ import {
   createReminder, parseReminder
 } from "./reminders.js";
 import { quoteOfDay, importQuotes } from "./quotes.js";
-import { syncRecallGaps } from "./recall-gaps.js";
+import { syncRecallGaps, RECALL_EASE_ORDER, recallEaseRank } from "./recall-gaps.js";
 import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.js";
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
@@ -26,6 +26,9 @@ import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport } from "./confirmations.js";
 // P2-B 影子测试端点（shadow/summary 只读汇总；shadow/run 手动一班，日封顶硬拦）
 import { runShadowRound, shadowSummary } from "./shadow-diff.js";
+// P3 主动访谈端点。依赖方向只有 kit→interview→recall-gaps（recallEaseRank 本体在 recall-gaps，
+// 不在 kit——避免成环）。
+import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interviewSnooze, interviewStats, refreshInterviewPriority } from "./interview.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -991,20 +994,9 @@ function gapYearOk(g, birth, nowY) {
 // P2（2026-11-22）：recall 问题按"最容易回答先问"排序。口述补录越具体越容易开口——
 // 听歌/学习/旅行这类有明确锚点（一首歌、一次考试、一趟远行）的先问，恋爱/性这类最私密、
 // 最难启齿的排最后。真正内容只能本人填，系统只调整提问顺序，绝不代答。
-export const RECALL_EASE_ORDER = ["music", "study", "travel", "friend", "hobby", "family", "money", "love"];
-export function recallEaseRank(g) {
-  if (!g || g.kind !== "recall") return 999;
-  const d = String(g.domain || "");
-  const i = RECALL_EASE_ORDER.indexOf(d);
-  if (i >= 0) return i;
-  // domain 不是标准维度 key 时，用问题文本兜底识别
-  const q = String(g.question || "");
-  for (let j = 0; j < RECALL_EASE_ORDER.length; j++) {
-    const kw = { music: "歌", study: "考试", travel: "旅行", friend: "朋友", hobby: "爱好", family: "家里", money: "工资", love: "恋爱" }[RECALL_EASE_ORDER[j]];
-    if (kw && q.includes(kw)) return j;
-  }
-  return RECALL_EASE_ORDER.length;
-}
+// P3（2026-11-23）：本体在 src/recall-gaps.js（第 21 行已 import），
+// 这里 re-export 保持外部旧 import 零改动；interview.js 直接 import recall-gaps，消除 kit↔interview 成环。
+export { RECALL_EASE_ORDER, recallEaseRank };
 
 export async function gapsList(env, kind) {
   const k = s(kind, 20).trim();
@@ -2366,6 +2358,14 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "memoir/original" && method === "GET") return ok(await memoirOriginal(env));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
+    // P3 主动访谈：每次只展示一个问题；每天最多 1 问；跳过降权延后；可整体暂停。
+    if (action === "interview/next" && method === "GET") return ok(await interviewNext(env, { force: q("force") === "1" }));
+    if (action === "interview/shown" && method === "POST") return ok(await interviewShown(env, body));
+    if (action === "interview/answer" && method === "POST") return ok(await interviewAnswer(env, body));
+    if (action === "interview/decide" && method === "POST") return ok(await interviewDecide(env, body));
+    if (action === "interview/snooze" && method === "POST") return ok(await interviewSnooze(env, body));
+    if (action === "interview/stats" && method === "GET") return ok(await interviewStats(env));
+    if (action === "interview/refresh" && method === "POST") return ok(await refreshInterviewPriority(env, {}));
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

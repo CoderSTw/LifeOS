@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T09:19:14Z";
+export const MOBILE_BUILD = "2026-11-23T13:55:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3369,15 +3369,17 @@ dialog.ev-dialog::backdrop{
     box.appendChild(head);
     box.appendChild(el('div', 'cc-item-c', String(it.candidate || '').slice(0, 140)));
     var metaBits = [];
-    var typeCn = { fact: '事实候选', event: '事件草稿', correction: '纠错卡' };
+    var typeCn = { fact: '事实候选', event: '事件草稿', correction: '纠错卡', person: '人物候选' };
     metaBits.push(typeCn[it.item_type] || it.item_type);
     if (it.evidence_count) metaBits.push('对照 ' + it.evidence_count + ' 个来源');
     if (it.source_refs && it.source_refs.length) metaBits.push('来自 ' + it.source_refs.slice(0, 2).join('、'));
     box.appendChild(el('div', 'cc-item-s', metaBits.join(' · ')));
     var acts = el('div', 'cc-item-a');
-    var ok = el('button', 'mini-btn on', it.item_type === 'event' ? '确认' : '采纳'); ok.type = 'button';
+    var okLbl = it.item_type === 'event' ? '确认' : (it.item_type === 'person' ? '是这个人' : '采纳');
+    var ok = el('button', 'mini-btn on', okLbl); ok.type = 'button';
     ok.onclick = function () { centerDecide(it.item_id, 'accept', box); };
-    var no = el('button', 'mini-btn', it.item_type === 'event' ? '不是这事' : '不用'); no.type = 'button';
+    var noLbl = it.item_type === 'event' ? '不是这事' : (it.item_type === 'person' ? '查无此人' : '不用');
+    var no = el('button', 'mini-btn', noLbl); no.type = 'button';
     no.onclick = function () { centerDecide(it.item_id, 'reject', box); };
     acts.appendChild(ok); acts.appendChild(no);
     if (it.item_type === 'event') {

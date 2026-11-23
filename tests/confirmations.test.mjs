@@ -124,6 +124,51 @@ await t("source=auto 的机器路径一律拒绝（高影响必须人工）", as
   assert.equal(k.decided.length, 0);
 });
 
+// ---------------------------------------------------------------- P1-11 人物候选
+await t("人物分级：亲属/恋爱类 high，室友/同事类 mid", () => {
+  assert.equal(classifyImpact("person", { relation: "配偶" }), "high");
+  assert.equal(classifyImpact("person", { relation: "父母" }), "high");
+  assert.equal(classifyImpact("person", { relation: "室友" }), "mid");
+  assert.equal(classifyImpact("person", { relation: null }), "mid");
+});
+await t("统一列表纳入人物：真人候选进卡、假人名（男/女/我）就地剔除", async () => {
+  const PERSONS = [
+    { per_id: "P-1", canonical_name: "束磊", relation: "室友", first_seen: "2013", provenance: "夜间叙事抽取（AI）", evidence_json: '[{"title":"原话原件"}]', confidence: "low", created_at: "2026-11-22" },
+    { per_id: "P-2", canonical_name: "王磊", relation: null, first_seen: null, provenance: "回忆录通读抽取（AI）", evidence_json: '[]', confidence: "low", created_at: "2026-11-21" },
+    { per_id: "P-3", canonical_name: "女", relation: "助手/工作人员", first_seen: null, provenance: "夜间叙事抽取（AI）", evidence_json: '[]', confidence: "low", created_at: "2026-11-20" }
+  ];
+  const k = makeKit();
+  k._persons = PERSONS;
+  const origAll = k.all;
+  k.all = async function (env, sql, ...b) {
+    if (/lifeos_person/.test(sql)) return PERSONS;
+    return origAll.call(this, env, sql, ...b);
+  };
+  const l = await confirmationsList({}, k, { limit: 650 });
+  const personItems = l.items.filter((x) => x.item_type === "person");
+  assert.equal(personItems.length, 2, "束磊/王磊进卡，「女」被假人名门禁剔除");
+  assert.ok(l.items.find((x) => x.subject === "束磊" && x.item_id === "person#P-1"));
+  assert.equal(l.counts.person, 2);
+  // 假人名必须被就地标 rejected（写库留痕）
+  const rej = (makeKit._writes || []).find((x) => /UPDATE lifeos_person SET status='rejected'/.test(x.sql));
+  assert.ok(rej, "「女」必须被标 rejected 留痕");
+});
+await t("person# 处置路由到 personDecide 语义（accept 转正/reject 驳回）", async () => {
+  const env = {
+    DB: {
+      prepare(sql) {
+        const st = { binds: [], bind(...a) { st.binds = a; return st; }, async first() { return null; }, async run() { return { meta: { changes: 1 }, success: true }; } };
+        return st;
+      }
+    }
+  };
+  const k = makeKit();
+  const r1 = await confirmationDecide(env, k, { item_id: "person#P-1", action: "accept" });
+  assert.equal(r1.ok, true); assert.equal(r1.status, "active", "采纳即转正，归一才认它");
+  const r2 = await confirmationDecide(env, k, { item_id: "person#P-2", action: "reject" });
+  assert.equal(r2.ok, true); assert.equal(r2.status, "rejected");
+});
+
 // ---------------------------------------------------------------- 批量采纳与撤销
 // 治理第一轮：drop 档忽略（游标续跑 + 台账留痕，不碰小抄）
 await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小抄", async () => {

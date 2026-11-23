@@ -109,6 +109,30 @@ export function makeDbLookups(env) {
   };
 }
 
+// P1-11 人物候选转正：candidate → active（accept）/ rejected（reject）。
+// 这是人名归一真正通电的开关——refreshNameEquiv/normalizeWho 都只认 active 人物。
+// 只动 candidate 状态的行；reject 不删数据，authority 侧 superseded/merge 语义不受影响。
+export async function personDecide(env, body) {
+  const perId = String(body.per_id || "").trim();
+  const action = String(body.action || "").trim();
+  if (!perId || (action !== "accept" && action !== "reject")) return { ok: false, code: "per_id_or_action_bad" };
+  const now = new Date().toISOString();
+  if (action === "accept") {
+    const r = await env.DB.prepare(
+      "UPDATE lifeos_person SET status='active', review_status='confirmed', reviewed_by='confirm_center', " +
+      "reviewed_at=?, updated_at=? WHERE per_id=? AND status='candidate'"
+    ).bind(now, now, perId).run();
+    const ok = !!(r && r.meta && r.meta.changes);
+    return ok ? { ok: true, per_id: perId, status: "active" } : { ok: false, code: "not_candidate" };
+  }
+  const r = await env.DB.prepare(
+    "UPDATE lifeos_person SET status='rejected', review_status='rejected', reviewed_by='confirm_center', " +
+    "reviewed_at=?, updated_at=? WHERE per_id=? AND status='candidate'"
+  ).bind(now, now, perId).run();
+  const ok = !!(r && r.meta && r.meta.changes);
+  return ok ? { ok: true, per_id: perId, status: "rejected" } : { ok: false, code: "not_candidate" };
+}
+
 // 挂接点高层函数：归一 + 批次留痕。返回 null 表示未改动。
 export async function normalizeWhoAndLog(env, who) {
   try {

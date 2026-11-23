@@ -63,7 +63,8 @@ t("D：横屏「今天」已换成运动入口，右下放射弧复用同一套 
   assert.ok(page.includes("arcToggleFn($('wideExercise'))"), "运动入口复用弧开合逻辑");
   assert.ok(page.includes('id="wideSess"'), "横屏对话记录入口保留");
   // 同一 exPanel 按姿态换圆心/角度：wide 用负角右下放射，cover 仍是左上弧。
-  assert.ok(page.includes("ARC_WIDE_ANG = [-28, -55, -82]"), "右下放射角度（负角 dy 向下）");
+  assert.ok(page.includes("ARC_WIDE_ANG = [-14, -49, -84]"), "右下放射角度（间隔拉大到 35°，不叠字）");
+  assert.ok(page.includes("var R = wide ? 122 : 94"), "横屏弧半径 122，间距充足");
   assert.ok(page.includes("ARC_COVER_ANG = [155, 110, 65]"), "竖屏左上弧角度不变");
   assert.ok(/return document\.body\.classList\.contains\('posture-wide'\) \? wideEx : btnEx/.test(page),
     "弧圆心按姿态：wide=左上运动钮 / cover=右下训练钮");
@@ -104,12 +105,19 @@ t("F：横屏运动弧不被 rail 隐藏（真机不展开根因）+ rAF 双保�
     "弧展开有 setTimeout 兜底");
 });
 
-t("F：键盘回退白条修复——focus 主信号 + iOS 26 offsetTop 复位", () => {
-  assert.ok(/document\.addEventListener\('focusin', onFocusIn, true\)/.test(page), "focusin 主信号");
-  assert.ok(/document\.addEventListener\('focusout', onFocusOut, true\)/.test(page), "focusout 主信号");
-  // 不再用 innerHeight - vv.height - vv.offsetTop 做唯一判定（iOS 26 offsetTop 不复位的坑）。
-  assert.ok(!/hidden > 120/.test(page), "移除旧 offsetTop 差值判定");
-  assert.ok(/vv\.offsetTop > 0 && vv\.scrollTo/.test(page), "键盘收回时复位 visualViewport");
+t("G：切回忆/详答不自动弹键盘", () => {
+  // 回忆 toggle 分支不再有 input.focus()（之前点回忆弹键盘、点详答不弹，不一致）。
+  var memoBlock = page.slice(page.indexOf("memoToggleBtn.addEventListener"), page.indexOf("if (aiToggleBtn)"));
+  assert.ok(!/input\.focus\(\)/.test(memoBlock), "回忆分支不自动聚焦输入框");
+});
+
+t("F：键盘回退白条——JS 接管 body 高度(--app-h)破 iOS 26/27 dvh 卡住", () => {
+  assert.ok(/height:var\(--app-h,100dvh\)/.test(page), "body 高度优先用 JS 锁定的 --app-h");
+  assert.ok(page.includes("setProperty('--app-h'"), "JS 动态设置 --app-h");
+  assert.ok(/var baseH = \(vv && vv\.height\) \|\| window\.innerHeight/.test(page), "记录无键盘基准高度");
+  assert.ok(/if \(focused \|\| !vv\) return;/.test(page), "只在无键盘时更新基准（防收缩值污染）");
+  assert.ok(page.includes("var stages = [0, 80, 300]"), "失焦后多档延时兜底恢复");
+  assert.ok(page.includes("void document.body.offsetHeight"), "强制重排破卡住的 dvh");
   assert.ok(page.includes("--safe-b:env(safe-area-inset-bottom,0px)"), "safe-b 带 0px 兜底");
 });
 

@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T07:02:53Z";
+export const MOBILE_BUILD = "2026-11-23T07:20:59Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -83,7 +83,10 @@ html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
   font-size:15px;line-height:1.6;
-  display:flex;flex-direction:column;height:100dvh;overflow:hidden;overscroll-behavior:none;
+  display:flex;flex-direction:column;
+  /* 高度优先用 JS 锁定值 --app-h（修 iOS 26/27 键盘收回后 dvh 卡住的 bug）；dvh 仅作冷启动兜底 */
+  height:100dvh;height:var(--app-h,100dvh);
+  overflow:hidden;overscroll-behavior:none;
 }
 /* iOS 26+ Safari 状态栏/工具栏着色稳定：Safari 在"边中点内 4px"处取第一个 fixed/sticky 元素的底色。
    在右、下边各贴一条同底色 fixed 细条（大部分在屏外、肉眼不可见、不挡点击），
@@ -2159,37 +2162,74 @@ dialog.ev-dialog::backdrop{
   }
   applyPosture();
 
-  // ---------- 键盘让位（2026-11-17，2026-11-23 修 iOS 26 白条）----------
-  // iOS 键盘不改变 100dvh，固定浮层会被压在键盘下面；但 iOS 26 有已知 bug：
-  // 键盘收回后 visualViewport.offsetTop 不复位（Apple 开发者论坛 thread/800125），
-  // 单靠 hidden=innerHeight-vv.height-vv.offsetTop 会误判、dock 底部留白条。
-  // 修复：以 input 的 focus/blur 为主信号，vv 只做辅助；键盘收回时把 visualViewport 滚回顶部。
+  // ---------- 键盘让位（2026-11-17；2026-11-23 重写，彻底修 iOS 26/27 键盘收回白条）----------
+  // 背景：body 用 100dvh 布局。iOS 26/27 有已知 bug——键盘收回后 dvh 卡在收缩值不恢复、
+  // visualViewport.offsetTop 也不复位（Apple 论坛 thread/800125、800154），
+  // 于是 dock 贴着"收缩后的 body 底"，下方露出一大片白（Owner iOS 27 真机截图实证）。
+  // 之前只修 focus 信号 + scrollTo 无效，因为 dvh 本身没恢复。
+  // 彻底方案：JS 接管 body 高度（不再只信 CSS dvh）——
+  //   1) 无键盘时记录"基准高度" baseH（只在 !focused 时更新，避免被键盘收缩值污染）；
+  //   2) 聚焦：body 高度锁到 vv.height（贴住键盘上沿）；
+  //   3) 失焦：把 body 高度显式恢复 baseH 并强制 reflow，破掉卡住的 dvh；
+  //   4) 多延时档（0/80/300ms）兜底 iOS 键盘动画的异步收尾。
   (function keyboardChrome() {
     var vv = window.visualViewport;
     var focused = false;
-    function apply() {
-      document.body.classList.toggle('kbd-open', focused);
+    var baseH = (vv && vv.height) || window.innerHeight || 0;
+    var BASE_KEY = 'lifeos_viewport_base_h';
+    try {
+      var saved = parseInt(localStorage.getItem(BASE_KEY), 10);
+      // 只接受合理值：太小的（可能是上次键盘态存的收缩值）丢弃
+      if (saved > 300) baseH = saved;
+    } catch (e) {}
+
+    function isChatInput(t) {
+      return t && (t.id === 'input' || t.tagName === 'TEXTAREA');
     }
-    function onFocusIn(e) {
-      if (e.target && (e.target.id === 'input' || (e.target.tagName === 'TEXTAREA'))) {
-        focused = true; apply();
-      }
+    function setH(h) {
+      document.body.style.setProperty
+        ? document.body.style.setProperty('--app-h', h ? (h + 'px') : '')
+        : (document.body.style.height = h ? (h + 'px') : '');
     }
-    function onFocusOut(e) {
-      if (e.target && (e.target.id === 'input' || (e.target.tagName === 'TEXTAREA'))) {
-        focused = false; apply();
-        // iOS 26：键盘收回后 visualViewport.offsetTop 停在 >0，fixed/flex 底部错位露白。
-        // 下一帧强制把 visual viewport 滚回顶部，让布局与 dvh 重新对齐。
+    function openKb() {
+      focused = true;
+      document.body.classList.add('kbd-open');
+      setH(vv ? vv.height : 0);
+    }
+    function closeKb() {
+      focused = false;
+      document.body.classList.remove('kbd-open');
+      // 恢复基准高度：先清 inline，再显式设回 baseH 触发同步重排（破 iOS 卡住的 dvh）。
+      var stages = [0, 80, 300];
+      stages.forEach(function (delay) {
         setTimeout(function () {
-          try {
-            if (vv && vv.offsetTop > 0 && vv.scrollTo) vv.scrollTo(vv.offsetLeft, 0);
-            window.scrollTo(0, 0);
-          } catch (err) {}
-        }, 60);
-      }
+          if (focused) return; // 用户又聚焦了，别覆盖
+          try { if (vv && vv.offsetTop > 0 && vv.scrollTo) vv.scrollTo(vv.offsetLeft, 0); } catch (e) {}
+          window.scrollTo(0, 0);
+          setH(baseH);
+          void document.body.offsetHeight; // 强制重排，让新高度生效
+        }, delay);
+      });
     }
+    function onFocusIn(e) { if (isChatInput(e.target)) openKb(); }
+    function onFocusOut(e) { if (isChatInput(e.target)) closeKb(); }
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('focusout', onFocusOut, true);
+
+    // 只在没有键盘时更新基准高度（旋转/工具栏收放/分屏也会变，需要跟着更新）。
+    function rememberBase() {
+      if (focused || !vv) return;
+      var h = vv.height;
+      if (h > 300 && Math.abs(h - baseH) > 24) {
+        baseH = h;
+        try { localStorage.setItem(BASE_KEY, String(h)); } catch (e) {}
+        setH(baseH);
+      }
+    }
+    window.addEventListener('resize', rememberBase);
+    if (vv && vv.addEventListener) vv.addEventListener('resize', rememberBase);
+    // 冷启动：把基准高度写进 CSS 变量，保证第一帧就对齐真实视口。
+    setH(baseH);
   })();
 
   // ---------- 滑动手势：设置右缘左滑、对话记录左缘右滑（两侧镜像，分区明确） ----------
@@ -2351,7 +2391,7 @@ dialog.ev-dialog::backdrop{
         localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
       } catch (e) {}
       renderMemoToggle();
-      try { input.focus(); } catch (e) {}
+      // 2026-11-23 Owner：切模式不自动弹键盘（和 AI 详答一致）。想输入时用户自会点输入框。
     });
   }
   if (aiToggleBtn) {
@@ -4890,7 +4930,10 @@ dialog.ev-dialog::backdrop{
   //   dy 取负号因为屏幕 y 向下而角度用数学系（逆时针为正）。
   var arcPanel = $('exPanel'), btnEx = $('btnExercise'), wideEx = $('wideExercise'), arcOpen = false;
   var ARC_COVER_ANG = [155, 110, 65];   // 左上 / 上偏左 / 右上，避开右边缘被裁
-  var ARC_WIDE_ANG = [-28, -55, -82];   // 右下扇形（负角→dy 向下）：俯卧撑(右偏下)/深蹲(右下)/高抬腿(下偏右)
+  // 右下扇形（负角→dy 向下）：俯卧撑(右偏下)/深蹲(右下)/高抬腿(下偏右)。
+  // 2026-11-23 真机反馈三钮互相遮挡：角度间隔从 27° 拉到 35°，半径从 94 增到 122，
+  // 相邻按钮弧距 ≈122×0.61≈74px > 按钮 40px+标签宽，不再叠字。
+  var ARC_WIDE_ANG = [-14, -49, -84];
   function arcAnchor() {
     return document.body.classList.contains('posture-wide') ? wideEx : btnEx;
   }
@@ -4899,7 +4942,8 @@ dialog.ev-dialog::backdrop{
     var anchor = arcAnchor();
     if (!anchor) return;
     var wide = document.body.classList.contains('posture-wide');
-    var r = anchor.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = 94;
+    var r = anchor.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    var R = wide ? 122 : 94;   // 横屏弧半径更大，三钮间距充足（竖屏维持原 94）
     var angs = wide ? ARC_WIDE_ANG : ARC_COVER_ANG;
     var btns = arcPanel.querySelectorAll('.ex-btn');
     for (var i = 0; i < btns.length; i++) {

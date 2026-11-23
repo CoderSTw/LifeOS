@@ -26,7 +26,8 @@ const ALLOWED_TRANSITIONS = {
   unresolved: ["confirmed", "abandoned", "changed"]
 };
 // 终态与锁定规则：进入 reviewed/completed/abandoned/changed 后，"当时的判断"字段不可再改。
-const LOCKED_FIELDS = ["problem", "options_json", "chosen_option", "reasons", "constraints", "expected_outcome", "risks", "confidence", "decided_at"];
+// background（当时处境）同属"当时"的一部分——事后改背景=美化叙事，一并锁。
+const LOCKED_FIELDS = ["background", "problem", "options_json", "chosen_option", "reasons", "constraints", "expected_outcome", "risks", "confidence", "decided_at"];
 const LOCKED_STATUSES = ["reviewed", "completed", "abandoned", "changed"];
 const RATINGS = ["better_than_expected", "as_expected", "worse_than_expected", "too_early_to_tell"];
 
@@ -133,11 +134,12 @@ export async function decisionUpdate(env, body = {}) {
   if (violations.length) {
     return { ok: false, code: "history_locked", message: "这条决策已「" + cur.status + "」，当时的判断不能改（" + violations.join("、") + "）。要记录变化，就新建一条或做复盘。" };
   }
-  // 快照（不美化保障：改之前的原样全量留存）
-  await env.DB.prepare("INSERT INTO lifeos_decision_versions (version_id, decision_id, snapshot_json, change_note, changed_at) VALUES (?1,?2,?3,?4,?5)")
-    .bind(newId("DV"), id, JSON.stringify(cur), clampStr(body.change_note, 300) || null, nowIso()).run();
+  // 快照（不美化保障：改之前的原样全量留存）。空改动不快照——防"点了保存没改任何字段
+  // 也留一条版本"的噪音（versions 表只记真实变更）。
   const cols = Object.keys(patch);
   if (!cols.length) return { ok: true, updated: 0 };
+  await env.DB.prepare("INSERT INTO lifeos_decision_versions (version_id, decision_id, snapshot_json, change_note, changed_at) VALUES (?1,?2,?3,?4,?5)")
+    .bind(newId("DV"), id, JSON.stringify(cur), clampStr(body.change_note, 300) || null, nowIso()).run();
   await env.DB.prepare(
     "UPDATE lifeos_decisions SET " + cols.map((c) => c + "=?" + (cols.indexOf(c) + 1)).join(",") + ", updated_at=?" + (cols.length + 1) + " WHERE decision_id=?" + (cols.length + 2)
   ).bind(...cols.map((c) => patch[c]), nowIso(), id).run();

@@ -225,6 +225,19 @@ t("已 reviewed 仍允许改非锁定字段（review_at 复盘改期）", async 
   assert.equal(r.ok, true);
   assert.equal(env.DB._D[0].review_at, "2027-01-01");
 });
+t("background（当时处境）同属锁定——事后改背景=美化叙事", async () => {
+  const env = makeEnv(seedConfirmed({ status: "reviewed" }));
+  const r = await decisionUpdate(env, { decision_id: "DC-A", background: "其实当时早就想走了" });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, "history_locked");
+});
+t("空改动不快照（versions 只记真实变更）", async () => {
+  const env = makeEnv(seedConfirmed());
+  const r = await decisionUpdate(env, { decision_id: "DC-A" });
+  assert.equal(r.ok, true);
+  assert.equal(r.updated, 0);
+  assert.equal(env.DB._V.length, 0, "没改任何字段不许留版本噪音");
+});
 
 // ---------------------------------------------------------------- 复盘
 t("review 判定不在四选一内 → bad_request", async () => {

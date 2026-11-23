@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T16:48:00Z";
+export const MOBILE_BUILD = "2026-11-23T17:05:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -1449,6 +1449,18 @@ dialog.ev-dialog::backdrop{
         <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
       </button>
       <div class="tsec-body"><div id="tintList"></div></div>
+    </section>
+
+    <!-- P4 决策档案：今天页只出现两类——到复盘时间的、最近动的。
+         复盘表单六问来自 decisions/questions，判定四选一，AI 不代写。 -->
+    <section class="tsec" id="tdecSec" hidden>
+      <button class="tsec-h" id="tdecToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7 4v6.5c0 3.4-2.9 5.6-7 6.5-4.1-.9-7-3.1-7-6.5V7.5z"/><path d="M9.4 11.8l1.8 1.8 3.4-3.8"/></svg></span>
+        <span class="tlabel">决策</span>
+        <span class="tmeta" id="tdecMeta"></span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <div class="tsec-body"><div id="tdecList"></div><div class="tempty" id="tdecEmpty" hidden>还没有决策记录。做过选择（换工作、搬家、大额支出）跟我说一声，就能开始复盘它。</div></div>
     </section>
 
     <section class="tsec" id="tgapSec" hidden>
@@ -6081,6 +6093,7 @@ dialog.ev-dialog::backdrop{
     tLoadEvents();
     tLoadSyn();
     tLoadFour();
+    tLoadDec();
     tLoadSys();
     tLoadPh();
     rvLoad();
@@ -6106,7 +6119,8 @@ dialog.ev-dialog::backdrop{
       row.onclick = function () {
         var anchor = it.anchor && $(it.anchor);
         if (!anchor) return;
-        // 折叠类板块（综合/确认/访谈/系统健康）先展开再滚动，hidden 的访谈题由它自己的加载决定
+        // 板块还没加载出来时（hidden）先显形再滚动，避免点了跳空
+        if (anchor.hidden) anchor.hidden = false;
         anchor.classList.add('open');
         var tog = anchor.querySelector('button[id$="Toggle"]');
         if (tog) tog.setAttribute('aria-expanded', 'true');
@@ -6116,6 +6130,68 @@ dialog.ev-dialog::backdrop{
     });
     var meta = $('tfourMeta');
     if (meta && d.day) meta.textContent = d.day.slice(5);
+  }
+  // ---------- P4 决策档案：到期复盘 + 最近记录 ----------
+  function tLoadDec() {
+    var sec = $('tdecSec');
+    if (!sec) return;
+    Promise.all([
+      kit('decisions/due').catch(function () { return null; }),
+      kit('decisions/list').catch(function () { return null; })
+    ]).then(function (res) {
+      var due = (res[0] && res[0].due) || [];
+      var all = (res[1] && res[1].decisions) || [];
+      var open = all.filter(function (d) { return d.status === 'confirmed' || d.status === 'tracking'; });
+      var list = due.slice(0, 3);
+      open.forEach(function (d) { if (list.length < 4 && !list.some(function (x) { return x.decision_id === d.decision_id; })) list.push(d); });
+      if (!list.length) { sec.hidden = true; return; }
+      sec.hidden = false;
+      $('tdecMeta').textContent = due.length ? (due.length + ' 个到复盘') : (list.length + ' 条在跟');
+      var box = $('tdecList'); box.textContent = '';
+      var SRC = { draft: '草稿', confirmed: '已确认', tracking: '跟踪中', reviewed: '已复盘', completed: '已完成', abandoned: '已放弃', changed: '已变更', unresolved: '悬而未决' };
+      list.forEach(function (d) {
+        var row = el('div', 'gap');
+        row.appendChild(el('div', 'gap-kind', (SRC[d.status] || d.status) + (d.review_at ? (' · 复盘 ' + String(d.review_at).slice(5)) : '')));
+        row.appendChild(el('div', 'gap-q', String(d.problem || '').slice(0, 120)));
+        if (d.chosen_option) row.appendChild(el('div', 'gap-a', '当时选的是：' + d.chosen_option));
+        if (d.expected_outcome) row.appendChild(el('div', 'gap-a', '当时预期：' + String(d.expected_outcome).slice(0, 80)));
+        var acts = el('div', 'gap-actions');
+        var rv = el('button', 'mini-btn on', '复盘'); rv.type = 'button';
+        rv.onclick = function () { openDecisionReview(d); };
+        var cf = el('button', 'mini-btn', '确认'); cf.type = 'button';
+        cf.onclick = function () {
+          post('decisions/confirm', { decision_id: d.decision_id }).then(function (r) {
+            if (r && r.ok) { setConn('已确认这条决策'); tLoadDec(); }
+            else setConn('还差一步：' + ((r && (r.message || r.code)) || '没选选项'));
+          }).catch(function () { setConn('没确认上，稍后再试'); });
+        };
+        if (d.status === 'draft') acts.appendChild(cf);
+        acts.appendChild(rv);
+        row.appendChild(acts);
+        box.appendChild(row);
+      });
+    }).catch(function () { sec.hidden = true; });
+  }
+  // 复盘表单：六问只是提示文案，真正必填的是"实际结果 + 四选一判定"。
+  // user_reflection 由本人填，AI 不代写（P4 红线）。
+  function openDecisionReview(d) {
+    var body = window.prompt('实际结果发生了什么？（只说事实，一句话也行）', '');
+    if (body == null) return;
+    var actual = String(body).trim();
+    if (!actual) { setConn('实际结果得写一句，复盘才有意义'); return; }
+    var pick = window.prompt('跟当时预期比：\n1 = 比预期好\n2 = 符合预期\n3 = 比预期差\n4 = 现在还不好说', '2');
+    if (pick == null) return;
+    var map = { '1': 'better_than_expected', '2': 'as_expected', '3': 'worse_than_expected', '4': 'too_early_to_tell' };
+    var rating = map[String(pick).trim()];
+    if (!rating) { setConn('判定要选 1-4 其中一个'); return; }
+    var refl = window.prompt('如果重来一次、信息不变，你还会这样选吗？为什么？（你的原话，可以直接跳过）', '');
+    post('decisions/review', {
+      decision_id: d.decision_id, actual: actual, outcome_rating: rating,
+      user_reflection: (refl == null ? '' : String(refl).trim()) || undefined
+    }).then(function (r) {
+      if (r && r.ok) { setConn('复盘记下了。' + (r.needs_cognition_confirm ? '里面那条「认知更新」还等你确认才算数。' : '')); tLoadDec(); }
+      else setConn((r && (r.message || r.code)) || '没记上，稍后再试');
+    }).catch(function () { setConn('没记上，稍后再试'); });
   }
   // ---------- 系统健康（2026-11-21 重构）：三格数字一眼看完，细节才折叠 ----------
   function tLoadSys() {
@@ -6933,6 +7009,7 @@ dialog.ev-dialog::backdrop{
   }
   tFold('tcardSec', 'tcardToggle');
   tFold('tintSec', 'tintToggle');
+  tFold('tdecSec', 'tdecToggle');
   tFold('tgapSec', 'tgapToggle');
   tFold('teventSec', 'teventToggle');
   document.getElementById('tHealthUpload').addEventListener('click', function () { openHealthShortcut(); });

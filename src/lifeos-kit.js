@@ -2264,7 +2264,7 @@ export async function homeFour(env) {
       const w = sys.alerts.find((a) => a.level === "warn");
       line = "系统提醒：" + String(w.message).slice(0, 42);
     } else if (digestLine) line = "最新整理：" + digestLine;
-    out.push({ q: "值得关注", a: line, anchor: dueN > 0 ? "tsysSec" : "tsynSec" });
+    out.push({ q: "值得关注", a: line, anchor: dueN > 0 ? "tdecSec" : "tsynSec" });
   }
   return { ok: true, day: d, items: out };
 }

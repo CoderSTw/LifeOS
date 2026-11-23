@@ -15,7 +15,7 @@
 //   low  审计预检 adopt≥85 且独立来源≥2 且非高危——可批量采纳，留痕可撤销。
 
 export const CONFIRM_IMPACT_HIGH_RE =
-  /(健康|疾病|症状|诊断|用药|吃药|手术|体检|停经|月经|血压|血糖|心率|血氧|睡眠|抑郁|焦虑|戒烟|酒|健身|康复|医院|门诊|财务|金额|存款|借(款|给?)|欠|工资|报销|发票|合同|签约|赔偿|投资|理财|股票|基金|保险|婚姻|结婚|离婚|未婚|配偶|妻子|丈夫|老婆|对象|恋爱|初恋|相亲|亲属|父子|母子|父女|母女|兄弟姐妹|出生|生日|户籍|身份|姓名是|名叫|改名)/;
+  /(健康|疾病|症状|诊断|用药|吃药|手术|体检|停经|月经|血压|血糖|心率|血氧|睡眠|抑郁|焦虑|戒烟|酒|健身|康复|医院|门诊|财务|金额|金钱|钱|消费|付款|转账|存款|借|欠|工资|报销|发票|合同|签约|赔偿|投资|理财|股票|基金|保险|万|亿|婚|新娘|新郎|配偶|妻子|丈夫|老婆|对象|恋爱|初恋|相亲|亲属|父子|母子|父女|母女|兄弟姐妹|出生|生日|户籍|身份|姓名是|名叫|改名)/;
 
 // event 按 category 粗分：这三类归 high（与上面口径一致），其余 mid。
 const EVENT_HIGH_CATEGORIES = new Set(["健康", "财务", "感情"]);
@@ -29,14 +29,22 @@ export function classifyImpact(type, row) {
   return CONFIRM_IMPACT_HIGH_RE.test(text) ? "high" : "mid";
 }
 
-// 低风险 = fact 类 + 审计 adopt + score≥85 + sources≥2 + 非高危 + 非垃圾值。
+// 低风险 = fact 类 + 审计 adopt + score≥80 + sources≥2 + 非高危 + 值≤30字 + 非垃圾值。
+// 阈值校准（2026-11-23 P1-8 第一轮）：生产 488 条 pending 的审计分布里，adopt 档
+// 121 条中 109 条 score=80（预检量表峰值就在 80，不是 85+）。原 ≥85 门槛只放行 5 条，
+// 批量采纳形同虚设；按方案"阈值须用历史样本校准"下调至 80，双来源与非高危要求不变。
+// 值≤30字：小抄整表注入每次提示词，抽样发现 adopt 档混着 68 字多值拼接句，超长必须人工看。
+export const LOW_RISK_MIN_SCORE = 80;
+export const LOW_RISK_MAX_VALUE_LEN = 30;
 export function isLowRiskAdoptable(factRow, { audit, impact }) {
   if (impact === "high") return false;
   if (!audit || audit.verdict !== "adopt") return false;
-  if (Number(audit.score) < 85) return false;
+  if (Number(audit.score) < LOW_RISK_MIN_SCORE) return false;
   if (Number(factRow.sources) < 2) return false;
+  if (String(factRow.value || "").length > LOW_RISK_MAX_VALUE_LEN) return false;
   return true;
 }
+
 
 function parseAudit(raw) {
   try {

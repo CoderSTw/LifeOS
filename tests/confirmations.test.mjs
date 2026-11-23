@@ -72,12 +72,14 @@ await t("健康/财务/身份类判 high，一般事实判 mid", () => {
   assert.equal(classifyImpact("correction", { ai_claim: "这条回答不对" }), "mid");
 });
 
-await t("低风险=adopt≥85+双来源+非高危，四道门槛缺一不可", () => {
-  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), true);
-  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: { verdict: "adopt", score: 80 }, impact: "mid" }), false); // 分不够
-  assert.equal(isLowRiskAdoptable({ sources: 1 }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), false); // 来源不够
-  assert.equal(isLowRiskAdoptable({ sources: 3 }, { audit: { verdict: "adopt", score: 95 }, impact: "high" }), false); // 高危
-  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: null, impact: "mid" }), false);   // 未预检
+await t("低风险=adopt≥80+双来源+值≤30字+非高危，五道门槛缺一不可", () => {
+  assert.equal(isLowRiskAdoptable({ sources: 2, value: "iPhone 13" }, { audit: { verdict: "adopt", score: 80 }, impact: "mid" }), true);
+  assert.equal(isLowRiskAdoptable({ sources: 2, value: "iPhone 13" }, { audit: { verdict: "adopt", score: 70 }, impact: "mid" }), false); // 分不够
+  assert.equal(isLowRiskAdoptable({ sources: 1, value: "iPhone 13" }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), false); // 来源不够
+  assert.equal(isLowRiskAdoptable({ sources: 3, value: "已婚" }, { audit: { verdict: "adopt", score: 95 }, impact: "high" }), false);   // 高危
+  assert.equal(isLowRiskAdoptable({ sources: 2 }, { audit: null, impact: "mid" }), false);                                              // 未预检
+  const long = "x".repeat(31);
+  assert.equal(isLowRiskAdoptable({ sources: 2, value: long }, { audit: { verdict: "adopt", score: 90 }, impact: "mid" }), false);      // 超长句
 });
 
 // ---------------------------------------------------------------- 统一列表

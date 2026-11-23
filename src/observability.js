@@ -126,7 +126,11 @@ export function makeHealth(env) {
       backlogTrend(),
       backupStale(),
       sourceOutage(),
-      q1("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()"),
+      // 容量：D1 远端禁 pragma_page_count（SQLITE_AUTH），用主要表内容字节和做近似，
+      // 口径写进字段名（approx）——不冒充精确库文件大小。
+      q1("SELECT (SELECT COALESCE(SUM(LENGTH(COALESCE(content,''))),0) FROM documents) + " +
+         "(SELECT COALESCE(SUM(LENGTH(COALESCE(content,''))),0) FROM lifeos_inbox) + " +
+         "(SELECT COUNT(*) * 128 FROM lifeos_ai_usage) AS approx_bytes"),
       q1("SELECT COUNT(*) AS rounds, SUM(caught) AS caught FROM lifeos_shadow_run WHERE created_at >= ?1", [since])
     ]);
 
@@ -158,7 +162,7 @@ export function makeHealth(env) {
       backlog: backlog,
       backup: backup,
       sources: sources,
-      db_bytes: n(size && size.bytes),
+      db_bytes: n(size && size.approx_bytes),
       shadow: { rounds: n(shadow && shadow.rounds), caught: n(shadow && shadow.caught) },
       alerts: alerts,
       healthy: alerts.filter((a) => a.level === "warn").length === 0

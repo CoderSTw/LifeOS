@@ -48,9 +48,9 @@ t("健康态：一切正常时 healthy=true、alerts 空", async () => {
     "FROM lifeos_daily_job WHERE day >=": [],
     "FROM lifeos_backup_heartbeat": [{ backup_id: "x", ok: 1, finished_at: isoAgo(5 * HOUR).replace("T", " ").slice(0, 19) }],
     "confirm_cards WHERE status='pending'": [{ c: 4, p: 2, g: 6 }],
-    "FROM lifeos_ai_usage": [{ total: 40, fails: 2 }],
+    "fails FROM lifeos_ai_usage WHERE ts": [{ total: 40, fails: 2 }],
     "FROM lifeos_data_source": [{ source_id: "health_shortcuts", last_status: "ok", last_sync_at: isoAgo(2 * HOUR).replace("T", " ").slice(0, 19), fail_streak: 0 }],
-    "pragma_page": [{ bytes: 80 * 1048576 }],
+    "approx_bytes": [{ approx_bytes: 80 * 1048576 }],
     "FROM lifeos_shadow_run": [{ rounds: 12, caught: 3 }]
   });
   const s = await makeHealth(env).healthSummary();
@@ -71,9 +71,9 @@ t("阈值1：同一任务连续 3 次 error → job_streak_fail", async () => {
     ],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(1 * HOUR).replace("T", " ").slice(0, 19) }],
     "confirm_cards WHERE status='pending'": [{ c: 1, p: 1, g: 1 }],
-    "FROM lifeos_ai_usage": [{ total: 5, fails: 0 }],
+    "fails FROM lifeos_ai_usage WHERE ts": [{ total: 5, fails: 0 }],
     "FROM lifeos_data_source": [],
-    "pragma_page": [{ bytes: 1 }],
+    "approx_bytes": [{ approx_bytes: 1 }],
     "FROM lifeos_shadow_run": [{ rounds: 0, caught: 0 }]
   });
   const s = await makeHealth(env).healthSummary();
@@ -88,9 +88,9 @@ t("阈值2：备份 30h 前成功 → backup_stale；从未上报 → no_heartbe
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
     "FROM lifeos_daily_job WHERE day >=": [],
     "confirm_cards WHERE status='pending'": [{ c: 0, p: 0, g: 0 }],
-    "FROM lifeos_ai_usage": [{ total: 0, fails: 0 }],
+    "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": [],
-    "pragma_page": [{ bytes: 1 }],
+    "approx_bytes": [{ approx_bytes: 1 }],
     "FROM lifeos_shadow_run": [{ rounds: 0, caught: 0 }]
   };
   const s1 = await makeHealth(fakeEnv({ ...base, "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(30 * HOUR).replace("T", " ").slice(0, 19) }] })).healthSummary();
@@ -106,9 +106,9 @@ t("阈值3：积压 prev=10 → 今天 20 涨超 50% 且差≥5 报；14 不报�
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
     "FROM lifeos_daily_job WHERE day >=": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
-    "FROM lifeos_ai_usage": [{ total: 0, fails: 0 }],
+    "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": [],
-    "pragma_page": [{ bytes: 1 }],
+    "approx_bytes": [{ approx_bytes: 1 }],
     "FROM lifeos_shadow_run": [{ rounds: 0, caught: 0 }]
   };
   const prevDay = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
@@ -132,12 +132,12 @@ t("阈值4：AI 失败率 40% 且样本≥10 → ai_fail_rate；样本 5 次不�
     "FROM lifeos_daily_job WHERE day >=": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
     "FROM lifeos_data_source": [],
-    "pragma_page": [{ bytes: 1 }],
+    "approx_bytes": [{ approx_bytes: 1 }],
     "FROM lifeos_shadow_run": [{ rounds: 0, caught: 0 }]
   };
-  const s1 = await makeHealth(fakeEnv({ ...base, "FROM lifeos_ai_usage": [{ total: 10, fails: 4 }] })).healthSummary();
+  const s1 = await makeHealth(fakeEnv({ ...base, "fails FROM lifeos_ai_usage WHERE ts": [{ total: 10, fails: 4 }] })).healthSummary();
   assert.ok(s1.alerts.some((x) => x.code === "ai_fail_rate"), "4/10 要报");
-  const s2 = await makeHealth(fakeEnv({ ...base, "FROM lifeos_ai_usage": [{ total: 5, fails: 3 }] })).healthSummary();
+  const s2 = await makeHealth(fakeEnv({ ...base, "fails FROM lifeos_ai_usage WHERE ts": [{ total: 5, fails: 3 }] })).healthSummary();
   assert.ok(!s2.alerts.some((x) => x.code === "ai_fail_rate"), "样本太小不报");
 });
 
@@ -147,9 +147,9 @@ t("阈值5：3 个源 failing → sync_outage", async () => {
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
     "FROM lifeos_daily_job WHERE day >=": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
-    "FROM lifeos_ai_usage": [{ total: 0, fails: 0 }],
+    "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": srcs,
-    "pragma_page": [{ bytes: 1 }],
+    "approx_bytes": [{ approx_bytes: 1 }],
     "FROM lifeos_shadow_run": [{ rounds: 0, caught: 0 }]
   });
   const s = await makeHealth(env).healthSummary();

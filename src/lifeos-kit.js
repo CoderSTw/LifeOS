@@ -31,6 +31,8 @@ import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interviewSnooze, interviewStats, refreshInterviewPriority } from "./interview.js";
 // P3-B 数据源统一管理 + 日历 ICS 只读导入（零依赖模块，不成环）
 import { sourcesOverview, importCalendarIcs, calendarList } from "./data-sources.js";
+// P4 决策历史与复盘闭环（decisionPropose 只进访谈队列；AI 无权直接建正式决策）
+import { decisionCreate, decisionConfirm, decisionTrack, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, REVIEW_QUESTIONS } from "./decisions.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2372,6 +2374,18 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "sources/overview" && method === "GET") return ok(await sourcesOverview(env, {}));
     if (action === "calendar/import" && method === "POST") return ok(await importCalendarIcs(env, body));
     if (action === "calendar/list" && method === "GET") return ok(await calendarList(env, Number(q("days")) || 7));
+    // P4 决策历史与复盘闭环（draft→confirmed→tracking→reviewed→终态；历史字段锁定在模块内）
+    if (action === "decisions/list" && method === "GET") return ok(await decisionsList(env, q("status")));
+    if (action === "decisions/create" && method === "POST") return ok(await decisionCreate(env, body));
+    if (action === "decisions/confirm" && method === "POST") return ok(await decisionConfirm(env, body));
+    if (action === "decisions/track" && method === "POST") return ok(await decisionTrack(env, body));
+    if (action === "decisions/update" && method === "POST") return ok(await decisionUpdate(env, body));
+    if (action === "decisions/review" && method === "POST") return ok(await decisionReview(env, body));
+    if (action === "decisions/due" && method === "GET") return ok(await decisionDueReviews(env, {}));
+    if (action === "decisions/lessons" && method === "GET") return ok(await decisionLessons(env));
+    if (action === "decisions/propose" && method === "POST") return ok(await decisionPropose(env, body)); // AI 提议：只进访谈队列
+    if (action === "decisions/accept" && method === "POST") return ok(await decisionAcceptPropose(env, body)); // 人点确认 → 才成 draft 卡
+    if (action === "decisions/questions" && method === "GET") return ok({ questions: REVIEW_QUESTIONS });
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T15:25:00Z";
+export const MOBILE_BUILD = "2026-11-23T15:56:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -6285,6 +6285,19 @@ dialog.ev-dialog::backdrop{
         tintCache = null; if (sec) sec.hidden = true; setConn('好，这件事不再问');
       }).catch(function () { setConn('没处理，稍后再试'); });
     };
+    // P4 红线：AI 提议的决策必须由人点「记进决策档案」才成 draft 卡——按钮只出现在提案题上。
+    var isProp = q.source === 'decision' && String(q.hint || '').indexOf('decision_proposal') === 0;
+    if (isProp) {
+      var keep = el('button', 'mini-btn on', '记进决策档案'); keep.type = 'button';
+      keep.onclick = function () {
+        keep.disabled = true;
+        post('decisions/accept', { gap_id: q.id }).then(function (r) {
+          if (r && r.ok) { tintCache = null; if (sec) sec.hidden = true; if (box) box.textContent = ''; setConn('已记进决策档案（草稿），想清楚了再点确认'); }
+          else { keep.disabled = false; setConn((r && (r.message || r.code)) || '没记上，再试一次'); }
+        }).catch(function () { keep.disabled = false; setConn('没记上，稍后再试'); });
+      };
+      acts.appendChild(keep);
+    }
     acts.appendChild(send); acts.appendChild(skip); acts.appendChild(more);
     row.appendChild(inp); row.appendChild(acts);
     box.appendChild(row);

@@ -2316,7 +2316,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "proposals/decide-batch" && method === "POST") return ok(await proposalsDecideBatch(env, body));
     // P1-5 确认中心：三表逻辑视图（数据原位不动，处置桥接回现有函数）
     if (action === "confirmations/list" && method === "GET") {
-      return ok(await confirmationsList(env, kitBridge(env)));
+      return ok(await confirmationsList(env, kitBridge(env), { limit: Number(q("limit")) || 10 }));
     }
     if (action === "confirmations/decide" && method === "POST") {
       return ok(await confirmationDecide(env, kitBridge(env), body));

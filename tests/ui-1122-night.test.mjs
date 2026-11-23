@@ -142,6 +142,20 @@ t("F：输入区极简白底+细灰边+淡影，模式联动配色", () => {
   assert.ok(/--composer-bg:#161920; --composer-line/.test(page), "暗色档也有对应变量");
 });
 
+t("H：横屏按钮互换 + 三处左对齐 + 竖屏三按钮上移", () => {
+  // 运动/记录互换：运动钮改为 left:92px（原记录位），记录钮去掉 inline left 回默认 12px。
+  assert.ok(/id="wideExercise"[^>]*style="left:92px"/.test(page), "运动钮移到右位");
+  assert.ok(!/id="wideSess"[^>]*style="left:92px"/.test(page), "记录钮回左位");
+  // 今天页标题/名言/板块统一左缘 16px。
+  assert.ok(page.includes("body.posture-wide .tpage-h{padding-left:16px}"), "今天标题左对齐到 16");
+  assert.ok(page.includes("body.posture-wide .thero{padding-left:0}"), "名言去掉额外 4px 左偏");
+  // 对话记录标题与搜索框左对齐 16px。
+  assert.ok(page.includes("body.posture-wide .sess-tools{padding-left:16px}"), "记录抽屉搜索框左对齐");
+  // 竖屏三按钮上移：bottom 从 52 提到 118，底部落在输入框上方。
+  assert.ok(/body\.posture-cover \.rail\{[\s\S]{0,260}?bottom:calc\(118px \+ var\(--safe-b\)\)/.test(page),
+    "竖屏 rail bottom 提到 118px");
+});
+
 // 全部 t() 的微任务排空后再汇总（否则 n 还没加就打印）。
 setTimeout(() => {
   console.log(`\n${n - bad}/${n} passed`);

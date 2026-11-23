@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T07:33:02Z";
+export const MOBILE_BUILD = "2026-11-23T08:02:52Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -406,10 +406,11 @@ body.posture-cover .main-col{flex:1 1 100%;max-width:100%}
 @media (min-width:600px){body.posture-cover .main-col{padding-top:calc(env(safe-area-inset-top,0px) + 44px)}}
 /* 今天页（整页覆盖，起点更靠上）顶部单独补：比聊天页再多 10px */
 @media (min-width:600px){body.posture-cover .tpage-scroll{padding-top:calc(env(safe-area-inset-top,0px) + 54px)}}
-/* 操作轨改为右下角竖排浮层：贴在输入框上方、靠右，不占内容宽度 */
+/* 操作轨改为右下角横排浮层：贴在输入框上方、靠右，不占内容宽度 */
 body.posture-cover .rail{
-  /* 输入条改矮（74→48）后跟着下移，三键重新贴住输入条上方，不再空出 32px */
-  position:absolute;right:12px;bottom:calc(52px + var(--safe-b));z-index:15;
+  /* 2026-11-23：输入区改两层后变高（实测 dock 110px），三键要整体上移才不压进输入框。
+     原 bottom:52px 时三键底部 y632 已压进输入框顶部 y574；改为 118px 让三键底部落在输入框上方。 */
+  position:absolute;right:12px;bottom:calc(118px + var(--safe-b));z-index:15;
   display:flex;min-width:0;flex-direction:row-reverse;align-items:center;gap:9px;padding:0;
 }
 /* 横排顺序：row-reverse 下视觉左→右 = 刷新 / 运动 / 今天（今天最右） */
@@ -487,6 +488,13 @@ body.posture-wide .tpage{
 }
 body.posture-wide .tpage .tpage-top,body.posture-wide .tpage .tpage-scroll{opacity:1;transform:none}
 body.posture-wide .tpage-h{display:flex}
+/* 横屏左对齐（Owner 2026-11-23）：标题「今天」与下方名言、板块统一到内容区左缘 16px。
+   标题原 padding-left:14、名言因 .thero 额外 4px 落在 20、板块容器 16——三者不齐。 */
+body.posture-wide .tpage-h{padding-left:16px}
+body.posture-wide .thero{padding-left:0}
+/* 对话记录抽屉：标题「对话记录」left=16，搜索框 .sess-tools 原 padding-left:14，
+   统一到 16 让标题与紧邻下方内容左对齐。 */
+body.posture-wide .sess-tools{padding-left:16px}
 body.posture-wide .tpage-scroll{padding-bottom:calc(16px + var(--safe-b))}
 /* 设置：横屏下不再是常驻栏，回到可开可关的浮层抽屉。
    2026-11-22 真机反馈修正：原来从左侧滑入，正好把常驻的「今天」列整个盖住；
@@ -1269,11 +1277,11 @@ dialog.ev-dialog::backdrop{
 <div id="tRipple" aria-hidden="true"></div>
 <div class="main-col">
 
-<button id="wideExercise" class="wide-today wide-ex" type="button" aria-label="运动" title="运动：俯卧撑 / 深蹲 / 高抬腿">
+<button id="wideExercise" class="wide-today wide-ex" style="left:92px" type="button" aria-label="运动" title="运动：俯卧撑 / 深蹲 / 高抬腿">
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg>
   运动
 </button>
-<button id="wideSess" class="wide-today" style="left:92px" type="button" aria-label="对话记录" title="对话记录">
+<button id="wideSess" class="wide-today" type="button" aria-label="对话记录" title="对话记录">
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
   记录
 </button>

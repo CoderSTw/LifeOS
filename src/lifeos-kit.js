@@ -24,6 +24,8 @@ import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport } from "./confirmations.js";
+// P2-B 影子测试端点（shadow/summary 只读汇总；shadow/run 手动一班，日封顶硬拦）
+import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
@@ -2344,6 +2346,13 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     if (action === "confirmations/event-dups" && method === "GET") {
       return ok(await eventDupReport(env, kitBridge(env)));
+    }
+    // P2-B 影子测试：只读查看双管线对比结论 / 手动触发一班（受夜间窗口与日封顶双重约束）
+    if (action === "shadow/summary" && method === "GET") {
+      return ok(await shadowSummary(env, Number(q("days")) || 7));
+    }
+    if (action === "shadow/run" && method === "POST") {
+      return ok(await runShadowRound(env, { now: Date.now(), force: body.force === true }));
     }
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));

@@ -62,6 +62,8 @@ import { credibility, documentCredibility } from "./credibility.js";
 // v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
 import { runDailyBatch, dailyOverview } from "./daily-batch.js";
+// P2-B 影子测试：夜间 01:00-05:00 独立队列，新旧双管线在同一份语料上只读对比。
+import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 import { systemHealth } from "./system-health.js";
 import { personalHealth } from "./personal-health.js";
 import { benchmarkNarrative, benchmarkDigest, benchmarkTask, benchmarkMatrix, benchmarkTaskRules, BENCH_KEYS, BENCH_KEYS_ALL, BENCH_TASKS } from "./model-benchmark.js";
@@ -7352,6 +7354,21 @@ export default {
       try {
         await digestCronTick(env, bjHour, bjMin, bjDay, ctx);
       } catch (e) { /* 唤醒失败不影响其它任务 */ }
+
+      // ⑥ P2-B 影子测试（2026-11-23 Owner 拍板）：北京 01:00–05:00 夜间低峰独立队列，
+      // 在同一份历史语料上并行跑「旧管线（P1-9 之前：4 行旧提示词+旧四条 junkVerdict，无闸口）」
+      // 与「新管线（生产现行提示词 + junk-rules 全量闸口）」，量化质量修复的净拦截与疑似误杀。
+      // 硬口径三条（改动需 Owner 重新拍板）：① 只读——产出只写 lifeos_shadow_run，绝不进生产档案；
+      // ② 真实流量不双跑——只回放历史语料；③ freeOnly 硬口径 + KV 独立封顶 dq:shadow 80 次/天，
+      // 每 20 分钟一班、一班 3 次调用（4 小时 12 班 = 36 次），force 也绕不过封顶。
+      // 与 ④ 魔粒榨干共用这一轮子请求预算：影子一班约 8–10 条（3 调用 + 台账 + KV），留有余量。
+      if (bjHour >= 1 && bjHour < 5) {
+        try {
+          ctx.waitUntil(runShadowRound(env, { now: Date.now() })
+            .then((r) => { if (!r.skipped || r.skipped === "daily_cap") console.log("shadow_round", JSON.stringify(r)); })
+            .catch((e) => console.log("shadow_round_err", String(e).slice(0, 200))));
+        } catch (e) { /* 影子失败下一班再来，绝不阻断主链路 */ }
+      }
     }
 
     run.finished_at = new Date().toISOString();

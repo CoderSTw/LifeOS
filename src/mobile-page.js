@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T07:20:59Z";
+export const MOBILE_BUILD = "2026-11-23T07:33:02Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -496,6 +496,10 @@ body.posture-wide .drawer.left{
   left:auto;right:0;transform:translateX(102%);width:var(--set-w);max-width:360px;z-index:60;
   border-left:1px solid var(--line);border-right:none;box-shadow:-12px 0 40px rgba(20,22,28,.18);
 }
+/* 关闭态：抽屉停在屏外右侧，其 -12px 左向投影整条漏进对话列右边缘，形成竖灰影。
+   照搬外屏竖屏已验证的做法（.drawer:not(.on){box-shadow:none}）——
+   这里需要更高特异性压过上面的 box-shadow，让对话页与右侧无缝衔接。 */
+body.posture-wide .drawer.left:not(.on){box-shadow:none}
 body.posture-wide .drawer.left.on{transform:translateX(0)}
 /* 横屏「今天」入口：今天列虽常驻，仍给一个明确可点的入口（关抽屉 + 今天列滚回顶部）。
    wide 下操作轨整条隐藏，没有它用户会卡在"今天在哪"——这是 2026-11-22 反馈的原话。
@@ -4930,10 +4934,11 @@ dialog.ev-dialog::backdrop{
   //   dy 取负号因为屏幕 y 向下而角度用数学系（逆时针为正）。
   var arcPanel = $('exPanel'), btnEx = $('btnExercise'), wideEx = $('wideExercise'), arcOpen = false;
   var ARC_COVER_ANG = [155, 110, 65];   // 左上 / 上偏左 / 右上，避开右边缘被裁
-  // 右下扇形（负角→dy 向下）：俯卧撑(右偏下)/深蹲(右下)/高抬腿(下偏右)。
-  // 2026-11-23 真机反馈三钮互相遮挡：角度间隔从 27° 拉到 35°，半径从 94 增到 122，
-  // 相邻按钮弧距 ≈122×0.61≈74px > 按钮 40px+标签宽，不再叠字。
-  var ARC_WIDE_ANG = [-14, -49, -84];
+  // 右下扇形（负角→dy 向下）：俯卧撑(右偏下)/深蹲(右下)/高抬腿(左下)。
+  // 2026-11-23 真机反馈：①三钮互相遮挡→间隔 35°、半径 122（弧距≈74px）；
+  // ②俯卧撑压住「记录」钮、高抬腿要跟「运动」钮左对齐→整体再顺时针转约 13°：
+  //   俯卧撑 dx118,dy30→dx109,dy55（下移避开记录钮）；高抬腿 dx13,dy121→dx-15,dy121（左移对齐运动钮左缘）。
+  var ARC_WIDE_ANG = [-27, -62, -97];
   function arcAnchor() {
     return document.body.classList.contains('posture-wide') ? wideEx : btnEx;
   }

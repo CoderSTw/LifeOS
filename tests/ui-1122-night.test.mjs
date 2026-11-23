@@ -63,7 +63,7 @@ t("D：横屏「今天」已换成运动入口，右下放射弧复用同一套 
   assert.ok(page.includes("arcToggleFn($('wideExercise'))"), "运动入口复用弧开合逻辑");
   assert.ok(page.includes('id="wideSess"'), "横屏对话记录入口保留");
   // 同一 exPanel 按姿态换圆心/角度：wide 用负角右下放射，cover 仍是左上弧。
-  assert.ok(page.includes("ARC_WIDE_ANG = [-14, -49, -84]"), "右下放射角度（间隔拉大到 35°，不叠字）");
+  assert.ok(page.includes("ARC_WIDE_ANG = [-27, -62, -97]"), "右下放射角度顺时针旋转，高抬腿 dx 为负与运动钮左对齐");
   assert.ok(page.includes("var R = wide ? 122 : 94"), "横屏弧半径 122，间距充足");
   assert.ok(page.includes("ARC_COVER_ANG = [155, 110, 65]"), "竖屏左上弧角度不变");
   assert.ok(/return document\.body\.classList\.contains\('posture-wide'\) \? wideEx : btnEx/.test(page),
@@ -119,6 +119,12 @@ t("F：键盘回退白条——JS 接管 body 高度(--app-h)破 iOS 26/27 dvh �
   assert.ok(page.includes("var stages = [0, 80, 300]"), "失焦后多档延时兜底恢复");
   assert.ok(page.includes("void document.body.offsetHeight"), "强制重排破卡住的 dvh");
   assert.ok(page.includes("--safe-b:env(safe-area-inset-bottom,0px)"), "safe-b 带 0px 兜底");
+});
+
+t("F：横屏设置抽屉关闭态去投影——照搬外屏竖屏去竖影做法", () => {
+  assert.ok(page.includes("body.posture-wide .drawer.left:not(.on){box-shadow:none}"),
+    "wide 抽屉关闭态去投影，右侧不留竖影");
+  assert.ok(page.includes(".drawer:not(.on){box-shadow:none}"), "外屏通用去投影规则仍在");
 });
 
 t("F：抽屉关闭灰闪修复——scrim 背景恒定近透明", () => {

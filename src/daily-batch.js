@@ -315,8 +315,9 @@ async function jobRecordExtract(env, ctx, limit = 12) {
         env.DB.prepare(
           "INSERT INTO lifeos_idea (id,content,record_date,source_inbox_id,created_at) VALUES (?1,?2,?3,?4,?5)"
         ).bind("IDEA-" + c.id, text.slice(0, 4000), ctxo.record_date || beijingDate(Date.now()), ctxo.inbox_id || null, nowIso()),
-        env.DB.prepare("UPDATE lifeos_inbox SET status='organized', needs_user_action=0 WHERE inbox_id=?1")
-          .bind(ctxo.inbox_id || "__none__").run()
+        env.DB.prepare(
+          "UPDATE lifeos_inbox SET status='organized', needs_user_action=0 WHERE inbox_id=?1"
+        ).bind(ctxo.inbox_id || "__none__")
       ]);
       updated++;
       continue;

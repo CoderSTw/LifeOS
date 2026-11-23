@@ -125,7 +125,9 @@ Phase8_PreBackup/
 # 生产少 32 张 lifeos_* 表」那次事故的根因：迁移文件从 0016 之后就再没提交过。
 # 这些是**应当入库**的（纯代码/纯 DDL，不含个人档案），不能靠 .gitignore 解决，
 # 需要显式 git add。清单见 docs/HANDOFF_2026-11-04.md 的本轮审计追加段。
-reports/
+# 锚定修复（2026-11-23 P1-1）：原来裸写 reports/ 会连带忽略 docs/reports/ 里的
+# 审计与阶段实施报告——那些是应当入库的纯报告，不在此规则本意内。
+/reports/
 scripts/.deck_src.json
 scripts/.deck_out/
 

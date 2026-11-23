@@ -23,7 +23,9 @@ import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.j
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
-import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals } from "./confirmations.js";
+import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport } from "./confirmations.js";
+// P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
+import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
 import {
   indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
@@ -909,7 +911,7 @@ export async function proposalsList(env) {
       const score = audit ? audit.score : -1;
       const tier = !audit ? "mid" : (audit.verdict === "adopt" && score >= 60) ? "high" : "low";
       return {
-        id: p.id, fact_key: p.fact_key, value: p.value, sources: Number(p.sources || 0),
+        id: p.id, fact_key: dedupFactKey(p.fact_key), value: p.value, sources: Number(p.sources || 0),
         evidence: proposalEvidence(p.evidence_json),
         audit, tier
       };
@@ -2332,6 +2334,16 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     if (action === "confirmations/dismiss-drop" && method === "POST") {
       return ok(await dismissDropProposals(env, kitBridge(env), body));
+    }
+    // P1-9：存量结构垃圾清理 + 夜间叙事标签泄漏就地修（均留痕/幂等）
+    if (action === "confirmations/purge-junk" && method === "POST") {
+      return ok(await purgeStructuralJunk(env, kitBridge(env), body));
+    }
+    if (action === "confirmations/fix-event-labels" && method === "POST") {
+      return ok(await fixEventLabelLeak(env, kitBridge(env)));
+    }
+    if (action === "confirmations/event-dups" && method === "GET") {
+      return ok(await eventDupReport(env, kitBridge(env)));
     }
     if (action === "gaps" && method === "GET") return ok(await gapsList(env, q("kind")));
     if (action === "recall/matrix" && method === "GET") return ok(await syncRecallGaps(env, { maxInsert: Number(q("max")) || 8 }));

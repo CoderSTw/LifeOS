@@ -20,6 +20,8 @@ import { buildDailySynthesis } from "./synthesis.js";
 import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
 import { RECALL_DIMS, LIFE_STAGES } from "./recall-gaps.js";
 import { normalizeWhoAndLog, refreshNameEquiv } from "./name-normalize.js";
+import { structuralJunk, isBadPersonName } from "./junk-rules.js";
+const junkVerdict = structuralJunk;   // 本地沿用旧名；对外导出统一走文件顶部 re-export
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
@@ -450,7 +452,11 @@ const PROPOSE_SYSTEM = [
   "你在从一个人的中文档案里抽取「确定、简短、可被别人核对」的事实。",
   "只输出一个 JSON 数组，不要代码块、不要解释。每个元素：",
   '{"key":"这个事实的别名，用|分隔2~4个，如 母亲|妈妈|我妈","value":"一句话事实，≤40字，有具体时间/人名就保留","person":"涉及的具体人名，没有就空串"}',
-  "只抽这段明确写到的；不推测、不合并、不抽观点/情绪/计划。没有可抽的就返回 []。"
+  "只抽这段明确写到的；不推测、不合并、不抽观点/情绪/计划。没有可抽的就返回 []。",
+  // P1-9：实测模型常输出「彭婷|彭婷|彭婷」式复读别名和「在哪里可以找到…」式问句，
+  // 提示词先立规矩，代码侧 structuralJunk + 别名去重兜底。
+  "key 里的别名必须互不相同、各有含义（不同叫法/称谓），禁止把同一个名字重复拼几遍。",
+  "value 必须是陈述句事实；原文若是提问、客套应答（好的/收到/期待）或加好友之类的动作通知，不要抽。"
 ].join("\n");
 
 async function jobPinnedProposals(env, ctx, maxNew = 6) {
@@ -485,7 +491,17 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
       // 结构上就能判死的连提议都不该提：证件号／时间范围／纯地名／网名人设。
       // 拦在这里，后面两次查重 + 一次对照统计的子请求全省了。
       if (junkVerdict(value)) { junked++; continue; }
-      const key = (String((f && f.key) || "").trim().slice(0, 120)) || value.slice(0, 12);
+      const key0 = (String((f && f.key) || "").trim().slice(0, 120)) || value.slice(0, 12);
+      // P1-9：别名去重——模型输出的 key 常是「彭婷|彭婷|彭婷」「王磊|王磊|我」这种
+      // 复读（Owner 点名"姓名对姓名有什么意义"）。同段重复与纯代词别名去掉，
+      // 去完只剩一段就退回「value 前 12 字」当 key，保证列表可读。
+      const keySegs = [];
+      for (const seg of key0.split("|")) {
+        const s2 = seg.trim();
+        if (s2 && !keySegs.includes(s2)) keySegs.push(s2);
+      }
+      const usefulSegs = keySegs.filter((s2) => !/^(我|你|他|她|它|对方|本人|男|女|这事|这个|那个)$/.test(s2));
+      const key = (usefulSegs.length ? usefulSegs : keySegs).join("|") || value.slice(0, 12);
       const token = coreToken(value, (f && f.person) || "");
       if (!token || token.length < 2) continue;
       const like = "%" + token + "%";
@@ -558,41 +574,15 @@ export function auditVerdictFrom(text) {
 // 95 分「371700201110000698」（证件号）、95 分「邮件 2017-08-23 ～ 2026-09-07」（时间范围）、
 // 90 分「湖北省武汉市」（纯地名）、100 分「拾光35岁」（聊天对象的网名人设）。
 // 这四类有共同点：**结构上就能认出来**，不需要理解语义。让模型判它们，既烧魔粒又判不准。
-// 只收录结构极稳的四类；亲密称呼/性话题这类要靠语境，绝不放进确定性规则——
+// P1-9（2026-11-23）：规则本体迁到零依赖的 src/junk-rules.js——夜间叙事管线
+// （modelscope-daily）也要用同一套，反向 import 本文件会成环。
+// 本次新增六类（P1-8 抽样被 Owner 点名）：问句／聊天客套／平台动作（加好友）／
+// 名字自我复读／「对方提到X」裸引用／代词通名冒充人名的关系提案。
+// 只收录结构极稳的形态；亲密称呼/性话题这类要靠语境，绝不放进确定性规则——
 // 误伤他一条真实事实的代价，远大于漏掉一条垃圾。
-export function junkVerdict(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return null;
-  const bare = raw.replace(/[\s\-_/.,:;、，。：（）()\[\]【】~～—–至到第页]/g, "");
-  const digits = (bare.match(/\d/g) || []).length;
-  const cjk = (bare.match(/[\u4e00-\u9fa5]/g) || []).length;
-  // ① 纯编号／账号／证件号：整条一个汉字都没有。
-  //    阈值踩过坑：早先允许"最多 2 个汉字"，结果把「2014-06-05 打钱 500」
-  //    「2016-08首台iPhone」「2026-02-09注册Soundslice」三条真事实误判成垃圾——
-  //    中文事件常常只带两个动词字。宁可漏判交给模型，不可误伤。
-  if (digits >= 6 && cjk === 0) return { verdict: "drop", score: 5, why: "纯编号，不是事实" };
-  // ② 纯时间范围：整条就是"某日期 ～ 某日期"，顶多前面挂个容器名、后面挂个计数。
-  //    这种是"某个文件夹里有多少封邮件"的元数据，不是他人生里的一件事。
-  const D = "(?:(?:19|20)\\d{2}(?:\\s*[-/.年]\\s*\\d{1,2})?(?:\\s*[-/.月]\\s*\\d{1,2})?\\s*[日号]?)";
-  const RANGE = new RegExp(
-    "^(?:(?:邮件|照片|截图|记录|聊天|文件夹)?\\s*)?" + D +
-    "\\s*[~～\\-—–至到]+\\s*(?:" + D + "|至今|现在?)" +
-    "\\s*(?:共\\s*\\d+\\s*[封条张次页]?|更新|活跃|发布|归档)?\\s*$"
-  );
-  if (RANGE.test(raw)) return { verdict: "drop", score: 5, why: "纯时间范围，不是事实" };
-  // ③ 纯行政区划：整条就是一个"省/市/区/县/镇/乡/村"结尾的地名，短到装不下一个谓语。
-  //    刻意不含"湾/港/园"这类他真用来自称地名的后缀（金色港湾是有效信息，不能误伤）。
-  if (raw.length <= 10 && /^(全国|全省)?[\u4e00-\u9fa5]{1,6}(省|市|区|县|镇|乡|村)$/.test(raw)) {
-    return { verdict: "drop", score: 10, why: "纯地名，不是事实" };
-  }
-  // ④ 网名人设：「拾光35岁」「Lea真实94年」——名字 + 年龄/出生年，是聊天对象的自我包装，
-  //    不是他本人可写进小抄的事实。
-  if (/^[\u4e00-\u9fa5A-Za-z0-9_]{1,8}(真实)?(19|20)?\d{2}\s*年(份?)?$/.test(raw)
-    || /^[\u4e00-\u9fa5A-Za-z0-9_]{1,8}\d{1,3}\s*岁$/.test(raw)) {
-    return { verdict: "drop", score: 10, why: "网名/人设，不是他的事实" };
-  }
-  return null;
-}
+// （旧实现体已删——见 junk-rules.js；tests/junk-verdict.test.mjs 继续从本文件 import junkVerdict）
+export { structuralJunk as junkVerdict, isBadPersonName };
+
 
 // —————————————————— 本人叙事 / 人物层抽取（夜间第五段用）
 // 为什么开这一段：实测竹笛在档案里命中 100 篇、赵鑫 58 篇、金色港湾 57 篇、大二 26 篇，
@@ -673,6 +663,10 @@ export const NARRATIVE_SYSTEM = [
 
 // 外部/弱模型产条目回原文比对：2026-11-06 千问那次定下的铁律，这里复用同一套校验。
 // 返回通过校验的条目（附命中的那份正文），一条都不放过就一个字都不写库。
+// P1-9（2026-11-23）：这里同时是所有叙事管线的质量闸口（夜间榨干/回忆录反刍/模型评测共用）——
+// ① kind=person 的 name 过人名门禁（代词/性别/声纹/关系通名冒充人名一律丢）；
+// ② kind=event 的 title 过结构垃圾判定（问句/客套/裸引用一律丢）。
+// quote 逐字可溯源只保证"没编造"，不保证"是条值得确认的事实"，两道都得有。
 export function verifyNarrativeItems(items, docs) {
   const out = [];
   const bodies = (docs || []).map((d) => ({ id: String(d.doc_id || ""), title: String(d.title || ""), category: String(d.category || ""), body: String(d.body || "") }));
@@ -683,7 +677,9 @@ export function verifyNarrativeItems(items, docs) {
     const src = bodies.find((b) => String(b.body).replace(/\s+/g, " ").indexOf(quote) >= 0);
     if (!src) continue;                       // 摘不出原话＝这条没有出处，丢
     if (kind === "person" && !String(it.name || "").trim()) continue;
+    if (kind === "person" && isBadPersonName(it.name)) continue;   // P1-9 人名槽门禁
     if (kind === "event" && !String(it.title || "").trim()) continue;
+    if (kind === "event" && junkVerdict(String(it.title || ""))) continue;  // P1-9 标题结构垃圾
     const date = /^(\d{4})(-(\d{2}))?(-(\d{2}))?$/.test(String(it.date || "").trim()) ? String(it.date).trim() : "";
     out.push({
       kind,

@@ -14,6 +14,9 @@
 //   mid  一般事实候选——逐条确认，批量不提供采纳（沿用 11-22 保守策略）；
 //   low  审计预检 adopt≥85 且独立来源≥2 且非高危——可批量采纳，留痕可撤销。
 
+// P1-9：结构垃圾规则走零依赖共享模块（不成环）
+import { structuralJunk, dedupFactKey, normalizeEventTitle } from "./junk-rules.js";
+
 export const CONFIRM_IMPACT_HIGH_RE =
   /(健康|疾病|症状|诊断|用药|吃药|手术|体检|停经|月经|血压|血糖|心率|血氧|睡眠|抑郁|焦虑|戒烟|酒|健身|康复|医院|门诊|财务|金额|金钱|钱|消费|付款|转账|存款|借|欠|工资|报销|发票|合同|签约|赔偿|投资|理财|股票|基金|保险|万|亿|婚|新娘|新郎|配偶|妻子|丈夫|老婆|对象|恋爱|初恋|相亲|亲属|父子|母子|父女|母女|兄弟姐妹|出生|生日|户籍|身份|姓名是|名叫|改名)/;
 
@@ -80,7 +83,7 @@ export async function confirmationsList(env, kit, opts = {}) {
     const audit = parseAudit(p.audit_json);
     items.push({
       item_id: "fact#" + p.id, item_type: "fact",
-      subject: p.fact_key, candidate: String(p.value || "").slice(0, 300),
+      subject: dedupFactKey(p.fact_key), candidate: String(p.value || "").slice(0, 300),
       source_refs: srcRefs(p.evidence_json), evidence_count: Number(p.sources || 0),
       confidence: audit ? audit.score : null, audit_verdict: audit ? audit.verdict : null,
       impact_level: impact,
@@ -293,3 +296,87 @@ export async function confirmationsStats(env, kit) {
     open_batches: batches
   };
 }
+
+// ---------------------------------------------------------------- P1-9 存量结构垃圾清理
+// 背景：Owner 打回 mid 抽样，点名生成端缺陷（问句/客套/加好友/裸引用/代词冒充人名/
+// 夜间叙事标签泄漏）。生成端已在源头拦截（junk-rules + verifyNarrativeItems + 提示词），
+// 这里把已入库的存量按同一套规则过一遍——只 dismiss 留痕，不删行，批次可整批撤销。
+// 与 dismiss-drop（只清模型判 drop）不同：本端点清的是"结构上就能判死"的，
+// 不依赖 audit_json，未预检的条目也能被治理。
+export async function purgeStructuralJunk(env, kit, body = {}) {
+  const afterId = Number(body.after_id) || 0;
+  const rows = await kit.all(env,
+    "SELECT id, fact_key, value FROM pinned_proposal " +
+    "WHERE status='pending' AND id > ?1 ORDER BY id ASC LIMIT 400", afterId);
+  if (!rows || !rows.length) return { ok: true, done: 0, after_id: afterId, has_more: false, note: "pending 已扫完" };
+  const batchId = String(body.batch_id || "").trim() ||
+    ("JUNK-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
+  const now = new Date().toISOString();
+  let done = 0, lastId = afterId;
+  const details = [];
+  for (const r of rows) {
+    const id = Number(r.id);
+    lastId = Math.max(lastId, id);
+    // 高危词（健康/金钱/身份）即便结构像垃圾也不自动吞——那类必须过人工眼。
+    if (classifyImpact("fact", r) === "high") continue;
+    const j = structuralJunk(r.value) || (kit.isJunkProposalValue(r.value) ? { why: "纯代词值" } : null);
+    if (!j) continue;
+    if (done >= 20) break;   // 每批 ≤20，与既有批量护栏一致
+    await kit.run(env,
+      "INSERT OR REPLACE INTO lifeos_confirm_batch " +
+      "(batch_id, item_type, target_ref, fact_key, action, before_status, wrote_fact, created_at) " +
+      "VALUES (?,?,?,?,?,?,?,?)",
+      batchId, "fact", String(id), r.fact_key, "dismiss", "pending", 0, now);
+    await kit.run(env,
+      "UPDATE pinned_proposal SET status='dismissed', decided_at=? WHERE id=? AND status='pending'",
+      now, id);
+    done++;
+    if (details.length < 20) details.push({ id, why: j.why, value: String(r.value || "").slice(0, 50) });
+  }
+  return {
+    ok: true, batch_id: batchId, done, after_id: lastId,
+    has_more: rows.length === 400 || done === 20,
+    items: details,
+    note: "结构垃圾 dismiss 留痕（不删行），整批可撤销；游标用 after_id 续跑"
+  };
+}
+
+// P1-9 事件标签泄漏就地修：把存量 category='夜间叙事·X' 统一改为 '夜间叙事'
+//（搜索主题词不该出现在用户可见标签里）。只动前缀，事件本体与状态不碰，幂等可重跑。
+export async function fixEventLabelLeak(env, kit) {
+  const before = await kit.one(env,
+    "SELECT COUNT(*) AS n FROM lifeos_event WHERE category LIKE '夜间叙事·%' AND COALESCE(deleted_at,'')=''");
+  const n0 = Number((before && before.n) || 0);
+  if (n0 > 0) {
+    await kit.run(env,
+      "UPDATE lifeos_event SET category='夜间叙事', updated_at=? WHERE category LIKE '夜间叙事·%' AND COALESCE(deleted_at,'')=''",
+      new Date().toISOString());
+  }
+  const after = await kit.one(env,
+    "SELECT COUNT(*) AS n FROM lifeos_event WHERE category LIKE '夜间叙事·%' AND COALESCE(deleted_at,'')=''");
+  return { ok: true, fixed: n0, remaining: Number((after && after.n) || 0) };
+}
+
+// P1-9 事件重复指纹报表（只读，不自动合并）：同一件事被不同主题段各抽一次
+// （教师资格证三连），按 normalizeEventTitle 归一后分组，给 Owner 看合并候选。
+// 合并属处置动作，等事件草稿批次方案批准（171 条）一并做。
+export async function eventDupReport(env, kit) {
+  const rows = await kit.all(env,
+    "SELECT event_id, title, date, category, status, created_at FROM lifeos_event " +
+    "WHERE COALESCE(deleted_at,'')='' AND status='draft' ORDER BY created_at ASC LIMIT 500");
+  const byFp = new Map();
+  for (const r of (rows || [])) {
+    const fp = normalizeEventTitle(r.title);
+    if (!fp) continue;
+    if (!byFp.has(fp)) byFp.set(fp, []);
+    byFp.get(fp).push({ event_id: r.event_id, title: r.title, date: r.date || "", category: r.category || "" });
+  }
+  const groups = [...byFp.values()].filter((g) => g.length > 1);
+  return {
+    ok: true, drafts: (rows || []).length,
+    dup_groups: groups.length,
+    dup_rows: groups.reduce((a, g) => a + g.length, 0),
+    groups: groups.slice(0, 30)
+  };
+}
+

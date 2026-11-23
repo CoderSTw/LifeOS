@@ -9,7 +9,7 @@ const batchId = fs.readFileSync("docs/reports/p1-triage/batch-id.txt", "utf8").t
 const lines = [
   "# 治理第一轮 · 抽样与低风险清单（待你过目）",
   "",
-  "> 生成 2026-11-23 17:45 · drop 档 146 条已忽略（批次 " + batchId + "，台账 146 行，可整批撤销）",
+  "> 生成 2026-11-23 20:45（P1-9 修复后重出） · drop 档 146 条已忽略（批次 " + batchId + "，台账 146 行，可整批撤销）",
   "",
   "## 中价值抽样 20 条（mid 档前 20）",
   "",

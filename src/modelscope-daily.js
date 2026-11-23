@@ -21,7 +21,8 @@
 // 全部用内存 fetch 桩可单测；不发真实请求的生产路径由 cron 调用。
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
-import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
+import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, isBadPersonName, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
+import { normalizeEventTitle } from "./junk-rules.js";
 import { chewMemoirChunk } from "./memoir-chew.js";
 import { classifyIntent } from "./intent.js";
 
@@ -470,10 +471,26 @@ async function drainDerived(env, now, day, ctx) {
           const items = verifyNarrativeItems(rawItems, docs);
           st.raw = rawItems.length;
           st.dropped = Math.max(0, rawItems.length - items.length);
+          // P1-9 事件标题归一查重表：老逻辑只比 title 全等，模型换个动词
+          // （获得/认证/认定）同一件事就连进三条草稿（Owner 点名教师资格证三连）。
+          // 每个主题段拉一次现有标题，写前比 normalizeEventTitle 指纹。
+          const titleNorm = new Set();
+          try {
+            narrBump(1);
+            const ex0 = await env.DB.prepare(
+              "SELECT title FROM lifeos_event WHERE COALESCE(deleted_at,'')=''"
+            ).all();
+            for (const t0 of ((ex0 && ex0.results) || [])) titleNorm.add(normalizeEventTitle(t0.title));
+          } catch {}
           for (const it of items.slice(0, 6)) {
             if (!narrCan(4, true)) { st.capped = true; break; }
+            // P1-9 人名/标题质量门禁统一在 verifyNarrativeItems（daily-batch）执行——
+            // 代词通名冒充人名、问句客套当事件标题的条目在那里就被丢弃，不重复计。
             const hash = await shaHex(it.kind + "|" + (it.name || it.title) + "|" + it.doc_id);
-            const evidence = JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]);
+            // P1-9：主题词只进 evidence 供溯源，不再泄漏进用户可见的 category 标签。
+            const evObj = { doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote };
+            if (it.kind === "event") evObj.topic = topic;
+            const evidence = JSON.stringify([evObj]);
             try {
               if (it.kind === "person") {
                 narrBump(1);
@@ -490,10 +507,14 @@ async function drainDerived(env, now, day, ctx) {
                 st.persons++;
               } else {
                 narrBump(1);
+                // P1-9：指纹查重（含同批内防重），替代只比 title 全等的老逻辑
+                const fp = normalizeEventTitle(it.title);
+                if (fp && titleNorm.has(fp)) { st.dup++; continue; }
                 const ex = await env.DB.prepare(
                   "SELECT event_id FROM lifeos_event WHERE title=?1 AND COALESCE(deleted_at,'')='' LIMIT 1"
                 ).bind(it.title).first();
                 if (ex) { st.dup++; continue; }
+                if (fp) titleNorm.add(fp);
                 const prec = it.date.length === 10 ? "day" : it.date.length === 7 ? "month" : it.date.length === 4 ? "year" : null;
                 narrBump(1);
                 await env.DB.prepare(
@@ -501,7 +522,10 @@ async function drainDerived(env, now, day, ctx) {
                   "confidence, source_ref, review_status, evidence_json, content_hash, created_at, updated_at) " +
                   "VALUES (?1,?2,?3,?4,?5,?6,'draft','夜间叙事抽取（AI）','low',?7,'pending',?8,?9,?10,?10)"
                 ).bind("EVT-NIGHT-" + hash.slice(0, 12), it.title, it.date || null, prec,
-                  "夜间叙事·" + topic, it.note || it.quote, it.doc_id, evidence, hash, at).run();
+                  // P1-9：category 不再拼搜索主题词——"夜间叙事·疫情" 这种把管线内部
+                  // 取文关键词泄漏成用户可见标签（Owner 问"2016 有疫情吗"即此）。
+                  // 主题只存 evidence_json.topic 供溯源；provenance 列已标明管线来源。
+                  "夜间叙事", it.note || it.quote, it.doc_id, evidence, hash, at).run();
                 st.events++;
               }
               // 关系事实同时投一份进 pinned_proposal：那里已经有他习惯的「采纳 / 驳回」按钮，
@@ -518,7 +542,7 @@ async function drainDerived(env, now, day, ctx) {
                       await env.DB.prepare(
                         "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) " +
                         "VALUES (?1,?2,?3,?4,'pending',?5)"
-                      ).bind(it.name + "|关系|你和" + it.name, pv,
+                      ).bind(it.name + "|关系", pv,
                         JSON.stringify([{ doc_id: it.doc_id, title: it.doc_title, category: it.doc_category, quote: it.quote }]),
                         1, at).run();
                       st.proposed++;

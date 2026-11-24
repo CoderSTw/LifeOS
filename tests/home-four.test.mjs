@@ -76,6 +76,25 @@ t("有积压数据：待确认数进第③问、复盘到期进第④问", async
   assert.match(r.items[3].a, /1 个决策到复盘时间/, "第④问优先报复盘到期: " + r.items[3].a);
 });
 
+t("有 AI 决策提议待拍板：第③问点名提议数、锚点指常显的决策板块", async () => {
+  const env = envAll({
+    "FROM lifeos_person WHERE": [{ persons: 5, events: 8, facts: 12 }],
+    "confirm_cards WHERE status='pending'": [{ n: 1 }],
+    "pinned_proposal WHERE status='pending'": [{ n: 40 }],
+    "lifeos_gap WHERE status='pending'": [{ n: 2 }],
+    "FROM lifeos_gap WHERE kind='decision' AND status IN": [
+      { id: 9, question: "你在做一个决定：「要不要接 offer」", hint: "decision_proposal|{\"problem\":\"要不要接 offer\"}", created_at: "2026-11-23T10:00:00Z" }
+    ],
+    "FROM lifeos_gap WHERE status IN": [],
+    "lifeos_cron_run": [], "lifeos_daily_job": [], "lifeos_ai_usage": [],
+    "lifeos_backup_heartbeat": [], "lifeos_data_source": [],
+    "FROM documents": [{ approx_bytes: 1000 }], "lifeos_shadow_run": []
+  });
+  const r = await homeFour(env);
+  assert.match(r.items[2].a, /1 条决策提议等你拍板/, "第③问须点名提议数: " + r.items[2].a);
+  assert.equal(r.items[2].anchor, "tdecSec", "有提议时锚点必须指决策板块（常显，跳了不空）");
+});
+
 setTimeout(() => {
   console.log("home-four: " + n + " tests, " + bad + " failed");
   if (bad) process.exitCode = 1;

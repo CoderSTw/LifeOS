@@ -257,8 +257,10 @@ export async function adoptLowRiskBatch(env, kit, body) {
 
 // ---------------------------------------------------------------- 治理第一轮：drop 档忽略
 // 用户 11-23 批准的规则：预检判 drop 的候选属"低价值自动 dismiss（留痕可撤销）"。
-// 游标续跑（id 升序，每批 ≤20），全部写 lifeos_confirm_batch action='dismiss'，
-// undoConfirmBatch 可整批退回 pending。数据只改 status，不删任何行。
+// P5 收尾升级（Owner 2026-11-24 拍板"工作碎片预检口径=拦下→进回收确认卡"）：
+// dismiss 不再是终点——每条被 dismiss 的提案同时落一张 kind='junk_recycle' 的
+// 确认卡，人点「留着」→ 提案原样退回 pending（回收）；点「不留」→ 卡关账。
+// 批量 dismiss 仍写 lifeos_confirm_batch 台账，undo 语义不变。
 export async function dismissDropProposals(env, kit, body = {}) {
   const afterId = Number(body.after_id) || 0;
   const rows = await kit.all(env,
@@ -270,6 +272,15 @@ export async function dismissDropProposals(env, kit, body = {}) {
     ("TRG-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
   const now = new Date().toISOString();
   let done = 0, lastId = afterId;
+  // 回收卡日配额（Owner 2026-11-24 口径：拦下→进确认卡可回收，但不能把确认中心
+  // 淹成第二个积压清单）：当天已有的 junk_recycle pending 卡计入额度。
+  const RECYCLE_CARDS_PER_DAY = 10;
+  const day0 = now.slice(0, 10);
+  let made = 0;
+  const existing = await kit.one(env,
+    "SELECT COUNT(*) AS n FROM confirm_cards WHERE kind='junk_recycle' AND status='pending' AND created_at>=?1",
+    day0);
+  made = Number((existing && existing.n) || 0);
   for (const r of rows) {
     const id = Number(r.id);
     lastId = Math.max(lastId, id);
@@ -281,12 +292,49 @@ export async function dismissDropProposals(env, kit, body = {}) {
     await kit.run(env,
       "UPDATE pinned_proposal SET status='dismissed', decided_at=? WHERE id=? AND status='pending'",
       now, id);
+    // 回收确认卡（带日配额护栏）：拦下了但给一次反悔机会。
+    // 每批 ≤20 × 每日 ≤10 张——drop 存量三百多条，全出卡会把确认中心
+    // 淹成第二个积压清单，违背「省注意力」的初衷；没出卡的不丢，
+    // lifeos_confirm_batch 台账整批仍可 undo。
+    if (made < RECYCLE_CARDS_PER_DAY) {
+      await kit.run(env,
+        "INSERT INTO confirm_cards (kind, original_text, ai_claim, context_text, status, created_at) " +
+        "VALUES ('junk_recycle',?1,?2,?3,'pending',?4)",
+        String(r.value || "").slice(0, 300),
+        "系统觉得这条像一次性工作碎片，拦下没进小抄。点「留着」它会退回待确认清单。",
+        JSON.stringify({ proposal_id: id, batch_id: batchId }),
+        now);
+      made++;
+    }
     done++;
   }
   return {
     ok: true, batch_id: batchId, done, after_id: lastId, has_more: rows.length === 20,
-    note: "只标 dismissed 留痕（不删数据），整批可在确认中心撤销"
+    note: "只标 dismissed 留痕（不删数据），整批可撤销；每条同时生成回收确认卡"
   };
+}
+
+// 回收确认卡的处置：accept=留着（提案退回 pending）；reject=不留（卡关账，提案维持 dismissed）。
+// 只认 kind='junk_recycle' 且 pending 的卡；幂等（重复处置返回 already_decided）。
+export async function recycleJunkCard(env, kit, cardId, action) {
+  const c = await kit.one(env, "SELECT id, kind, status, context_text FROM confirm_cards WHERE id=?", cardId);
+  if (!c) return { ok: false, code: "card_not_found" };
+  if (c.kind !== "junk_recycle") return { ok: false, code: "not_recycle_card" };
+  if (c.status !== "pending") return { ok: false, code: "already_decided" };
+  const now = new Date().toISOString();
+  let ctx = {};
+  try { ctx = JSON.parse(String(c.context_text || "{}")); } catch {}
+  const pid = Number(ctx.proposal_id);
+  if (action === "accept") {
+    if (pid) {
+      await kit.run(env,
+        "UPDATE pinned_proposal SET status='pending', decided_at=NULL WHERE id=? AND status='dismissed'", pid);
+    }
+    await kit.run(env, "UPDATE confirm_cards SET status='accepted', decided_at=? WHERE id=?", now, cardId);
+    return { ok: true, recycled: true, proposal_id: pid || null };
+  }
+  await kit.run(env, "UPDATE confirm_cards SET status='rejected', decided_at=? WHERE id=?", now, cardId);
+  return { ok: true, recycled: false };
 }
 
 // 批次撤销的 fact 分支现在同时覆盖 accept（退 pending + 撤小抄）与
@@ -302,6 +350,17 @@ export async function undoConfirmBatch(env, kit, body) {
   const now = new Date().toISOString();
   let undone = 0;
   for (const r of rows) {
+    if (r.item_type === "event_merge") {
+      // 撤销合并：副行退回原状态、canonical 指回自己（等价清空）。notes 里的
+      // 去向标注保留——留痕无害，比二次改写 notes 更安全。
+      await kit.run(env,
+        "UPDATE lifeos_event SET status=?, canonical_event_id=NULL, review_status='pending', updated_at=? WHERE event_id=? AND status='merged'",
+        r.before_status || "draft", now, r.target_ref);
+      await kit.run(env, "UPDATE lifeos_confirm_batch SET undone_at=? WHERE batch_id=? AND target_ref=?",
+        now, batchId, r.target_ref);
+      undone++;
+      continue;
+    }
     if (r.item_type !== "fact") continue;   // P1 第一版批量只产 fact 类
     // 1) 移除本次写入的小抄条目（走 pinnedSet remove：版本账本 + 审计全复用）
     if (Number(r.wrote_fact) && r.fact_key) {
@@ -403,22 +462,73 @@ export async function fixEventLabelLeak(env, kit) {
 // （教师资格证三连），按 normalizeEventTitle 归一后分组，给 Owner 看合并候选。
 // 合并属处置动作，等事件草稿批次方案批准（171 条）一并做。
 export async function eventDupReport(env, kit) {
-  const rows = await kit.all(env,
-    "SELECT event_id, title, date, category, status, created_at FROM lifeos_event " +
-    "WHERE COALESCE(deleted_at,'')='' AND status='draft' ORDER BY created_at ASC LIMIT 500");
-  const byFp = new Map();
-  for (const r of (rows || [])) {
-    const fp = normalizeEventTitle(r.title);
-    if (!fp) continue;
-    if (!byFp.has(fp)) byFp.set(fp, []);
-    byFp.get(fp).push({ event_id: r.event_id, title: r.title, date: r.date || "", category: r.category || "" });
-  }
-  const groups = [...byFp.values()].filter((g) => g.length > 1);
+  const groups = await dupGroups(env, kit);
   return {
-    ok: true, drafts: (rows || []).length,
+    ok: true, drafts: (await kit.one(env,
+      "SELECT COUNT(*) AS n FROM lifeos_event WHERE COALESCE(deleted_at,'')='' AND status='draft'")).n,
     dup_groups: groups.length,
     dup_rows: groups.reduce((a, g) => a + g.length, 0),
     groups: groups.slice(0, 30)
+  };
+}
+
+// 指纹分组（同 eventDupReport），但按"可合并子组"拆开：指纹相同 + 日期相同
+// （含同为空）才算一组——日期不同的行可能是同名事件的两次发生（"同一天两件事"
+// 这种泛标题），不能自动并；证书组的 2018-09 与 2019-05-13 同理各留各的。
+async function dupGroups(env, kit) {
+  const rows = await kit.all(env,
+    "SELECT event_id, title, date, category, status, created_at FROM lifeos_event " +
+    "WHERE COALESCE(deleted_at,'')='' AND status='draft' ORDER BY created_at ASC LIMIT 500");
+  const byFpDate = new Map();
+  for (const r of (rows || [])) {
+    const fp = normalizeEventTitle(r.title);
+    if (!fp) continue;
+    const key = fp + "||" + String(r.date || "");
+    if (!byFpDate.has(key)) byFpDate.set(key, []);
+    byFpDate.get(key).push({ event_id: r.event_id, title: r.title, date: r.date || "", category: r.category || "" });
+  }
+  return [...byFpDate.values()].filter((g) => g.length > 1);
+}
+
+// P4 后 Owner 批准的重复组合并（2026-11-24）：保守口径——
+//   · 只并"指纹相同 + 日期相同"的子组（见 dupGroups 注释）；
+//   · 主行 = 组内 created_at 最早；副行只改 status='merged' + canonical_event_id 指回主行，
+//     notes 追加去向、title 原样保留——零删除、零改写，撤销就是把两列还原；
+//   · 整批写 lifeos_confirm_batch 台账（item_type='event_merge'），undoConfirmBatch 可整批退。
+export async function eventMergeDups(env, kit, body = {}) {
+  const dryRun = body.dry_run !== false; // 默认只报告，execute 需显式传 false
+  const groups = await dupGroups(env, kit);
+  if (!groups.length) return { ok: true, merged: 0, groups: 0, note: "没有可合并子组（指纹+日期同值的重复）" };
+  const batchId = "EVM-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+  const now = new Date().toISOString();
+  const plan = [];
+  let merged = 0;
+  for (const g of groups) {
+    const primary = g[0].event_id; // created_at 升序，头一个即最早
+    for (const dup of g.slice(1)) {
+      plan.push({ primary, dup: dup.event_id, dup_title: dup.title, date: dup.date });
+      if (dryRun) continue;
+      const cur = await kit.one(env,
+        "SELECT notes FROM lifeos_event WHERE event_id=? AND status='draft'", dup.event_id);
+      if (!cur) continue;
+      const noteAdd = "\n[2026-11-24 合并] 与 " + primary + " 为同一事件（指纹+日期一致），已并入主记录。";
+      await kit.run(env,
+        "UPDATE lifeos_event SET status='merged', canonical_event_id=?, " +
+        "notes=?, review_status='merged', reviewed_at=?, updated_at=? WHERE event_id=? AND status='draft'",
+        primary, String(cur.notes || "") + noteAdd, now, now, dup.event_id);
+      await kit.run(env,
+        "INSERT OR REPLACE INTO lifeos_confirm_batch " +
+        "(batch_id, item_type, target_ref, fact_key, action, before_status, wrote_fact, created_at) " +
+        "VALUES (?,?,?,?,?,?,?,?)",
+        batchId, "event_merge", dup.event_id, primary, "merge", "draft", 0, now);
+      merged++;
+    }
+  }
+  return {
+    ok: true, dry_run: dryRun, batch_id: dryRun ? null : batchId,
+    groups: groups.length, merged, pending: plan.length, plan: plan.slice(0, 30),
+    note: dryRun ? "试运行：以上为将合并的副行清单，传 dry_run=false 执行" :
+      "副行改 status=merged 指回主行（零删除零改写），整批可按 batch_id 撤销"
   };
 }
 

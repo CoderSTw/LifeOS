@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import {
   classifyImpact, isLowRiskAdoptable, confirmationsList,
-  confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, dismissDropProposals
+  confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, dismissDropProposals,
+  eventMergeDups, recycleJunkCard
 } from "../src/confirmations.js";
 
 let n = 0, bad = 0;
@@ -171,7 +172,7 @@ await t("person# 处置路由到 personDecide 语义（accept 转正/reject 驳�
 
 // ---------------------------------------------------------------- 批量采纳与撤销
 // 治理第一轮：drop 档忽略（游标续跑 + 台账留痕，不碰小抄）
-await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小抄", async () => {
+await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小抄；回收卡有日配额", async () => {
   const dropRows = Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, fact_key: "k" + i, value: "v" + i }));
   const writes = [];
   const k = {
@@ -181,6 +182,11 @@ await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小�
         return dropRows.filter((r) => r.id > after).slice(0, 20);
       }
       return [];
+    },
+    async one(env, sql) {
+      // 当天已有回收卡数：返回 0（额度全给本批）
+      if (/COUNT\(\*\) AS n FROM confirm_cards/.test(sql)) return { n: 0 };
+      return null;
     },
     async run(env, sql, ...binds) { writes.push({ sql, binds }); return { success: true }; }
   };
@@ -194,6 +200,45 @@ await t("dismiss-drop 每批≤20、写台账 before_status=pending、不碰小�
   assert.equal(ledger[0].binds[4], "dismiss");
   assert.equal(ledger[0].binds[5], "pending");
   assert.equal(ledger[0].binds[6], 0, "wrote_fact 必须为 0（不碰小抄）");
+  const cards = writes.filter((w) => /junk_recycle/.test(w.sql));
+  assert.equal(cards.length, 10, "回收卡受日配额：本批只出 10 张（存量已被假数据占用为 0）");
+  assert.match(cards[0].binds[1], /退回待确认清单/, "卡文案要说清留着会去哪");
+});
+await t("dismiss-drop 当天已有 10 张回收卡：一条不再出卡，台账照写", async () => {
+  const dropRows = [{ id: 200, fact_key: "k", value: "v" }];
+  const writes = [];
+  const k = {
+    async all(env, sql) { if (/pinned_proposal/.test(sql) && /drop/.test(sql)) return dropRows; return []; },
+    async one(env, sql) { if (/COUNT\(\*\) AS n FROM confirm_cards/.test(sql)) return { n: 10 }; return null; },
+    async run(env, sql, ...binds) { writes.push({ sql, binds }); return { success: true }; }
+  };
+  const r = await dismissDropProposals({}, k, { after_id: 0 });
+  assert.equal(r.done, 1);
+  assert.equal(writes.filter((w) => /junk_recycle/.test(w.sql)).length, 0, "配额满了不再出卡");
+  assert.equal(writes.filter((w) => /lifeos_confirm_batch/.test(w.sql)).length, 1, "台账照写（不丢）");
+});
+await t("回收卡处置：accept=提案退回 pending；reject=提案维持 dismissed", async () => {
+  const writes = [];
+  const k = {
+    async one(env, sql, ...b) {
+      if (/FROM confirm_cards WHERE id/.test(sql)) {
+        return { id: b[0], kind: "junk_recycle", status: "pending", context_text: '{"proposal_id":55}' };
+      }
+      if (/COUNT\(\*\) AS n FROM pinned_proposal/.test(sql)) return { n: 0 };
+      return null;
+    },
+    async all() { return []; },
+    async run(env, sql, ...binds) { writes.push({ sql, binds }); return { success: true }; }
+  };
+  const a = await recycleJunkCard({}, k, 77, "accept");
+  assert.equal(a.ok && a.recycled, true);
+  const back = writes.find((w) => /UPDATE pinned_proposal SET status='pending'/.test(w.sql));
+  assert.ok(back && back.binds[0] === 55, "提案 55 退回 pending");
+  const ok = writes.find((w) => /UPDATE confirm_cards SET status='accepted'/.test(w.sql));
+  assert.ok(ok, "卡关账");
+  const b = await recycleJunkCard({}, k, 77, "reject");
+  assert.equal(b.ok && b.recycled, false);
+  assert.ok(writes.find((w) => /UPDATE confirm_cards SET status='rejected'/.test(w.sql)));
 });
 await t("批量采纳只吃低风险（1条），写批次审计行，上限20", async () => {
   makeKit._writes = [];
@@ -219,5 +264,67 @@ await t("撤销批次=移除小抄条目+提案退回 pending+台账标 undone",
   makeKit._batchRows = [];
 });
 
-console.log("confirmations: " + n + " tests, " + bad + " failed");
-if (bad) process.exitCode = 1;
+// ---------------------------------------------------------------- 事件重复合并（Owner 2026-11-24 批准）
+// 假事件：A1/A2 指纹+日期同值（可并）；B1/B2 同指纹不同日期（泛标题两次发生，不可并）；
+// C1 无重复。normalizeEventTitle 会把"教师资格证认定/认证/获得教师资格证"归一到同指纹。
+const MERGE_ROWS = [
+  { event_id: "A1", title: "教师资格证认定", date: "2019-05-13", category: "夜间叙事", status: "draft", created_at: "2026-11-20T01:00:00Z" },
+  { event_id: "A2", title: "获得教师资格证", date: "2019-05-13", category: "夜间叙事", status: "draft", created_at: "2026-11-21T01:00:00Z" },
+  { event_id: "B1", title: "同一天两件事", date: "2022-07-09", category: "工作", status: "draft", created_at: "2026-11-20T01:00:00Z" },
+  { event_id: "B2", title: "同一天两件事", date: "2022-08-06", category: "工作", status: "draft", created_at: "2026-11-21T01:00:00Z" },
+  { event_id: "C1", title: "做了胃镜", date: "2026-05-01", category: "健康", status: "draft", created_at: "2026-11-22T01:00:00Z" }
+];
+function mergeKit() {
+  const writes = [];
+  return {
+    writes,
+    async all(env, sql) { if (/FROM lifeos_event/.test(sql)) return MERGE_ROWS; return []; },
+    async one(env, sql, ...b) {
+      if (/SELECT COUNT\(\*\) AS n FROM lifeos_event/.test(sql)) return { n: MERGE_ROWS.length };
+      if (/SELECT notes FROM lifeos_event WHERE event_id/.test(sql)) return { notes: "原注" };
+      return null;
+    },
+    async run(env, sql, ...binds) { writes.push({ sql, binds }); return { success: true }; }
+  };
+}
+await t("event-merge 默认 dry_run：只报清单不动库，且日期不同的同名事件不并", async () => {
+  const k = mergeKit();
+  const r = await eventMergeDups({}, k, {});
+  assert.equal(r.dry_run, true);
+  assert.equal(k.writes.length, 0, "dry_run 不许写库");
+  assert.equal(r.merged, 0);
+  assert.equal(r.pending, 1, "只 A1/A2 一组可并；B1/B2 日期不同被排除");
+  assert.equal(r.plan[0].primary, "A1");
+  assert.equal(r.plan[0].dup, "A2");
+});
+await t("event-merge 执行：副行 merged 指回主行 + 台账 event_merge，主行不动", async () => {
+  const k = mergeKit();
+  const r = await eventMergeDups({}, k, { dry_run: false });
+  assert.equal(r.merged, 1);
+  const upd = k.writes.find((x) => /UPDATE lifeos_event SET status='merged'/.test(x.sql));
+  assert.ok(upd, "副行改 merged");
+  assert.equal(upd.binds[0], "A1", "canonical 指回主行");
+  assert.equal(upd.binds[upd.binds.length - 1], "A2", "只动副行");
+  assert.ok(!k.writes.some((x) => /UPDATE lifeos_event/.test(x.sql) &&
+    x.binds[x.binds.length - 1] === "A1"), "主行 A1 不被改写（UPDATE 的目标只能是副行）");
+  const led = k.writes.find((x) => /INSERT OR REPLACE INTO lifeos_confirm_batch/.test(x.sql));
+  assert.ok(led && led.binds[1] === "event_merge" && led.binds[2] === "A2" && led.binds[3] === "A1");
+});
+await t("undo 支持 event_merge 分支：副行退回 draft、canonical 清空", async () => {
+  makeKit._writes = [];
+  makeKit._batchRows = [{
+    item_type: "event_merge", target_ref: "A2", fact_key: "A1", before_status: "draft", wrote_fact: 0
+  }];
+  const k = makeKit();
+  const r = await undoConfirmBatch({}, k, { batch_id: "EVM-X" });
+  assert.equal(r.undone, 1);
+  const back = makeKit._writes.find((x) => /UPDATE lifeos_event SET status/.test(x.sql));
+  assert.ok(back, "有事件回退写入");
+  assert.equal(back.binds[0], "draft");
+  assert.equal(back.binds[2], "A2");
+  assert.ok(!k.decided.some((d) => d[0] === "pin"), "合并撤销不碰小抄");
+  makeKit._batchRows = [];
+});
+
+setTimeout(() => {}, 300);
+console.log("confirmations: " + n + " tests, " + bad + " failed");if (bad) process.exitCode = 1;

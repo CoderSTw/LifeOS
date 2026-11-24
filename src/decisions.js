@@ -272,6 +272,41 @@ export async function decisionPropose(env, body = {}) {
   return { ok: true, proposed, note: "已进访谈队列，等他确认——AI 无权直接建正式决策。" };
 }
 
+// Owner 2026-11-24 问「决策提议忘了怎么办」：AI 提议一旦进队列，就不能被
+// 访谈日锁/skip 冷却藏起来——今天页要一直看得见、点得动。本函数只读。
+export async function decisionPendingProposals(env) {
+  if (!env || !env.DB) return { ok: false, code: "db_missing" };
+  let rows = [];
+  try {
+    rows = (await env.DB.prepare(
+      "SELECT id, question, hint, priority, created_at FROM lifeos_gap " +
+      "WHERE kind='decision' AND status IN ('pending','skipped') " +
+      "AND hint LIKE 'decision_proposal%' ORDER BY created_at ASC LIMIT 5"
+    ).all()).results || [];
+  } catch {
+    // 老库无 hint 列语义差异时兜底：按 kind 过滤
+    try {
+      rows = (await env.DB.prepare(
+        "SELECT id, question, hint, NULL AS priority, created_at FROM lifeos_gap " +
+        "WHERE kind='decision' AND status IN ('pending','skipped') ORDER BY created_at ASC LIMIT 5"
+      ).all()).results || [];
+    } catch { return { ok: true, proposals: [] }; }
+  }
+  const proposals = [];
+  for (const r of rows) {
+    let proposed = null;
+    try { proposed = JSON.parse(String(r.hint || "").slice("decision_proposal|".length)); } catch { /* 裸标记或脏 JSON：只带问题文本 */ }
+    proposals.push({
+      gap_id: r.id,
+      problem: (proposed && proposed.problem) || String(r.question || "").slice(0, 120),
+      chosen_option: (proposed && proposed.chosen_option) || "",
+      confidence: proposed && proposed.confidence != null ? proposed.confidence : null,
+      created_at: r.created_at
+    });
+  }
+  return { ok: true, proposals };
+}
+
 // 人点对「decision_proposal」访谈题的「记下来」→ 才由提案落成 draft 卡（红线：须人确认）。
 export async function decisionAcceptPropose(env, body = {}) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };

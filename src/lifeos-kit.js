@@ -23,7 +23,7 @@ import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.j
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
-import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport } from "./confirmations.js";
+import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport, eventMergeDups, recycleJunkCard } from "./confirmations.js";
 // P2-B 影子测试端点（shadow/summary 只读汇总；shadow/run 手动一班，日封顶硬拦）
 import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 // P3 主动访谈端点。依赖方向只有 kit→interview→recall-gaps（recallEaseRank 本体在 recall-gaps，
@@ -32,7 +32,7 @@ import { interviewNext, interviewShown, interviewAnswer, interviewDecide, interv
 // P3-B 数据源统一管理 + 日历 ICS 只读导入（零依赖模块，不成环）
 import { sourcesOverview, importCalendarIcs, calendarList } from "./data-sources.js";
 // P4 决策历史与复盘闭环（decisionPropose 只进访谈队列；AI 无权直接建正式决策）
-import { decisionCreate, decisionConfirm, decisionTrack, decisionChanged, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, REVIEW_QUESTIONS } from "./decisions.js";
+import { decisionCreate, decisionConfirm, decisionTrack, decisionChanged, decisionUpdate, decisionReview, decisionDueReviews, decisionsList, decisionLessons, decisionPropose, decisionAcceptPropose, decisionPendingProposals, REVIEW_QUESTIONS } from "./decisions.js";
 // P5-A 可观测性：每日健康摘要 + 5 条异常阈值（只读聚合现有台账）
 import { makeHealth } from "./observability.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
@@ -1487,6 +1487,12 @@ export async function confirmDecide(env, body) {
   const c = await one(env, "SELECT * FROM confirm_cards WHERE id=?", id);
   if (!c) return fail("card_not_found", 404);
 
+  // 工作碎片/结构垃圾回收卡：拦下了给一次反悔机会（Owner 2026-11-24 口径）。
+  // accept=留着→提案退回 pending；reject=不留→卡关账、提案维持 dismissed。
+  if (c.kind === "junk_recycle") {
+    return ok(await recycleJunkCard(env, kitBridge(env), id, action === "accept" ? "accept" : "reject"));
+  }
+
   // 界面改动：点「对」才真正写云端配置
   if (c.kind === "ui_change") {
     if (action === "accept") {
@@ -2224,7 +2230,7 @@ async function cachedRead(env, key, ttlSec, producer) {
 // 全部只读、不调模型：数字来自现有台账聚合，失败项按"未知"降级不挂整块。
 export async function homeFour(env) {
   const d = beijingDate(Date.now());
-  let health = { ok: false }, state = null, archive = null, cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null;
+  let health = { ok: false }, state = null, archive = null, cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null, decPropN = 0;
   await Promise.all([
     healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
     latestObservation(env, d).then((x) => { state = x; }).catch(() => {}),
@@ -2238,6 +2244,7 @@ export async function homeFour(env) {
     env.DB.prepare("SELECT COUNT(*) AS n FROM lifeos_gap WHERE status='pending'").first().then((x) => { gapN = Number(x && x.n); }).catch(() => {}),
     decisionDueReviews(env, {}).then((x) => { dueN = ((x && x.due) || []).length; }).catch(() => {}),
     interviewNext(env, {}).then((x) => { question = (x && x.question) || null; }).catch(() => {}),
+    decisionPendingProposals(env).then((x) => { decPropN = ((x && x.proposals) || []).length; }).catch(() => {}),
     env.DB.prepare("SELECT title FROM insight_cards ORDER BY created_at DESC LIMIT 1").first()
       .then((x) => { digestLine = String((x && x.title) || "").slice(0, 40); }).catch(() => {}),
     makeHealth(env).healthSummary().then((x) => { sys = x; }).catch(() => {})
@@ -2260,16 +2267,18 @@ export async function homeFour(env) {
        " · 事实 " + num(archive && archive.facts) + "，都在等你拍板后才算数",
     anchor: "tcardSec"
   });
-  // ③ 有什么要我确认补充——积压数 + 若访谈有题就点名
-  // 锚点：有访谈题→tintSec（此刻必然可见）；否则→tcardSec（确认中心，常驻）。
+  // ③ 有什么要我确认补充——积压数 + 若访谈有题就点名。
+  // Owner 2026-11-24「忘了怎么办」：决策提议不受访谈日锁影响，单独计入并有
+  // 常显落点（tdecSec 提议区）——即使今天那道访谈题是别的，提议也提醒得到。
+  // 锚点：有决策提议→tdecSec（常显）；有访谈题→tintSec；否则→tcardSec。
   out.push({
     q: "要我确认什么",
-    a: question
+    a: (decPropN > 0 ? "有 " + decPropN + " 条决策提议等你拍板" : question
       ? "有 " + todo + " 条等确认；另外想问你：" + String(question.question || "").slice(0, 42)
       : (todo + (Number.isFinite(gapN) ? gapN : 0)) > 0
         ? todo + " 条待确认" + (Number.isFinite(gapN) && gapN ? "，另有 " + gapN + " 个想问你的" : "")
-        : "暂时没有等你拍板的事",
-    anchor: question ? "tintSec" : "tcardSec"
+        : "暂时没有等你拍板的事"),
+    anchor: decPropN > 0 ? "tdecSec" : (question ? "tintSec" : "tcardSec")
   });
   // ④ 有什么值得关注——复盘到期 > 系统异常 > 最近整理的一句话
   {
@@ -2427,6 +2436,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "confirmations/event-dups" && method === "GET") {
       return ok(await eventDupReport(env, kitBridge(env)));
     }
+    // P4 后事件重复合并（Owner 2026-11-24 批准）：默认 dry_run 只报清单，execute 传 dry_run=false
+    if (action === "confirmations/event-merge" && method === "POST") {
+      return ok(await eventMergeDups(env, kitBridge(env), body));
+    }
     // P2-B 影子测试：只读查看双管线对比结论 / 手动触发一班（受夜间窗口与日封顶双重约束）
     if (action === "shadow/summary" && method === "GET") {
       return ok(await shadowSummary(env, Number(q("days")) || 7));
@@ -2470,6 +2483,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "decisions/lessons" && method === "GET") return ok(await decisionLessons(env));
     if (action === "decisions/propose" && method === "POST") return ok(await decisionPropose(env, body)); // AI 提议：只进访谈队列
     if (action === "decisions/accept" && method === "POST") return ok(await decisionAcceptPropose(env, body)); // 人点确认 → 才成 draft 卡
+    // Owner 防"忘了"：待确认的 AI 决策提议独立可查（不受访谈日锁/冷却影响，只读）
+    if (action === "decisions/proposals" && method === "GET") return ok(await decisionPendingProposals(env));
     if (action === "decisions/questions" && method === "GET") return ok({ questions: REVIEW_QUESTIONS });
     // P5-A 可观测性：健康摘要（今天页"系统自己还好吗"数据源）
     if (action === "health/summary" && method === "GET") return ok(await cachedRead(env, "kit:health-summary", 300, () => makeHealth(env).healthSummary()));

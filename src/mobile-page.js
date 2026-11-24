@@ -49,7 +49,7 @@ export const MOBILE_ICON = [
 ].join("");
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
-export const MOBILE_BUILD = "2026-11-23T17:05:00Z";
+export const MOBILE_BUILD = "2026-11-24T01:42:00Z";
 
 export const MOBILE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -3180,6 +3180,7 @@ dialog.ev-dialog::backdrop{
     if (kind === 'fact_slice') return '我的原话';
     if (kind === 'date_ambiguity') return '日期有歧义';
     if (kind === 'ui_change') return '界面改动';
+    if (kind === 'junk_recycle') return '拦下的碎片，留不留你说了算';
     return '待确认';
   }
   function groupConfirmCards(cards) {
@@ -3273,7 +3274,7 @@ dialog.ev-dialog::backdrop{
     var box = el('div', 'cc');
     var head = el('div', 'cc-head');
     head.appendChild(el('div', 'cc-h', '#' + c.id));
-    var skip = el('button', 'cc-skip', '跳过'); skip.type = 'button';
+    var skip = el('button', 'cc-skip', c.kind === 'junk_recycle' ? '不留' : '跳过'); skip.type = 'button';
     skip.onclick = function () { decideCard(c.id, 'reject'); };
     head.appendChild(skip);
     box.appendChild(head);
@@ -3286,7 +3287,7 @@ dialog.ev-dialog::backdrop{
     box.appendChild(el('div', 'cc-src', src ? '原文 · ' + src + ' · 上下滑动看前后几行' : '原文'));
 
     var btns = el('div', 'cc-btns');
-    var go = el('button', 'go', '记下这句'); go.type = 'button';
+    var go = el('button', 'go', c.kind === 'junk_recycle' ? '留着（退回待确认）' : '记下这句'); go.type = 'button';
     go.onclick = function () { decideCard(c.id, 'accept'); };
     btns.appendChild(go);
     box.appendChild(btns);
@@ -6131,23 +6132,57 @@ dialog.ev-dialog::backdrop{
     var meta = $('tfourMeta');
     if (meta && d.day) meta.textContent = d.day.slice(5);
   }
-  // ---------- P4 决策档案：到期复盘 + 最近记录 ----------
+  // ---------- P4 决策档案：到期复盘 + 最近记录 + AI 提议待拍板 ----------
+  // Owner 2026-11-24：板块常显（不再"没内容就藏"）——提议/到期/在跟全空时
+  // 也留一块「等你做决定时会自动出现在这」的说明，四问③的锚点才不会跳空。
   function tLoadDec() {
     var sec = $('tdecSec');
     if (!sec) return;
+    sec.hidden = false;
     Promise.all([
       kit('decisions/due').catch(function () { return null; }),
-      kit('decisions/list').catch(function () { return null; })
+      kit('decisions/list').catch(function () { return null; }),
+      kit('decisions/proposals').catch(function () { return null; })
     ]).then(function (res) {
       var due = (res[0] && res[0].due) || [];
       var all = (res[1] && res[1].decisions) || [];
+      var props = (res[2] && res[2].proposals) || [];
       var open = all.filter(function (d) { return d.status === 'confirmed' || d.status === 'tracking'; });
       var list = due.slice(0, 3);
       open.forEach(function (d) { if (list.length < 4 && !list.some(function (x) { return x.decision_id === d.decision_id; })) list.push(d); });
-      if (!list.length) { sec.hidden = true; return; }
-      sec.hidden = false;
-      $('tdecMeta').textContent = due.length ? (due.length + ' 个到复盘') : (list.length + ' 条在跟');
+      var metaBits = [];
+      if (props.length) metaBits.push(props.length + ' 条提议待拍板');
+      if (due.length) metaBits.push(due.length + ' 个到复盘');
+      else if (list.length) metaBits.push(list.length + ' 条在跟');
+      $('tdecMeta').textContent = metaBits.join(' · ');
       var box = $('tdecList'); box.textContent = '';
+      // 提议区：不受访谈日锁/冷却影响，每天可见，直到人拍板（记档 or 不用记）。
+      props.forEach(function (p) {
+        var row = el('div', 'gap');
+        row.appendChild(el('div', 'gap-kind', 'AI 提议 · 待你拍板'));
+        row.appendChild(el('div', 'gap-q', String(p.problem || '').slice(0, 120)));
+        if (p.chosen_option) row.appendChild(el('div', 'gap-a', '你当时选的是：' + p.chosen_option));
+        var acts = el('div', 'gap-actions');
+        var keep = el('button', 'mini-btn on', '记进决策档案'); keep.type = 'button';
+        keep.onclick = function () {
+          keep.disabled = true;
+          post('decisions/accept', { gap_id: p.gap_id }).then(function (r) {
+            if (r && r.ok) { setConn('已记进决策档案（草稿），想清楚了再点确认'); tLoadDec(); }
+            else { keep.disabled = false; setConn((r && (r.message || r.code)) || '没记上，再试一次'); }
+          }).catch(function () { keep.disabled = false; setConn('没记上，稍后再试'); });
+        };
+        var no = el('button', 'mini-btn', '不用记'); no.type = 'button';
+        no.onclick = function () {
+          no.disabled = true;
+          post('interview/decide', { id: p.gap_id, action: 'dismiss' }).then(function (r) {
+            if (r && r.ok) { setConn('好，这条不记了'); tLoadDec(); }
+            else { no.disabled = false; setConn('没处理，稍后再试'); }
+          }).catch(function () { no.disabled = false; setConn('没处理，稍后再试'); });
+        };
+        acts.appendChild(keep); acts.appendChild(no);
+        row.appendChild(acts);
+        box.appendChild(row);
+      });
       var SRC = { draft: '草稿', confirmed: '已确认', tracking: '跟踪中', reviewed: '已复盘', completed: '已完成', abandoned: '已放弃', changed: '已变更', unresolved: '悬而未决' };
       list.forEach(function (d) {
         var row = el('div', 'gap');
@@ -6170,7 +6205,13 @@ dialog.ev-dialog::backdrop{
         row.appendChild(acts);
         box.appendChild(row);
       });
-    }).catch(function () { sec.hidden = true; });
+      if (!props.length && !list.length) {
+        box.appendChild(el('div', 'gap-a', '这里放你的决策档案：AI 发现你在做决定时会先在这等你拍板；记下来的决策到日子会提醒你复盘。现在没有待办，是好事。'));
+      }
+    }).catch(function () {
+      var box2 = $('tdecList');
+      if (box2) { box2.textContent = ''; box2.appendChild(el('div', 'gap-a', '决策档案暂时读不到（不影响其它板块）')); }
+    });
   }
   // 复盘表单：六问只是提示文案，真正必填的是"实际结果 + 四选一判定"。
   // user_reflection 由本人填，AI 不代写（P4 红线）。

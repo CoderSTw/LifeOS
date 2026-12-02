@@ -78,13 +78,12 @@
 | U-019 | 已完成 | 2026-11-30 | 查重不再挡住「删掉重拍」 | `createIntake` 查重排除 `discarded` 条目；同内容重传可重建条目 | 同 U-018 部署 |
 | U-021 | 已完成 | 2026-11-30 | 确认归档后同月再上传必炸（kit_error） | `appendBlockToDoc` 遇到整篇软删的连续 md 时直接 INSERT 同 path，撞 `documents.path` UNIQUE → 500。修复：先查软删空壳，复活复用同一 doc_id；负向验证测试有效。kit 兜底错误加人话 message + 服务端日志 | 构建号 `2026-11-30T09:36:01Z`；Worker `f8e0eb50-0b75-41d2-b336-c204839c4931` |
 | U-020 | 待做 | 2026-11-30 | 重复跳过的照片归为「跳过」而非「失败」 | 照片路径现在把「之前已上传过」按失败提示（计入失败数、可删除重拍）；若要区分「跳过」与「失败」两种计数，需改横幅与状态样式 | 低优先级；现状信息明确可用 |
-| U-047 | 待做 · 调研完成待拍板 | 2026-12-02 | +拍照识别换引擎：Xiaomi-OCR-0 融入调研 | Owner：「+按钮拍照后的 OCR 识别完全不可用」。调研结论（`docs/reports/2026-12-02-Xiaomi-OCR-0融入调研.md`）：现用 `@cf/meta/llama-3.2-11b-vision-instruct` 中文 OCR 底子差 + text 模式 max_tokens=2400 截断无检测，是能力错配不是链路坏；Xiaomi-OCR-0（0.8B，Apache-2.0，OmniDocBench v1.6 96.83 / 1B 以下第一）**无任何免费托管 API**（ModelScope SupportApiInference=False、HF 无推理映射、OpenRouter/Workers AI 均无），官方定位仅本地推理（MCP/Demo 硬性校验回环地址）。三方案：A 本机 GGUF（Q4_K_M，8GB 内存实测可行待验证）+ cloudflared 隧道 → 新 provider `xiaomi-ocr-local`；B 硅基流动托管 DeepSeek-OCR/PaddleOCR-VL（provider 与 Key 已就位，待探针验证 model id 与额度）；C Workers AI 换 `llama-4-scout-17b-16e` + 截断检测 + prompt 拆两步（半小时止血）。组合建议 C→B→A 按健康度回退 | 等 Owner 拍板走哪条（或组合）；C 不需要拍板也可先做 |
+| U-047 | 待做 · B方案调研完成待拍板 | 2026-12-02 | +拍照识别换引擎：Xiaomi-OCR-0 融入调研 | Owner：「+按钮拍照后的 OCR 识别完全不可用」。调研结论（`docs/reports/2026-12-02-Xiaomi-OCR-0融入调研.md`）：现用 `@cf/meta/llama-3.2-11b-vision-instruct` 中文 OCR 底子差 + text 模式 max_tokens=2400 截断无检测，是能力错配不是链路坏；Xiaomi-OCR-0（0.8B，Apache-2.0，OmniDocBench v1.6 96.83 / 1B 以下第一）**无任何免费托管 API**（ModelScope SupportApiInference=False、HF 无推理映射、OpenRouter/Workers AI 均无），官方定位仅本地推理（MCP/Demo 硬性校验回环地址）。三方案：A 本机 GGUF（Q4_K_M，8GB 内存实测可行待验证）+ cloudflared 隧道 → 新 provider `xiaomi-ocr-local`；B 硅基流动托管 DeepSeek-OCR/PaddleOCR-VL（provider 与 Key 已就位，待探针验证 model id 与额度）；C Workers AI 换 `llama-4-scout-17b-16e` + 截断检测 + prompt 拆两步（半小时止血）。组合建议 C→B→A 按健康度回退 | **2026-12-02 补：Owner 倾向云端，B 可行性报告已出**（`docs/reports/2026-12-02-B方案云端OCR可行性.md`）：连通性生产实测 200/5.5s、Key 已在位、PaddleOCR-VL-1.5 免费档 94.5% SOTA；推荐主引擎 PaddleOCR-VL-1.5 + DeepSeek-OCR 对照 + food 留 Workers AI。下一步 Batch 1 探针（真 Key 打 OCR 模型），等 Owner 拍板开工 |
 
 ### 今天页信息架构（2026-12-02 新增）
 
 | 编号 | 状态 | 日期 | 点 | 下一步 | 备注 |
 |---|---|---|---|---|---|
-| U-045 | 待做 · 讨论中 | 2026-12-02 | 今天页「待处理」六板块合并成一张「等你处理」卡 | 候选合并对象：`ttodoSec`(待办) / `tcardSec`(确认卡) / `teventSec`(确认事件) / `tintSec`(想问你一件事) / `tgapSec`(几件事) / `tdecSec`(决策提议)。目标：一个总数徽标 + 按「要拍板 / 要回答 / 要做」分组，内部保留原 id 作为锚点给 `home/four` 跳转；后端端点与动作语义不动 | 先讨论优先级与锚点方案；Owner 未拍板，本轮不动手 |
 | U-046 | 待做 · 讨论中 | 2026-12-02 | 今天页信息展示层去重：运动→健康、妙想→记录、综合+简报→整理、tstatus→系统健康 | 诊断：14 个 `.tsec` 平铺，导航/状态/行动/诊断同权重；`tsynSec` 与 `tdigestSec` 都是系统整理，`texerciseSec` 只是一行运动，`tideasSec` 只有 3 条，`tstatus` 与 `tsysSec` 都是后台状态。建议保留 5 层：今日一句+四句话压缩条 / 今天的状态（健康含运动+综合摘要）/ 等你处理 / 记录与整理 / 系统（默认折叠） | 与 U-044 分两阶段做，先 U-044 上线验证；Owner 未拍板，本轮不动手 |
 
 ### 设置界面 UI 调整
@@ -115,6 +114,7 @@
 
 | 编号 | 完成日期 | 内容 | 部署/版本 |
 |---|---|---|---|
+| U-045 | 2026-12-02 | 今天页六块待处理合成一张「等你处理」卡：内部要拍板（确认 / 确认事件 / 决策）、要回答（想问 / 几件事）、要做（待办）；保留原 id 作 home/four 锚点，分组空则收起；总数徽标只算待处理项；module-map / 测试 / 手册 / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T07:57:41Z`；Worker `9d12ee03-0f53-4bec-b80a-16ff249ba50d`；npm test 283 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
 | U-044 | 2026-12-02 | 信息架构调整：设置瘦到 7 项；历程曲线进健康卡二级折叠、回忆录查漏入口进几件事仍弹窗、多维联动进确认事件二级折叠；宿主板块常显保证入口可达；FOLD_LOADERS 扩展绑定今天页两处折叠；module-map / 测试 / 手册 / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T07:38:55Z`；Worker `8d342041-d635-4ea1-9231-7324369d2ebc`；npm test 282 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
 | U-000 | 2026-11-29 | +功能主体：相机/照片/文件三项菜单、本地 OCR、原图不保存、顶部全局横幅、手动细分确认、连续 md 归档、体检报告确认后抽指标、导出白名单 | Worker `b9dedaaf-3bd0-4628-bf62-74cccef11c08`；构建号 `2026-11-29T09:45:00Z`；迁移 0057 已应用 |
 | U-006 | 2026-11-29 | 确认弹窗显示 OCR 正文预览，去掉大块空白和注释性文字 | Worker `14deae39-d083-4e6b-afb9-bdc5473d9b70`；构建号 `2026-11-29T03:18:39Z` |

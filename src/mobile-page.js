@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-01 U-036：每日额度一级只留大数字和待处理，删长说明 + 修排版（上一版 2026-12-01T09:15:00Z）
 
-export const MOBILE_BUILD = "2026-12-02T03:44:12Z";
+export const MOBILE_BUILD = "2026-12-02T06:30:00Z";
 
 
 
@@ -2889,17 +2889,48 @@ button.tsec-h:active{opacity:.7}
 
 .gap-actions{display:flex;gap:7px;margin-top:7px}
 
+/* 2026-12-02 改版：空白=白底+灰细框（不再是刺眼的红块）；四档用语义色，图例带文字 */
 .recall-tbl{display:flex;flex-direction:column;gap:3px;margin:8px 0 4px}
 
 .recall-tr{display:flex;align-items:center;gap:3px}
 
-.recall-th{flex:0 0 34px;font-size:var(--fs-11);color:var(--ink3);text-align:right;padding-right:3px}
+.recall-th{flex:0 0 44px;font-size:var(--fs-11);color:var(--ink3);text-align:right;padding-right:3px;white-space:nowrap}
 
-.recall-td{flex:1 1 0;height:18px;border-radius:var(--r-6);opacity:.88}
+.recall-th.col{flex:1 1 0;text-align:center;padding-right:0;white-space:normal;line-height:1.2}
 
-.recall-gap{padding:10px 0;border-bottom:1px solid var(--line)}
+.recall-td{flex:1 1 0;height:18px;border-radius:var(--r-6);box-sizing:border-box}
+
+.recall-td.blank{background:var(--bg);border:0.5px solid var(--line)}
+
+.recall-td.thin{background:var(--st-wait-bg);border:0.5px solid var(--st-wait-line)}
+
+.recall-td.ok{background:var(--st-ok-bg);border:0.5px solid var(--st-ok-line)}
+
+.recall-td.rich{background:var(--st-ok-ink);border:0.5px solid var(--st-ok-ink)}
+
+.recall-lg{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0 4px;font-size:var(--fs-11);color:var(--ink3)}
+
+.recall-lg span{display:inline-flex;align-items:center;gap:4px}
+
+.recall-lg i{width:12px;height:12px;border-radius:var(--r-6);box-sizing:border-box;border:0.5px solid var(--line);display:inline-block}
+
+.recall-lg i.blank{background:var(--bg)}
+
+.recall-lg i.thin{background:var(--st-wait-bg);border-color:var(--st-wait-line)}
+
+.recall-lg i.ok{background:var(--st-ok-bg);border-color:var(--st-ok-line)}
+
+.recall-lg i.rich{background:var(--st-ok-ink);border-color:var(--st-ok-ink)}
+
+.recall-gap{padding:12px 0;border-bottom:1px solid var(--line)}
 
 .recall-gap:last-child{border-bottom:0}
+
+.recall-q-h{font-size:var(--fs-13);font-weight:var(--fw-strong);color:var(--ink2);margin:6px 0 2px}
+
+.recall-matrix-h{font-size:var(--fs-13);font-weight:var(--fw-strong);color:var(--ink2);margin:16px 0 2px}
+
+.recall-modal .modal-card{max-width:560px;max-height:85vh}
 
 .curve-head{font-size:var(--fs-14);font-weight:600;color:var(--ink);margin:10px 0 4px}
 
@@ -4265,6 +4296,51 @@ dialog.ev-dialog::backdrop{
 
 
 
+<!-- 2026-12-02：回忆录查漏补缺独立弹窗。问题在前（能直接答），覆盖矩阵在后（看全貌） -->
+<div id="recallModal" class="modal recall-modal" aria-hidden="true">
+
+  <div class="modal-card">
+
+    <div class="modal-h">
+
+      <span>回忆录查漏补缺</span>
+
+      <button id="recallClose" class="icon" type="button" aria-label="关闭">✕</button>
+
+    </div>
+
+    <div class="modal-body">
+
+      <div id="recallStats" class="subtle">正在对照你的原文、事件和记录…</div>
+
+      <div class="recall-q-h">今天先补这几条</div>
+
+      <div id="recallGaps"></div>
+
+      <div class="recall-matrix-h">覆盖表：哪段人生还缺哪类经历</div>
+
+      <div class="recall-lg">
+
+        <span><i class="blank"></i>空白 · 一条都没有</span>
+
+        <span><i class="thin"></i>很少 · 只有孤证</span>
+
+        <span><i class="ok"></i>有记录 · 两处以上</span>
+
+        <span><i class="rich"></i>较全 · 三处以上</span>
+
+      </div>
+
+      <div id="recallGrid"></div>
+
+    </div>
+
+  </div>
+
+</div>
+
+
+
 <!-- U-040：退出登录二次确认，避免手一碰就把本机密钥清掉 -->
 
 <div id="logoutModal" class="modal" aria-hidden="true">
@@ -4539,21 +4615,14 @@ dialog.ev-dialog::backdrop{
 
 
 
-    <div class="fold" id="recallFold">
+    <!-- 2026-12-02：问题区挤在 300px 抽屉里太憋屈，改成进入型一行 + 独立弹窗 -->
+    <button class="set-entry" id="recallEntry" type="button" aria-haspopup="dialog">
 
-      <button class="fold-h" type="button" aria-expanded="false"><span>回忆录查漏补缺</span><span class="caret" aria-hidden="true"></span></button>
+      <span>回忆录查漏补缺</span>
 
-      <div class="fold-body"><div class="fold-inner">
+      <span class="se-r"><span class="quota-badge" id="recallEntryN" hidden></span><span class="chev" aria-hidden="true"></span></span>
 
-        <div id="recallStats" class="subtle">展开时加载…</div>
-
-        <div id="recallGrid"></div>
-
-        <div id="recallGaps"></div>
-
-      </div></div>
-
-    </div>
+    </button>
 
     <div class="fold" id="lifeCurveFold">
 
@@ -9325,15 +9394,21 @@ dialog.ev-dialog::backdrop{
 
       recallLoaded = true;
 
-      var LV = { blank: { c: 'var(--red)', t: '空白' }, thin: { c: 'var(--st-wait-ink)', t: '很少' }, ok: { c: 'var(--st-ok-ink)', t: '有记录' }, rich: { c: '#2f9e6e', t: '较全' } };
+      var LV = { blank: '空白', thin: '很少', ok: '有记录', rich: '较全' };
 
-      // 统计
+      // 统计：一句人话，不写工程术语
 
       var blanks = d.cells.filter(function (c) { return c.cover.level === 'blank'; }).length;
 
       var thins = d.cells.filter(function (c) { return c.cover.level === 'thin'; }).length;
 
-      stats.textContent = d.cells.length + ' 个格子里：空白 ' + blanks + ' · 很少 ' + thins + ' · 今天新问 ' + (d.inserted || 0) + ' 条';
+      stats.textContent = d.cells.length + ' 个格子里，还有 ' + blanks + ' 个空白、' + thins + ' 个只有一条。';
+
+      // 设置入口小红数：不点开也知道有几条等你答
+
+      var rbadge = $('recallEntryN');
+
+      if (rbadge) { var rn = (d.pending || []).length; rbadge.textContent = String(rn); rbadge.hidden = !rn; }
 
       // 矩阵：行=阶段，列=维度（8×8 太挤，列头只放图标字）
 
@@ -9351,7 +9426,7 @@ dialog.ev-dialog::backdrop{
 
       head.appendChild(el('span', 'recall-th', ''));
 
-      dims.forEach(function (n) { head.appendChild(el('span', 'recall-th', n.slice(0, 2))); });
+      dims.forEach(function (n) { head.appendChild(el('span', 'recall-th col', n)); });
 
       tbl.appendChild(head);
 
@@ -9367,13 +9442,11 @@ dialog.ev-dialog::backdrop{
 
           for (var k = 0; k < d.cells.length; k++) { if (d.cells[k].stage === sn && d.cells[k].dim_cn === dn) { cell = d.cells[k]; break; } }
 
-          var td = el('span', 'recall-td');
+          var level = (cell && cell.cover.level) || 'blank';
 
-          var lv = LV[(cell && cell.cover.level) || 'blank'];
+          var td = el('span', 'recall-td ' + level);
 
-          td.style.background = lv.c;
-
-          td.title = sn + ' × ' + dn + '：' + lv.t + (cell ? ('（主题事件' + cell.dim_events + '/阶段' + cell.stage_events + ' 原文邻近命中' + cell.memoir_near + '）') : '');
+          td.title = sn + ' × ' + dn + '：' + LV[level] + (cell ? ('（事件 ' + cell.dim_events + ' 条 · 原文 ' + cell.memoir_near + ' 份）') : '');
 
           tr.appendChild(td);
 
@@ -11631,8 +11704,6 @@ dialog.ev-dialog::backdrop{
 
     archiveFold: loadArchive,
 
-    recallFold: function () { loadRecall(); },
-
     lifeCurveFold: function () { loadCurve(); },
 
     crossLinkFold: function () { loadCrossLink(); },
@@ -11676,6 +11747,8 @@ dialog.ev-dialog::backdrop{
   $('logEntry').addEventListener('click', function () { openChangelog(); });
 
   $('quotaEntry').addEventListener('click', function () { openQuotaModal(); });
+
+  $('recallEntry').addEventListener('click', function () { openRecallModal(); });
 
 
 
@@ -11880,6 +11953,32 @@ dialog.ev-dialog::backdrop{
     });
 
   }
+
+
+
+  // ---------- 回忆录查漏补缺弹窗（2026-12-02） ----------
+
+  function openRecallModal() {
+
+    $('recallModal').classList.add('on');
+
+    $('recallModal').setAttribute('aria-hidden', 'false');
+
+    loadRecall();
+
+  }
+
+  function closeRecallModal() {
+
+    $('recallModal').classList.remove('on');
+
+    $('recallModal').setAttribute('aria-hidden', 'true');
+
+  }
+
+  $('recallClose').addEventListener('click', closeRecallModal);
+
+  $('recallModal').addEventListener('click', function (e) { if (e.target === this) closeRecallModal(); });
 
 
 
@@ -13727,7 +13826,7 @@ dialog.ev-dialog::backdrop{
 
   var SET_ORDER = ['guideEntry', 'logEntry', 'quotaEntry', 'keyFold',
 
-    'archiveFold', 'exportFold', 'recallFold', 'lifeCurveFold', 'crossLinkFold', 'factFold'];
+    'archiveFold', 'exportFold', 'recallEntry', 'lifeCurveFold', 'crossLinkFold', 'factFold'];
 
   function arrangeSettings() {
 

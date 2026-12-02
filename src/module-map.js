@@ -33,10 +33,10 @@ export const MODULE_MAP = [
   { id: "intakeBanner", label: "手机上传横幅", place: "global", topic: "intake-progress", primary: true, sources: ["intake/status"], note: "最高层级顶部横幅，手机/电脑共用；处理中/待确认/失败聚合展示，确认后消失，不阻塞其它操作" },
   { id: "intakeModal", label: "细分归类确认", place: "modal", topic: "intake-confirm", primary: true, sources: ["intake/status", "intake/preview", "intake/reanalyze", "intake/discard", "intake/confirm"], note: "一次批次一次确认：先回读识别正文核对，问「内容准确吗」，点「我要改」就地修正；识别不准或失败项点「删除」即摘掉待确认 md 块，可重拍；确认对象是类型/关键推断，不是逐条事实；随手记归档进同一份 本地库/随手记/随手记.md" },
   { id: "factFold", label: "一页小抄", place: "settings", topic: "facts", primary: true, sources: ["facts"] },
-  { id: "recallFold", label: "回忆录查漏", place: "settings", topic: "recall", primary: true, sources: ["recall/matrix", "gaps"], note: "8 阶段×8 维度的覆盖热力图，与今天的缺口卡(tgapSec)不同：这里看长期历程空白" },
-  { id: "lifeCurveFold", label: "历程曲线", place: "settings", topic: "life-curve", primary: true, sources: ["timeline/money", "timeline/relation"], note: "账单/微信按年月聚合的钱与关系曲线，与 recallFold(覆盖矩阵) 是不同主题；点柱子下钻 timeline/month 在同一板块内展开，不另立入口" },
-  { id: "crossLinkFold", label: "多维联动", place: "settings", topic: "cross-link", primary: true, sources: ["relations", "relations/build", "cross/health-life"], note: "人物×事件×微信×账单 ±7 天邻近匹配候选 + 健康×生活对照；与 lifeCurveFold(曲线) / recallFold(查漏矩阵) 主题不同——这里看跨源关联" },
-  { id: "memoModal", label: "回忆录原版", place: "archive", topic: "oral-memoir", primary: true, sources: ["memoir/say", "memoir/original"], note: "「回忆模式」逐字累积的口述原版，按册存（path=本地库/回忆录/lifeos 口述回忆录.md、-2.md、-3.md…，单册写满自动开下一册，查看时分册切换）。2026-11-27 从＋菜单退役，回看走档案库「回忆录正文」，弹窗只留导出能力；写回忆用输入框的「回忆」开关。与 recallFold(查漏矩阵，看缺什么) 不同：这里看已经说过的原话，是一切衍生物的源文件" },
+  { id: "recallEntry", label: "回忆录查漏", place: "settings", topic: "recall", primary: true, sources: ["recall/matrix", "gaps"], note: "2026-12-02 从抽屉折叠块改为独立弹窗：问题在前能直接答，覆盖矩阵在后看全貌；空白=白底灰细框" },
+  { id: "lifeCurveFold", label: "历程曲线", place: "settings", topic: "life-curve", primary: true, sources: ["timeline/money", "timeline/relation"], note: "账单/微信按年月聚合的钱与关系曲线，与 recallEntry(查漏弹窗) 是不同主题；点柱子下钻 timeline/month 在同一板块内展开，不另立入口" },
+  { id: "crossLinkFold", label: "多维联动", place: "settings", topic: "cross-link", primary: true, sources: ["relations", "relations/build", "cross/health-life"], note: "人物×事件×微信×账单 ±7 天邻近匹配候选 + 健康×生活对照；与 lifeCurveFold(曲线) / recallEntry(查漏弹窗) 主题不同——这里看跨源关联" },
+  { id: "memoModal", label: "回忆录原版", place: "archive", topic: "oral-memoir", primary: true, sources: ["memoir/say", "memoir/original"], note: "「回忆模式」逐字累积的口述原版，按册存（path=本地库/回忆录/lifeos 口述回忆录.md、-2.md、-3.md…，单册写满自动开下一册，查看时分册切换）。2026-11-27 从＋菜单退役，回看走档案库「回忆录正文」，弹窗只留导出能力；写回忆用输入框的「回忆」开关。与 recallEntry(查漏弹窗，看缺什么) 不同：这里看已经说过的原话，是一切衍生物的源文件" },
   { id: "exportFold", label: "导出数据", place: "settings", topic: "export", primary: true, sources: [] },
   { id: "keyFold", label: "访问密钥", place: "settings", topic: "access-key", primary: true, sources: [] }
 ];

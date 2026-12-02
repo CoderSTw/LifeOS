@@ -66,6 +66,23 @@ async function addTodayCost(env, cny) {
   }
 }
 
+// P1-6（2026-11-24）：网关预算闸门用的只读版本。
+// 与 readTodayCost 同一条 SQL、同一北京时间日界，只是走 .all() —— 单测里的
+// 桩 DB 只提供 all()/run()，付费链的闸门在测试里也必须真的被走到（不能因为
+// 取数形状不同被静默旁路）。读失败一律 fail-closed，口径和 readTodayCost 一致。
+export async function readTodayCostAll(env) {
+  try {
+    const r = await env.DB
+      .prepare("SELECT cost_rmb FROM daily_cost WHERE date = date('now', '+8 hours')")
+      .all();
+    const row = (r && r.results && r.results[0]) || null;
+    const n = row ? Number(row.cost_rmb) : 0;
+    return { ok: true, spent: Number.isFinite(n) ? n : 0 };
+  } catch (e) {
+    return { ok: false, spent: 0, error: String(e).slice(0, 120) };
+  }
+}
+
 // 用量台账：ai-gateway 早就在写 lifeos_ai_usage，但 /api/ai-chat 走的这条轻量链
 // 一次都不写——结果成本面板的「今天调用 N 次」永远是 0，等于面板在说谎。
 //
@@ -467,6 +484,27 @@ function providerConfig(env, id) {
   return { ...p, key, base };
 }
 
+// P0-2：家庭模型网关的 Cloudflare Access 凭据注入（惰性 + 精确域名白名单）。
+//   为什么现在就能部署：Access 应用尚未创建（wrangler OAuth token 无 access:manage 权限，
+//   见实施阻塞记录）。本函数在两个 Secret（CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET）
+//   不存在时直接返回 null，调用点用 Object.assign 合并空值 → fetch 请求头与今天一字不差，
+//   生产行为零变化。Owner 在 Dashboard 建好 Access 应用 + Service Token 并 wrangler secret put 后，
+//   只有命中 ACCESS_PROTECTED_HOSTS 白名单（默认两条 Tunnel 网关域名）的请求才自动附加双头。
+//   主站 lifeos.wangleidejia.asia 不在白名单（它是 Worker 自身入口，绝不加 Access）；
+//   手机端 / 其它 provider（智谱、硅基、DeepSeek…）的 fetch 完全不受影响。
+function accessHeaders(env, base) {
+  if (!env || !env.CF_ACCESS_CLIENT_ID || !env.CF_ACCESS_CLIENT_SECRET) return null;
+  let host = "";
+  try { host = new URL(base).hostname.toLowerCase(); } catch { return null; }
+  const hosts = String(env.ACCESS_PROTECTED_HOSTS || "gw-wb.wangleidejia.asia,gw-qw.wangleidejia.asia")
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!hosts.includes(host)) return null;
+  return {
+    "CF-Access-Client-Id": String(env.CF_ACCESS_CLIENT_ID),
+    "CF-Access-Client-Secret": String(env.CF_ACCESS_CLIENT_SECRET)
+  };
+}
+
 // 各提供商的模型名允许用环境变量覆盖——模型会下线改名，不该每次都改代码。
 // 注意：zhipu 刻意不接 ZHIPU_MODEL，那是 ai-gateway 给助理用的槽位，共用会互相牵连。
 const MODEL_ENV = {
@@ -497,6 +535,20 @@ function resolveModel(env, cand) {
   return cand.model;
 }
 
+// P1-6 委托/探针形态的模型解析：候选模型写成 "env:VAR" 时实际模型名由该 Secret 决定
+// （AI_MODEL_POOL 的老约定，合并前的 callCandidate 同款）；缺变量返回 {code,detail} 哨兵，
+// callOnce 据此给 model_not_configured，面板能指出该补哪个变量。
+function resolveCandidateModel(env, cand) {
+  const m = String(cand.model || "").trim();
+  if (m.indexOf("env:") === 0) {
+    const varName = m.slice(4);
+    const v = String(env[varName] || "").trim();
+    if (!v) return { code: "model_not_configured", detail: "缺少 " + varName };
+    return v;
+  }
+  return m || resolveModel(env, cand);
+}
+
 // 前端偏好 → 候选。找不到就退回 auto，不报错。
 export function resolvePreference(prefer) {
   const p = String(prefer || "auto").trim().toLowerCase();
@@ -508,9 +560,20 @@ export function resolvePreference(prefer) {
 // 组装尝试顺序：
 //   auto      → 免费池 → 付费链
 //   指定模型  → 该模型 → 免费池 → 其余付费（失败时降级到 auto 链）
+// P1-6（2026-11-24）新增两个口径，都由调用方显式开启，默认行为与合并前一字不差：
+//   o.task    → 按 TASK_ROUTES 实测顺序把"谁先上"提到链首（2026-11-21 定表时就想接、
+//               一直没接到 callModel 参数上的那条线；批量 drain 链随后仍被 DRAIN_ORDER 重排，不受影响）。
+//   o.allowProviders → 隐私闸门白名单（provider id 数组）。档案上下文时 ai-gateway 用它
+//               把"未授权读档案"的通道整条滤掉；名单来自 ai-providers/ai-resources（唯一真相），
+//               路由核自己不判定档案权限，只执行过滤。
 export function buildChain(env, opts) {
   const o = opts || {};
-  let pool = o.freeOnly ? FREE_CHAIN : FREE_CHAIN.concat(PAID_CHAIN);
+  // P1-6（2026-11-24）：allowPaid 显式开门时付费档才进候选池。
+  // 背景：2026-11-19 的"默认拒绝"把付费从池子里整个拿掉了（callModel 循环里再兜一层），
+  // 结果 allowPaid=true 的链上根本没有付费候选——「AI 详答」的付费兜底实际上从没被执行过
+  // （callModelStream 没这个问题，它一直让付费进池、由循环判断）。合并后网关要的是
+  // "免费优先、预算内 DeepSeek 兜底"，付费必须在池里。日常调用不传 allowPaid，行为与合并前一致。
+  let pool = o.freeOnly ? FREE_CHAIN.slice() : (o.allowPaid === true ? FREE_CHAIN.concat(PAID_CHAIN) : FREE_CHAIN.slice());
   // 小任务：先用轻量链，再落免费池；付费链只在预算允许时由 callModel 决定是否走到
   if (o.role === "small") pool = SMALL_CHAIN.concat(FREE_CHAIN);
   // 任务专用链：按实测把"谁先上"写进代码，其余通道仍留在后面兜底。
@@ -535,7 +598,11 @@ export function buildChain(env, opts) {
   if (o.scenario === "drain") pool = applyDrainOrder(pool);
   const preferred = resolvePreference(o.prefer);
   const chain = preferred ? [preferred].concat(pool.filter((c) => c.key !== preferred.key)) : pool.slice();
-  return chain.filter((c) => !!providerConfig(env, c.provider));
+  return chain
+    .filter((c) => !!providerConfig(env, c.provider))
+    // P1-6 隐私闸门：allowProviders 由 ai-gateway 按 ai-providers/ai-resources 的
+    // 档案授权推导（唯一真相不在路由核里）；不传则不过滤，既有调用行为不变。
+    .filter((c) => !Array.isArray(o.allowProviders) || o.allowProviders.includes(c.provider));
 }
 
 // ============================================================
@@ -608,8 +675,8 @@ const RESET_AT_RE = /reset at (\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))
 export function cooldownMsFrom(code, detail, retryAfterS, nowMs) {
   const now = nowMs || Date.now();
   const c = String(code || "");
-  const is429 = c.indexOf("http_429") === 0;
-  const is5xx = /^http_5\d\d/.test(c);
+  const is429 = c.indexOf("http_429") === 0 || c === "rate_limited";
+  const is5xx = /^http_5\d\d/.test(c) || c === "provider_error";
   // 2026-11-21：本机预算错误不是通道故障，绝不能冷却。
   // 实测台一次跑 7 任务 × 11 通道时撞过 "Too many subrequests by single Worker invocation"，
   // 被统一归到 network: 后把 8 条通道冷却 5 分钟——后面所有任务全变 pinned_cooling，
@@ -850,6 +917,8 @@ async function callWorkersAi(env, cand, model, args, maxTokens, started) {
       prompt_tokens: rawPin || estimateTokens(messagesText(args.messages)),
       completion_tokens: rawPout || estimateTokens(text),
       tokens_estimated: rawPin || rawPout ? 0 : 1,
+      // P1-6：同 callOnce，原始 usage 透传给委托方；没有则为 null。
+      usage: rawPin || rawPout ? { prompt_tokens: rawPin, completion_tokens: rawPout } : null,
       transport: "env.AI",
       ms
     };
@@ -870,11 +939,32 @@ async function callWorkersAi(env, cand, model, args, maxTokens, started) {
 }
 
 // 单次调用。返回 { ok, text, model, provider, label, tier, code, detail, ms }
+// probe=true（P1-6 起）：连通性探针形态——合成请求不带个人内容，
+// 按候选自身配置发一次，不冷却、不落台账（台账由调用方自己写，口径见 probeProvider）。
 async function callOnce(env, cand, args) {
   const cfg = providerConfig(env, cand.provider);
-  if (!cfg) return { ok: false, code: "not_configured", label: cand.label };
+  // 探针形态（P1-6）：providerConfig 可能为 null（缺 Key / Key 太短），但调用方要的是
+  // 可执行的缺项说明（key_not_configured + 缺哪个变量），不是笼统的 not_configured。
+  if (!cfg) {
+    const p = PROVIDERS[cand.provider];
+    if (!p) return { ok: false, code: "unknown_provider", label: cand.label };
+    if (p.binding) return { ok: false, code: "binding_missing", label: cand.label };
+    if (args.probe) {
+      // P1-6：探针与日常路由共用同一个"配没配"判定（含 <16 字符防呆）。
+      // 说清楚是"没存"还是"存了但像垃圾值"，Owner 才知道该 put 还是该重 put。
+      const raw = p.keyEnv ? String(env[p.keyEnv] || "").trim() : "";
+      return {
+        ok: false, code: "key_not_configured",
+        detail: raw ? (p.keyEnv + " 长度异常（短于 16 字符，疑似粘贴了控制字符），请重新 secret put")
+          : ("缺少 " + (p.keyEnv || "API Key")),
+        label: cand.label
+      };
+    }
+    return { ok: false, code: "not_configured", label: cand.label };
+  }
 
-  const model = resolveModel(env, cand);
+  const model = args && args._fixedModel ? resolveCandidateModel(env, cand) : resolveModel(env, cand);
+  if (typeof model !== "string") return { ok: false, code: "model_not_configured", detail: model.detail, label: cand.label };
   const started = Date.now();
   // 小任务只允许很短输出：这类调用一旦放任思考，1–2 个字的结论也会烧掉上千 token
   const smallCap = cand.small ? (cand.thinkPad ? 900 : (args.maxTokens || 150)) : 0;   // 会思考的模型：150 会被思考吃光，content 为空
@@ -895,16 +985,20 @@ async function callOnce(env, cand, args) {
   try {
     const res = await fetch(cfg.base + "/chat/completions", {
       method: "POST",
-      headers: {
+      headers: Object.assign({
         "Authorization": "Bearer " + cfg.key,
         "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+      }, accessHeaders(env, cfg.base)),
+      body: JSON.stringify(Object.assign({
         model,
         messages: args.messages,
         max_tokens: maxTokens,
         temperature: args.temperature === undefined ? 0.3 : args.temperature
-      }),
+      },
+      // P1-6：委托形态保留旧网关对 DeepSeek 的 JSON 输出约束（jsonMode 通道才发）。
+      // 其它 provider 不发：Workers AI 对 response_format 支持不一致，发了反而空正文。
+      (args.responseFormatJson && cand.provider === "deepseek")
+        ? { response_format: { type: "json_object" } } : {})),
       signal: ctrl.signal
     });
 
@@ -961,6 +1055,16 @@ async function callOnce(env, cand, args) {
       prompt_tokens: rawPin || estimateTokens(messagesText(args.messages)),
       completion_tokens: rawPout || estimateTokens(text),
       tokens_estimated: estimated,
+      // P1-6：原始 usage 透传给委托方（ai-gateway 按 ai-pricing 记真值成本）。
+      // 上游没回 usage 时为 null——估算值在 prompt_tokens/completion_tokens 里。
+      usage: rawPin || rawPout
+        ? {
+            prompt_tokens: rawPin, completion_tokens: rawPout,
+            cache_hit_tokens: Number(u.prompt_cache_hit_tokens ?? 0) || 0,
+            cache_miss_tokens: Number(u.prompt_cache_miss_tokens ?? 0)
+              || (rawPin ? rawPin - (Number(u.prompt_cache_hit_tokens) || 0) : 0)
+          }
+        : null,
       ms
     };
   } catch (e) {
@@ -996,6 +1100,9 @@ export async function callModelStream(env, args) {
       buildChain(env, {
         prefer: a.prefer, role: a.role,
         freeOnly: allowPaid ? false : (a.freeOnly !== false),
+        // P1-6：buildChain 改成"付费链必须显式开启"，这里必须把 allowPaid 接上，
+        // 否则 AI 详答的付费兜底候选根本进不了池（11-18 拍板的语义会悄悄失效）。
+        allowPaid,
         includeGeneral: a.includeGeneral
       }),
       await getFreeOrder(env)
@@ -1026,10 +1133,10 @@ export async function callModelStream(env, args) {
     try {
       const res = await fetch(cfg.base + "/chat/completions", {
         method: "POST",
-        headers: {
+        headers: Object.assign({
           "Authorization": "Bearer " + cfg.key,
           "Content-Type": "application/json"
-        },
+        }, accessHeaders(env, cfg.base)),
         body: JSON.stringify({
           model: resolveModel(env, cand),
           messages: a.messages,
@@ -1073,20 +1180,44 @@ export async function callModel(env, args) {
   //      避免批量任务里一个问句连着试 9 个通道、把 subrequest 预算吃光后整批失败。
   //   4. 健康度记忆（冷却）两条链都生效：近一轮 429/5xx/超时的通道自动挪到链尾。
   const drain = a.scenario === "drain";
+  const delegate = Array.isArray(a.orderedCandidates); // P1-6 网关委托 / 探针形态
+  const skipUsageLog = a.skipUsageLog === true || a.probe === true;
+  const probe = a.probe === true;
   const coolReadOps = env && env.KV ? cooldownReadWillHitKv() : 0;
   const cool = await readCooldowns(env);
-  const guarded = orderWithCooldown(
+  // 委托形态不组日常链（候选自备），省掉 KV 顺序读的这一次子请求。
+  const guarded = delegate ? { chain: [], cooled_keys: [] } : orderWithCooldown(
     drain
-      ? buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: true, scenario: "drain" })
+      ? buildChain(env, { prefer: a.prefer, role: a.role, task: a.task, freeOnly: true, scenario: "drain", allowProviders: a.allowProviders })
       : applyFreeOrder(
-        buildChain(env, { prefer: a.prefer, role: a.role, freeOnly: a.freeOnly, includeGeneral: a.includeGeneral }),
+        buildChain(env, { prefer: a.prefer, role: a.role, task: a.task, freeOnly: a.freeOnly, allowPaid, includeGeneral: a.includeGeneral, allowProviders: a.allowProviders }),
         await getFreeOrder(env)
       ),
     cool
   );
-  let chain = guarded.chain;
-  let cooledKeys = guarded.cooled_keys;
+  let chain;
+  let cooledKeys;
+  if (delegate) {
+    // P1-6 网关委托执行：候选链由 ai-gateway 自备（AI_MODEL_POOL 派生，含档案隐私闸门
+    // 与未配置过滤），路由核负责「执行 + 冷却降级 + 付费门禁 + 台账口径」。
+    // 冷却键空间：网关候选自带 cooldown_key（= provider:model），与日常链的通道 key
+    // 同存一份 dq:cool:v1——同一个上游故障在两条链里都会被躲开，只记一次。
+    // 探针形态不过 providerConfig 预筛：缺 Key / 缺模型变量的候选必须活到 callOnce，
+    // 由它给出可执行的 key_not_configured / model_not_configured，而不是笼统 no_route。
+    const list = probe
+      ? a.orderedCandidates.filter((c) => allowPaid || c.tier !== "paid")
+      : a.orderedCandidates.filter((c) => !!providerConfig(env, c.provider)
+        && (!Array.isArray(a.allowProviders) || a.allowProviders.includes(c.provider))
+        && (allowPaid || c.tier !== "paid"));
+    const gated = orderWithCooldown(list, cool);
+    chain = gated.chain;
+    cooledKeys = gated.cooled_keys;
+  } else {
+    chain = guarded.chain;
+    cooledKeys = guarded.cooled_keys;
+  }
   let coolDirty = false;
+  const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 
   // 夜间魔粒专用硬钉：这一次调用只准花魔搭的魔粒，一条都不许落到别的池子。
   // 为什么不能用 prefer：prefer 失败后会自动降级到整条免费链。2026-11-20 实测整晚
@@ -1127,7 +1258,6 @@ export async function callModel(env, args) {
     chain = [hit];
     cooledKeys = [];
   }
-  const maxAttempts = Number(a.maxAttempts) > 0 ? Number(a.maxAttempts) : 0;
 
   if (!chain.length) {
     return {
@@ -1145,22 +1275,35 @@ export async function callModel(env, args) {
 
   // 只有在链里真的有付费候选时才读预算，避免白白打一次 D1。
   // 没开 allowPaid 时付费档根本不会被试，预算也就不必读（批量每轮省下一次子请求）。
+  // P1-6：paidGate 由委托方（ai-gateway）传入——它把 KV 月账与 D1 日账合并成一个
+  // 布尔闸（读失败 fail-closed 的规则在网关 paidSpend 里）。给了 paidGate 就不再
+  // 重复读 D1（省一次子请求），也没了"两条链各自判预算、结论不一致"的可能。
   const hasPaid = allowPaid && chain.some((c) => c.tier === "paid");
   let budget = { allowed: true, spent: 0, readable: true };
   if (hasPaid) {
-    const r = await readTodayCost(env);
-    budget = {
-      allowed: r.ok && r.spent < dailyBudgetRmb(env),
-      spent: r.spent,
-      readable: r.ok,
-      error: r.error
-    };
+    if (typeof a.paidGate === "boolean") {
+      budget = { allowed: a.paidGate, spent: 0, readable: true };
+    } else {
+      const r = delegate ? await readTodayCostAll(env) : await readTodayCost(env);
+      budget = {
+        allowed: r.ok && r.spent < dailyBudgetRmb(env),
+        spent: r.spent,
+        readable: r.ok,
+        error: r.error
+      };
+    }
   }
 
   let budgetBlocked = false;
   let charged = 0;
   let tried = 0;
   let capReached = false;
+
+  const callArgs = Object.assign({}, a,
+    // 网关/探针候选直接带模型名（"env:VAR" 或字面量）；router 通道走 resolveModel
+    // （MODEL_ENV 覆盖 + modelPin）。委托形态必须钉住候选自己的模型，
+    // 否则 provider 级 env 覆盖会把两条不同档位的通道带成同一个模型名（2026-11-18 的教训）。
+    Array.isArray(a.orderedCandidates) ? { _fixedModel: true } : {});
 
   for (const cand of chain) {
     // 批量压链长：只数真正发出去的请求，被预算跳过的付费档不算一次尝试
@@ -1175,17 +1318,30 @@ export async function callModel(env, args) {
       budgetBlocked = true;
       attempts.push({
         key: cand.key, label: cand.label, tier: cand.tier,
-        ok: false, code: "skipped_budget_exhausted", ms: 0
+        ok: false, code: "skipped_budget_exhausted", ms: 0,
+        ...(a.skipUsageLog ? { provider: cand.provider, model: cand.model, skipped: "budget_exhausted" } : {})
       });
       continue;
     }
 
     tried++;
-    const r = await callOnce(env, cand, a);
+    // _fixedModel（P1-6 委托形态）：候选模型若写成 "env:VAR"，实际模型名由该 Secret 决定；
+    // 缺变量直接 model_not_configured，绝不拿字面量去撞上游。
+    const sentModel = callArgs._fixedModel ? resolveCandidateModel(env, cand) : resolveModel(env, cand);
+    if (callArgs._fixedModel && typeof sentModel === "object") {
+      attempts.push({
+        key: cand.key, provider: cand.provider, model: String(cand.model), label: cand.label,
+        tier: cand.tier, ok: false, code: sentModel.code, detail: sentModel.detail || "", ms: 0
+      });
+      continue;
+    }
+    const r = await callOnce(env, Object.assign({}, cand,
+      callArgs._fixedModel ? { model: sentModel, modelPin: true } : {}), callArgs);
+    const ckey = cand.cooldown_key || cand.key;
     attempts.push({
       key: cand.key,
       provider: cand.provider,
-      model: resolveModel(env, cand),
+      model: r.model || sentModel,
       label: cand.label,
       tier: cand.tier,
       ok: !!r.ok,
@@ -1196,22 +1352,27 @@ export async function callModel(env, args) {
 
     // 健康度记忆：429/5xx/超时/连不上记进冷却，下一轮（含 10 分钟后的批量）自动跳过它。
     // 只看真实失败原因，不看 empty_content 这类内容问题——那是模型的输出质量，不是通道健康。
-    if (!r.ok) {
+    // P1-6 探针形态不冷却：「手动测一条通道」不该把别的请求拖进冷却惩罚。
+    if (!r.ok && !probe) {
       const coolMs = cooldownMsFrom(r.code, r.detail, r.retry_after_s);
-      if (coolMs > 0) { cool[cand.key] = Date.now() + coolMs; coolDirty = true; }
+      if (coolMs > 0) { cool[ckey] = Date.now() + coolMs; coolDirty = true; }
     }
 
     if (r.ok) {
       // 冷却中的通道被试成功 = 上游恢复了，立刻销账，别让它白白躺到点。
-      if (cool[cand.key]) { delete cool[cand.key]; coolDirty = true; }
-      // 付费成功才记账，免费的不记
-      if (cand.tier === "paid") {
+      if (!probe && cool[ckey]) { delete cool[ckey]; coolDirty = true; }
+      // 付费成功才记账，免费的不记。
+      // P1-6：skipUsageLog（网关委托形态）时护栏账也不在这里记——路由核按次固定估 0.01，
+      // 网关按 ai-pricing 真值记，两边都记会双计。委托方拿到 usage 后自己 addTodayCost。
+      if (cand.tier === "paid" && !skipUsageLog) {
         const saved = await addTodayCost(env, PAID_COST_PER_CALL_RMB);
         charged = saved ? PAID_COST_PER_CALL_RMB : 0;
+      } else if (cand.tier === "paid" && skipUsageLog) {
+        charged = 0; // 真值成本由网关记；这里返回 0 表示"本函数没记护栏账"
       }
       // provider/model 必须写真实 id：以前这里会写成候选 key 或展示标签，
       // 失败行尤其离谱（provider 列出现 "radeon-deepseek" 这种 key）。
-      await logUsage(env, {
+      if (!skipUsageLog && !probe) await logUsage(env, {
         provider: cand.provider || "unknown", model: r.model || resolveModel(env, cand),
         prompt_tokens: r.prompt_tokens, completion_tokens: r.completion_tokens, tokens_estimated: r.tokens_estimated,
         task: a.task || "chat", ok: true, free: cand.tier !== "paid", cost_cny: charged,
@@ -1228,6 +1389,8 @@ export async function callModel(env, args) {
         label: r.label,
         tier: r.tier,
         transport: r.transport || "http",
+        // P1-6：透传上游 usage（委托方按 ai-pricing 记真值）；没回则 null。
+        usage: r.usage || null,
         prompt_tokens: r.prompt_tokens,
         completion_tokens: r.completion_tokens,
         tokens_estimated: r.tokens_estimated,
@@ -1248,9 +1411,10 @@ export async function callModel(env, args) {
   // 全链失败也要留一行台账，否则「今天失败了 N 次」在面板上是隐形的。
   // 被 maxAttempts 截断时把 _capped 拼进 error_code：台账没有单独的列，
   // 但面板/排查必须能看出"不是所有通道都试过"，否则会把截断当成全池不可用。
+  // P1-6：skipUsageLog / probe 形态不写——委托方（网关）自己记台账，探针不进成本面板。
   const last = attempts[attempts.length - 1] || {};
   const failCode = budgetBlocked ? "budget_exhausted" : (last.code || "all_failed");
-  await logUsage(env, {
+  if (!skipUsageLog && !probe) await logUsage(env, {
     provider: last.provider || "none", model: last.model || "none", task: a.task || "chat",
     ok: false, free: true, error_code: capReached ? failCode + "_capped" : failCode,
     fell_back: true, attempts: attempts.length, latency_ms: Date.now() - started
@@ -1281,6 +1445,10 @@ export async function callModel(env, args) {
   };
 }
 
+// P1-6（2026-11-24）双路由合并：ai-gateway 的 aiChat/probeProvider 改为委托本文件执行，
+// 以下导出是网关需要的护栏与账本接口（addTodayCost=付费护栏账，readCooldowns=健康度唯一真相）。
+export { addTodayCost, providerConfig, PAID_COST_PER_CALL_RMB, DAILY_BUDGET_RMB_DEFAULT };
+
 // 诊断用：列出各提供商当前账号可用的模型 id。
 // 用途：模型名写错（下线/改名/无权限）时，直接看真实清单，不靠猜。
 // 只打配置里写死的 baseUrl，不接受外部传入的 URL。
@@ -1302,7 +1470,7 @@ export async function listProviderModels(env) {
     try {
       const res = await fetch(url, {
         method: "GET",
-        headers: { "Authorization": "Bearer " + cfg.key }
+        headers: Object.assign({ "Authorization": "Bearer " + cfg.key }, accessHeaders(env, cfg.base))
       });
       const raw = await res.text().catch(() => "");
       let models = [];
@@ -1378,7 +1546,7 @@ export async function probeProviders(env, scope) {
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Authorization": "Bearer " + cfg.key, "Content-Type": "application/json" },
+        headers: Object.assign({ "Authorization": "Bearer " + cfg.key, "Content-Type": "application/json" }, accessHeaders(env, cfg.base)),
         body: JSON.stringify({
           model: resolveModel(env, cand),
           messages: [{ role: "user", content: "hi" }],
@@ -1440,13 +1608,13 @@ function grade(v, greenAt, yellowAt) {
   return "red";
 }
 
-async function getJson(url, key, timeoutMs = 8000) {
+async function getJson(url, key, timeoutMs = 8000, extraHeaders = null) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       method: "GET",
-      headers: { "Authorization": "Bearer " + key, "Accept": "application/json" },
+      headers: Object.assign({ "Authorization": "Bearer " + key, "Accept": "application/json" }, extraHeaders || null),
       signal: ctrl.signal
     });
     const raw = await res.text().catch(() => "");
@@ -1579,7 +1747,7 @@ async function quotaDeepSeek(env) {
 async function probeReachable(env, providerId, timeoutMs) {
   const cfg = providerConfig(env, providerId);
   if (!cfg) return false;
-  const r = await getJson(cfg.base + "/models", cfg.key, timeoutMs || 6000);
+  const r = await getJson(cfg.base + "/models", cfg.key, timeoutMs || 6000, accessHeaders(env, cfg.base));
   return r.ok;
 }
 

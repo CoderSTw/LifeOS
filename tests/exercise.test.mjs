@@ -113,12 +113,16 @@ test("存成功：服务器总数为准；保存期间新点的一组不被清�
   assert.equal(st.streak, 3);
 });
 
-test("页面元素：三个动作按钮各两处（右轨 + 今天区），无模板插值", () => {
-  assert.equal((MOBILE_HTML.match(/data-kind="pushup"/g) || []).length, 2);
-  assert.equal((MOBILE_HTML.match(/data-kind="squat"/g) || []).length, 2);
-  assert.equal((MOBILE_HTML.match(/data-kind="highknee"/g) || []).length, 2);
+test("页面元素：三个动作按钮在今天的运动条中各一处，无模板插值", () => {
+  // 历史形态是「右轨 + 今天区」各一处；UI 演进后右轨已收起，
+  // 三个按钮统一放在今天页的 exStrip。测试跟产品形态，不为旧断言改 UI。
+  assert.equal((MOBILE_HTML.match(/data-kind="pushup"/g) || []).length, 1);
+  assert.equal((MOBILE_HTML.match(/data-kind="squat"/g) || []).length, 1);
+  assert.equal((MOBILE_HTML.match(/data-kind="highknee"/g) || []).length, 1);
   assert.match(MOBILE_HTML, /id="btnExercise"/);
-  // 健康已从独立轨道钮收进「今天页 + 设置左滑」，不再要求 btnHealth
-  assert.match(MOBILE_HTML, /id="exStrip"/);
+  // 健康已从独立轨道钮收进「今天页 + 设置左滑」，不再要求 btnHealth。
+  // 运动区现挂今天页 texerciseSec / texercise（旧 exStrip 已移除）。
+  assert.match(MOBILE_HTML, /id="texerciseSec"/);
+  assert.match(MOBILE_HTML, /id="texercise"/);
   assert.equal((MOBILE_HTML.match(/\$\{/g) || []).length, 0);
 });

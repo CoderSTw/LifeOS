@@ -571,6 +571,9 @@ export function createMobileArchive(deps) {
       " WHERE deleted_at IS NULL AND (entity_id=?1 OR title LIKE ?2) ORDER BY updated_at DESC LIMIT 20", [id, "%" + id + "%"]);
     const cf = await all(env,
       "SELECT conflict_key, previous_claim, current_claim, resolution_status FROM lifeos_conflict WHERE entity_id=?1", [id]);
+    const pend = await all(env,
+      "SELECT rel_id, other_id, other_title, confidence FROM lifeos_relation" +
+      " WHERE person_id=?1 AND other_kind='event' AND status='pending' LIMIT 10", [id]);
     const base = (out.data && out.data.person) || out.data || {};
     const openCf = (cf.results || []).filter((x) => x.resolution_status === "open").length;
     const cred = credibility(Object.assign({}, base, { _conflicts: openCf }));
@@ -586,6 +589,9 @@ export function createMobileArchive(deps) {
         return Object.assign({}, d, { cred_state: c.state, cred_label: c.label });
       }),
       conflicts: cf.results || [],
+      pending_event_candidates: (pend.results || []).map((x) => Object.assign({
+        note: "文本命中，未确认；不确认不算关联"
+      }, x)),
       note: "关系与事件按档案登记值原样返回；推测关系不会被当作事实。姓名取人物表权威字段。"
     });
   }
@@ -598,8 +604,8 @@ export function createMobileArchive(deps) {
       " status, status_note, notes, provenance, confidence, source_ref, evidence_json, v4_path" +
       " FROM lifeos_event WHERE event_id=?1", [id]);
     if (!ev) return err("not_found", 404, { event_id: id });
-    const [people, places, conflicts, evidence, sourceInbox] = await Promise.all([
-      all(env, "SELECT ep.per_id, ep.role, ep.source_ref, p.canonical_name, p.relation" +
+    const [people, places, conflicts, evidence, sourceInbox, pendingRels] = await Promise.all([
+      all(env, "SELECT ep.per_id, ep.role, ep.source_ref, ep.origin, ep.confidence, p.canonical_name, p.relation" +
         " FROM lifeos_event_person ep LEFT JOIN lifeos_person p ON p.per_id=ep.per_id WHERE ep.event_id=?1", [id]),
       all(env, "SELECT epl.plc_id, l.name, l.place_type FROM lifeos_event_place epl" +
         " LEFT JOIN lifeos_place l ON l.plc_id=epl.plc_id WHERE epl.event_id=?1", [id]),
@@ -612,7 +618,10 @@ export function createMobileArchive(deps) {
         const m = ref.match(/INBOX:(INB-[A-Z0-9]+)/);
         if (!m) return Promise.resolve(null);
         return one(env, "SELECT inbox_id, content, received_at, raw_state FROM lifeos_inbox WHERE inbox_id=?1", [m[1]]);
-      })()
+      })(),
+      // P1-5：文本命中但尚未拍板的关联候选（不混入 people，单独列）
+      all(env, "SELECT rel_id, person_id, person_name, confidence FROM lifeos_relation" +
+        " WHERE other_kind='event' AND other_id=?1 AND status='pending' LIMIT 10", [id])
     ]);
     const open = (conflicts.results || []).filter((c) => c.resolution_status === "open").length;
     const cred = credibility(Object.assign({}, ev, { _conflicts: open }));
@@ -620,6 +629,9 @@ export function createMobileArchive(deps) {
       ok: true,
       event: Object.assign({}, ev, { cred_state: cred.state, cred_label: cred.label }),
       people: people.results || [],
+      pending_person_candidates: (pendingRels.results || []).map((x) => Object.assign({
+        note: "文本命中，未确认；不确认不算关联"
+      }, x)),
       places: places.results || [],
       conflicts: (conflicts.results || []).map((c) => Object.assign({}, c, {
         note: "两版并存，系统不自行裁定，可在确认队列定夺"

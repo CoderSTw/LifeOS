@@ -13,7 +13,7 @@
 
 import { callModel, routerStatus, getFreeOrder, readCooldowns, tasksForModel, FREE_CHAIN, PAID_CHAIN, SMALL_CHAIN, GENERAL_CHAIN } from "./model-router.js";
 import { beijingDate } from "./health.js";
-import { insightGenerate, personaBirthYear } from "./lifeos-kit.js";
+import { insightGenerate, personaBirthYear, pinnedSet } from "./lifeos-kit.js";
 import { extractFactFree } from "./records.js";
 import { classifyIntent } from "./intent.js";
 import { buildDailySynthesis } from "./synthesis.js";
@@ -21,7 +21,13 @@ import { buildFreeQuotaPlan, groupQuotaPools } from "./free-quota.js";
 import { RECALL_DIMS, LIFE_STAGES } from "./recall-gaps.js";
 import { normalizeWhoAndLog, refreshNameEquiv } from "./name-normalize.js";
 import { structuralJunk, isBadPersonName } from "./junk-rules.js";
+import { pushNotify } from "./web-push.js";
 const junkVerdict = structuralJunk;   // 本地沿用旧名；对外导出统一走文件顶部 re-export
+
+// 这两个键与 modelscope-daily.js 同值：先前这里直接引用却没定义，
+// 导致 drainFindings 整段被 try/catch 吞掉、夜间产出永远显示「今晚还没跑」。
+const DERIVED_LOCK = "dq:ms:derived:";
+const NARRATIVE_CURSOR = "dq:ms:topic-cursor";
 
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
@@ -287,9 +293,18 @@ async function jobInsights(env, ctx) {
     const done = env.KV ? await env.KV.get(guardKey) : null;
     if (done) return { status: "skipped", calls: 0, rows: 0, detail: JSON.stringify({ reason: "today_done" }) };
   } catch {}
-  const ir = await insightGenerate(env, "all");
+  // weekly 不在这里生成：它每天跑一次会把"一周一条"变成"一天一条"
+  // （实测生产 insight_cards 连续 5 天各插一张）。weekly 归 weeklyEnsure 周锁管。
+  const ir = await insightGenerate(env, "health");
   const gen = (ir && ir.generated) || [];
   try { if (env.KV) await env.KV.put(guardKey, nowIso(), { expirationTtl: 90000 }); } catch {}
+  // P1-3 推送：今天生成了新洞察才提醒（insight 场景 6h 节流；只报数量与种类）
+  if (gen.length > 0) {
+    try {
+      const kinds = Array.from(new Set(gen.map((g) => String(g.kind || "")))).filter(Boolean).join("、");
+      await pushNotify(env, { scenario: "insight", title: "新的洞察已生成", body: "今天出了 " + gen.length + " 条" + (kinds ? "（" + kinds + "）。" : "。"), url: "/m#insights", tag: "insight" });
+    } catch { /* 不阻断 */ }
+  }
   return { status: "ok", calls: 0, rows: gen.length, detail: JSON.stringify({ kinds: gen.map((g) => g.kind) }) };
 }
 
@@ -510,6 +525,12 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
       const dupActive = await env.DB.prepare(
         "SELECT 1 FROM pinned_facts WHERE active=1 AND (value LIKE ?1 OR fact_key LIKE ?1) LIMIT 1").bind(like).first().catch(() => null);
       if (dupActive) { dups++; continue; }
+      // 自动生效前再挡一道：pinnedSet 遇相同 fact_key 会覆盖旧值。
+      // 你亲手确认过的条目（manual/mobile_manual/confirm_card）绝不能被 AI 推断顶掉——
+      // 模糊 LIKE 抓不住「键相同、值不同」这种情况（例：手填「母亲=张莉」vs 推断「母亲=王芳」）。
+      const exactKey = await env.DB.prepare(
+        "SELECT source FROM pinned_facts WHERE fact_key=?1 AND active=1 LIMIT 1").bind(key).first().catch(() => null);
+      if (exactKey) { dups++; continue; }
       const dupProp = await env.DB.prepare(
         "SELECT 1 FROM pinned_proposal WHERE status='pending' AND value LIKE ?1 LIMIT 1").bind(like).first().catch(() => null);
       if (dupProp) { dups++; continue; }
@@ -522,12 +543,26 @@ async function jobPinnedProposals(env, ctx, maxNew = 6) {
       const srcs = await env.DB.prepare(
         "SELECT doc_id, title, category FROM documents WHERE COALESCE(deleted_at,'')='' AND content LIKE ?1 GROUP BY category LIMIT 4"
       ).bind(like).all().then((r2) => (r2 && r2.results) || []).catch(() => []);
+      // 2026-11-27 Owner 拍板「既定事实不用确认」：过了质量门禁（≥2 来源对照 + 非垃圾
+      // + 去重）的候选直接生效，不再堆一个待采纳队列等人点。source 明确标成
+      // ai_inferred（由档案推断），与用户亲手确认的 manual/mobile_manual 分开；
+      // 他随时能在小抄里改或停用（pinnedSet 带版本账本 + 审计，可回滚）。
+      const auto = await pinnedSet(env, { fact_key: key, value, source: "ai_inferred" });
+      const applied = !auto || !auto.error;
+      // 仍留一行 accepted 痕迹，回答"这条推断哪来的"（sources/evidence 可追溯）。
       await env.DB.prepare(
-        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, created_at) VALUES (?1,?2,?3,?4,'pending',?5)"
-      ).bind(key, value, JSON.stringify(srcs), cats, nowIso()).run();
-      made++;
+        "INSERT INTO pinned_proposal (fact_key, value, evidence_json, sources, status, decided_at, created_at) " +
+        "VALUES (?1,?2,?3,?4,?5,?6,?6)"
+      ).bind(key, value, JSON.stringify(srcs), cats, applied ? "accepted" : "failed", nowIso(), nowIso()).run();
+      if (applied) made++;
       if (made >= maxNew) break;
     }
+  }
+  // 推送：默认生效后改成"新找到 N 条、已写进小抄（标由档案推断，随时能改）"，不再说"等你确认"。
+  if (made > 0) {
+    try {
+      await pushNotify(env, { scenario: "candidates", title: "档案里新找到事实", body: "这轮新找到 " + made + " 条，已写进小抄（由档案推断，随时能改）。", url: "/m#facts", tag: "candidates" });
+    } catch { /* 不阻断 */ }
   }
   return { status: capped && !made ? "partial" : (made ? "ok" : "skipped"), calls: ctx.state.calls, rows: made,
     detail: JSON.stringify({ scanned, made, dups, junked, capped }) };
@@ -719,45 +754,61 @@ async function jobProposalAudit(env, ctx, perTick = 10) {
   let audited = 0, capped = 0, failed = 0, byRule = 0;
   for (const p of rows) {
     if (ctx.state.halted) { capped++; break; }   // 子请求预算用完：剩下的下一条都不判
-    // 结构上就能判死的先判掉：证件号／时间范围／纯地名／网名人设这四类用正则就能抓住，
-    // 不配占用一次模型调用。省下的既是魔粒也是子请求。
-    const j0 = junkVerdict(p.value);
-    if (j0) {
-      try {
-        await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
-          .bind(JSON.stringify(Object.assign({}, j0, { at: nowIso(), by: "rule" })), p.id).run();
-        audited++; byRule++;
-      } catch { failed++; }
-      continue;
-    }
-    let srcs = [];
-    try { const j = JSON.parse(String(p.evidence_json || "[]")); if (Array.isArray(j)) srcs = j; } catch {}
-    const r = await ctx.call(env, {
-      messages: [
-        { role: "system", content: AUDIT_SYSTEM },
-        { role: "user", content: JSON.stringify({
-          候选事实: String(p.value || "").slice(0, 120),
-          问法别名: String(p.fact_key || "").slice(0, 120),
-          对照来源数: Number(p.sources || 0),
-          来源: srcs.slice(0, 4).map((s) => ({ 类别: s.category || "", 标题: String(s.title || "").slice(0, 60) }))
-        }) }
-      ],
-      maxTokens: 120, temperature: 0, timeoutMs: 15000, role: "small", task: "audit"
-    });
-    if (!r || !r.ok) { if (r && r.over_limit) capped++; failed++; continue; }
-    const v = auditVerdictFrom(r.text);
-    if (!v) { failed++; continue; }
-    try {
-      await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
-        .bind(JSON.stringify({ ...v, at: nowIso() }), p.id).run();
-      audited++;
-    } catch { failed++; }
+    const r0 = await auditOneProposal(env, p, ctx.call);
+    if (r0.ok && r0.by === "rule") { audited++; byRule++; continue; }
+    if (r0.ok) { audited++; continue; }
+    if (r0.code === "over_limit") capped++; else if (r0.code !== "skipped") failed++;
   }
   const status = audited ? "ok" : (capped || failed ? "partial" : "skipped");
   // budget_cut：这轮是"还有没判完的候选"就收手的（不是判完了）。预检本身每轮先跑、不占游标，
   // 这个标记主要给台账和面板看：它回答"为什么这轮只判了 6 条"——是预算切出来的量，不是模型挂了。
   return { status, calls: ctx.state.calls, rows: audited, budget_cut: capped > 0,
     detail: JSON.stringify({ scanned: rows.length, audited, failed, capped, by_rule: byRule }) };
+}
+
+// P2-2（2026-11-24）：单条候选预检抽成可复用函数。
+// 谁在用：① 上面每日批处理（原样语义）；② src/memory-intake.js 的 Workflow
+// 流水线与同步降级通道（必须同口径，否则同一候选被两条链判出两个结论）。
+// callFn：ctx.call（每日批）或 null（走路由核直调）。返回：
+//   { ok:true, by:"rule"|"model", verdict? } / { ok:false, code }
+export async function auditOneProposal(env, rowOrId, callFn) {
+  const row = typeof rowOrId === "object" && rowOrId !== null ? rowOrId
+    : await env.DB.prepare("SELECT id, fact_key, value, sources, evidence_json FROM pinned_proposal WHERE id=?1")
+      .bind(Number(rowOrId)).first().catch(() => null);
+  if (!row) return { ok: false, code: "not_found" };
+  // 结构上就能判死的先判掉：证件号／时间范围／纯地名／网名人设这四类用正则就能抓住，
+  // 不配占用一次模型调用。省下的既是魔粒也是子请求。
+  const j0 = junkVerdict(row.value);
+  if (j0) {
+    try {
+      await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+        .bind(JSON.stringify(Object.assign({}, j0, { at: nowIso(), by: "rule" })), row.id).run();
+      return { ok: true, by: "rule" };
+    } catch { return { ok: false, code: "write_failed" }; }
+  }
+  let srcs = [];
+  try { const j = JSON.parse(String(row.evidence_json || "[]")); if (Array.isArray(j)) srcs = j; } catch {}
+  const call = callFn || (await import("./model-router.js")).callModel;
+  const r = await call(env, {
+    messages: [
+      { role: "system", content: AUDIT_SYSTEM },
+      { role: "user", content: JSON.stringify({
+        候选事实: String(row.value || "").slice(0, 120),
+        问法别名: String(row.fact_key || "").slice(0, 120),
+        对照来源数: Number(row.sources || 0),
+        来源: srcs.slice(0, 4).map((s) => ({ 类别: s.category || "", 标题: String(s.title || "").slice(0, 60) }))
+      }) }
+    ],
+    maxTokens: 120, temperature: 0, timeoutMs: 15000, role: "small", task: "audit"
+  });
+  if (!r || !r.ok) return { ok: false, code: r && r.over_limit ? "over_limit" : "model_failed" };
+  const v = auditVerdictFrom(r.text);
+  if (!v) return { ok: false, code: "unparsed" };
+  try {
+    await env.DB.prepare("UPDATE pinned_proposal SET audit_json=?1 WHERE id=?2 AND status='pending' AND audit_json IS NULL")
+      .bind(JSON.stringify({ ...v, at: nowIso() }), row.id).run();
+    return { ok: true, by: "model", verdict: v.verdict };
+  } catch { return { ok: false, code: "write_failed" }; }
 }
 
 // —— 任务 B：补全人生时间线。算已知年份锚点→找缺口→让模型写成好回答的提问 ——
@@ -854,7 +905,10 @@ async function jobFollowups(env, ctx, maxNew = 2) {
   return { status: made ? "ok" : "skipped", calls: ctx.state.calls, rows: made, detail: JSON.stringify({ cands: fresh.length, made }) };
 }
 
-// —— 任务 D：把关键词式周报升级成模型写的「本周回顾」，一周只生成一次 ——
+// —— 任务 D：模型写的「本周回顾」（叙事），一周只生成一次。
+// 2026-11-26：以前写 kind='weekly'，和纯 SQL 的「本周对照卡」抢同一个通道
+// （weeklyLatest 只认 weekly，谁最后插谁赢，互相顶掉）。现独立成 weekly_recap：
+// 对照卡负责弹窗（数字），回顾负责推送与「复盘/建议」问答（叙事）。 ——
 async function jobWeeklyRecap(env, ctx) {
   const wk = isoWeekStart();
   const guard = "dq:weekly:" + wk;
@@ -875,9 +929,11 @@ async function jobWeeklyRecap(env, ctx) {
   const j = parseJsonObject(r.text) || {};
   const body = [j.summary, (j.bullets || []).map((b) => "· " + b).join("\n"), j.watch ? ("要留意：" + j.watch) : ""].filter(Boolean).join("\n").slice(0, 2000);
   if (!body) return { status: "skipped", calls: ctx.state.calls, rows: 0, detail: '{"reason":"empty"}' };
-  await env.DB.prepare("INSERT INTO insight_cards (kind,title,body,evidence,created_at) VALUES ('weekly',?1,?2,'chat_logs 近 7 天',?3)")
+  await env.DB.prepare("INSERT INTO insight_cards (kind,title,body,evidence,created_at) VALUES ('weekly_recap',?1,?2,'chat_logs 近 7 天（模型叙事回顾）',?3)")
     .bind("本周回顾", body, nowIso()).run();
   try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 900000 }); } catch {}
+  // P1-3 推送：周报生成后提醒（weekly_report 场景 20h 节流 + 日封顶，绝不阻断批处理）
+  try { await pushNotify(env, { scenario: "weekly_report", title: "本周回顾已生成", body: String(j.summary || "").slice(0, 120) || "这周的事已经汇总好，点开看一眼。", url: "/m#insights", tag: "weekly" }); } catch { /* 预算/网络问题都吞掉 */ }
   return { status: "ok", calls: ctx.state.calls, rows: 1, detail: '{"lines":' + mine.length + '}' };
 }
 
@@ -1126,7 +1182,8 @@ export async function dailyOverview(env, opts = {}) {
   ).bind(day).all().then((r) => (r && r.results) || []).catch(() => []);
 
   const insights = {};
-  for (const k of ["weekly", "health"]) {
+  // weekly_recap = 模型叙事「本周回顾」（2026-11-26 起独立通道，不再顶掉对照卡）
+  for (const k of ["weekly", "weekly_recap", "health"]) {
     try {
       const c = await env.DB.prepare(
         "SELECT title, body, created_at FROM insight_cards WHERE kind=?1 ORDER BY id DESC LIMIT 1"
@@ -1260,7 +1317,7 @@ export async function dailyOverview(env, opts = {}) {
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
         official_remaining: q.official_remaining ?? null,
         used_source: q.used_source || "ledger",
-        state_text: isLocal ? "批量最后才轮到（你的准则）" : (q.state_text || "")
+        state_text: isLocal ? "末位" : (q.state_text || "")
       };
     });
   } catch {}
@@ -1307,6 +1364,52 @@ export async function dailyOverview(env, opts = {}) {
       .sort((a, b) => b.calls - a.calls);
   } catch {}
 
+  // 榨干额度今天的任务清单：哪些跑完、哪些还在排队。
+  // 派生段看 KV 日锁（与 spendRemainder 同一把锁），摘要段看 ai_marker 池子。
+  const DRAIN_STAGE_DEFS = [
+    { key: "narrative", name: "本人叙事" },
+    { key: "audit", name: "候选预检" },
+    { key: "fact_health", name: "小抄体检" },
+    { key: "prop_merge", name: "候选归并" },
+    { key: "intent_ms", name: "意图对照" },
+    { key: "memoir_chunk", name: "回忆录切片" }
+  ];
+  let drainStages = [];
+  try {
+    if (env.KV) {
+      const locks = await Promise.all(DRAIN_STAGE_DEFS.map((x) =>
+        env.KV.get(DERIVED_LOCK + x.key + ":" + day, "json").catch(() => null)));
+      let narrIdx = 0;
+      try {
+        const c = await env.KV.get(NARRATIVE_CURSOR, "json");
+        narrIdx = Math.max(0, Number((c && c.i) || 0));
+      } catch {}
+      drainStages = DRAIN_STAGE_DEFS.map((x, i) => {
+        const v = locks[i];
+        const done = !!(v && v.day === day && v.done);
+        const row = { key: x.key, name: x.name, state: done ? "done" : "pending" };
+        if (x.key === "narrative" && !done) {
+          row.detail = narrIdx + "/" + NARRATIVE_TOPICS.length;
+          if (narrIdx > 0) row.state = "partial";
+        }
+        return row;
+      });
+    }
+  } catch {}
+  // 摘要段：池子里还有几篇没摘要 = 今晚还要做几件。
+  try {
+    if (env.DB && env.DB.prepare) {
+      const r = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM documents WHERE COALESCE(deleted_at,'')='' AND " +
+        digestSkipSql() + " AND doc_id NOT IN (SELECT doc_id FROM ai_marker WHERE kind='digest')"
+      ).first().catch(() => null);
+      const n = Number((r && r.n) || 0);
+      drainStages.unshift(n > 0
+        ? { key: "digest", name: "档案摘要", state: "pending", detail: "剩 " + n + " 篇" }
+        : { key: "digest", name: "档案摘要", state: "done" });
+    }
+  } catch {}
+
   return {
     ok: true,
     day,
@@ -1324,6 +1427,7 @@ export async function dailyOverview(env, opts = {}) {
     drain_findings: drainFindings,
     recommendations: plan.recommendations,
     time_slots: plan.time_slots,
+    drain_stages: drainStages,
     jobs,
     job_summary: jobSummary,
     insights,

@@ -18,13 +18,13 @@ blocks.forEach((b, i) => {
 });
 const need = ["精确到日", "armDeleteEvent", "danger-soft", "min-width:700px",
   "backdrop-filter:saturate(180%) blur(22px)", "--safe-t:env(safe-area-inset-top",
-  "dialog.ev-dialog[open]", 'datalist id="catList"', "body.kbd-open .dock",
+  "dialog.ev-dialog[open]", ".cat-chips{display:flex", "body.kbd-open .dock",
   "#input:focus{outline:none;box-shadow:none", "min-height:48px;outline:none",
   "--btn-face:rgba(255,255,255,0)", "blur(26px) brightness(1.05)", "inset 0 1px 1px var(--btn-hi),var(--btn-sh)",
   "--wide-left:clamp(300px,39%,340px)", "body.posture-wide .tpage{", 'id="wideSet"',
   "body.posture-wide.set-open #app,body.posture-wide.sess-open #app{transform:none!important;filter:none!important}",
   ".drawer.sess{", "signFor(d)", "setOpen || sessOpen", "drawerOpenedAt",
-  'id="sessQ"', "sessDayLabel(", "deleteSession(", "set-account",
+  'id="sessQ"', "sessDayLabel(", "deleteSession(", "set-entry", "--st-err-bg:",
   'id="aiToggle"', "aria-pressed", "mode: aiMode ? 'ai' : 'normal'",
   // 2026-11-23：AI 详答胶囊文案改恒定（状态靠底色+aria-pressed，不再拼「· 开」），
   // 这里钉的是新版状态样式与可达性标签，别退回旧文案。

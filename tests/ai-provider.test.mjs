@@ -31,7 +31,9 @@ try {
     const r = await probeProvider(env, "zhipu");
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(seen.url, "https://open.bigmodel.cn/api/paas/v4/chat/completions");
-    assert.equal(seen.headers.authorization, "Bearer test-key-not-real");
+    // P1-6：执行交给路由核，请求头用标准大小写 "Authorization"（HTTP 头不区分大小写，
+    // 桩里按实现原样记录，断言两种写法都认）。
+    assert.equal(seen.headers.Authorization || (seen.headers.Authorization || seen.headers.authorization), "Bearer test-key-not-real");
     assert.equal(seen.body.model, "glm-5.3-flash");
     assert.equal(r.provider, "zhipu");
     assert.equal(r.tier, "free");
@@ -55,7 +57,7 @@ try {
   });
 
   await t("探针可以指定 FlashX，而不是永远测 Flash", async () => {
-    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
     seen = null;
     const r = await probeProvider(env, "zhipu", "env:ZHIPU_MODEL_FALLBACK");
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -74,7 +76,7 @@ try {
       return new Response(JSON.stringify({ model: "glm-5.3-flashx", choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
-      const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4", ENVIRONMENT: "test", AI_ALLOW_THIRD_PARTY_GENERAL: "1" };
+      const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4", ENVIRONMENT: "test", AI_ALLOW_THIRD_PARTY_GENERAL: "1" };
       const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.equal(r.provider, "zhipu");
@@ -98,8 +100,8 @@ try {
     };
     try {
       const env = {
-        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
-        OPENROUTER_API_KEY: "or-key", OPENROUTER_MODEL: "google/gemma-4-31b-it:free",
+        ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        OPENROUTER_API_KEY: "or-key-0123456789012", OPENROUTER_MODEL: "google/gemma-4-31b-it:free",
         AI_ALLOW_THIRD_PARTY_GENERAL: "1"
       };
       const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
@@ -123,10 +125,10 @@ try {
     };
     try {
       const env = {
-        ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
-        GROQ_API_KEY: "g", GROQ_MODEL: "groq-test",
-        SILICONFLOW_API_KEY: "s", SILICONFLOW_MODEL: "sf-test", SILICONFLOW_API_BASE: "https://api.siliconflow.cn/v1",
-        OPENROUTER_API_KEY: "o", OPENROUTER_MODEL: "openrouter/free",
+        ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4",
+        GROQ_API_KEY: "groq-test-key-0123456789", GROQ_MODEL: "groq-test",
+        SILICONFLOW_API_KEY: "silicon-test-key-012345678901234567890", SILICONFLOW_MODEL: "sf-test", SILICONFLOW_API_BASE: "https://api.siliconflow.cn/v1",
+        OPENROUTER_API_KEY: "or-test-key-01234567890", OPENROUTER_MODEL: "openrouter/free",
         AI_ALLOW_THIRD_PARTY_GENERAL: "1"
       };
       const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
@@ -140,7 +142,7 @@ try {
   });
 
   await t("未开启第三方通用开关时，智谱不会参与路由", async () => {
-    const env = { ZHIPU_API_KEY: "k", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
+    const env = { ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_MODEL: "glm-5.3-flash", ZHIPU_MODEL_FALLBACK: "glm-5.3-flashx", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" };
     const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 10, archiveContext: false, json: false });
     assert.equal(r.ok, false);
     assert.equal((r.attempts || []).some((a) => a.provider === "zhipu"), false);
@@ -153,7 +155,7 @@ try {
   });
 
   await t("缺少模型名时明确返回 model_not_configured", async () => {
-    const r = await probeProvider({ ZHIPU_API_KEY: "k", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" }, "zhipu");
+    const r = await probeProvider({ ZHIPU_API_KEY: "zhipu-test-key-012345678901234567890", ZHIPU_API_BASE: "https://open.bigmodel.cn/api/paas/v4" }, "zhipu");
     assert.equal(r.ok, false);
     assert.equal(r.code, "model_not_configured");
   });
@@ -169,7 +171,7 @@ try {
     const r = await probeProvider(env, "radeon");
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(seen.url, "https://developer.amd.com.cn/radeon/api/v1/chat/completions");
-    assert.equal(seen.headers.authorization, "Bearer radeon-key-1234567890");
+    assert.equal((seen.headers.Authorization || seen.headers.authorization), "Bearer radeon-key-1234567890");
     assert.equal(seen.body.model, "DeepSeek-V4-Flash");
     const radeon = AI_MODEL_POOL.find((m) => m.provider === "radeon");
     assert.ok(radeon, "radeon 必须进入模型池");

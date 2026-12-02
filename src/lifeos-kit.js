@@ -7,20 +7,30 @@
 //   所有内部接口统一走 /api/kit/* 与 /m/api/kit/*，由 handleKit 分发。
 
 import { deckSearch } from "./deck-search.js";
+import { snapshotDocumentVersion, listDocumentVersions } from "./doc-version.js";
+// P1-1 新旧链路并行验证：上传大任务同时挂旧 ingest(pending) 与新 doc_ingest(queued)
+import { enqueueTask } from "./queue.js";
+// 2026-11-27：体检指标结构化事实层 + 自动归类（规则优先，判不出立即调模型，非夜间限定）
+import { ruleCategory, autoCategory, normalizeMetricKey, correctMetric, listMetrics } from "./health-metrics.js";
+// 2026-11-29：手机上传统一入口（相机/照片/文件 → OCR/文本 → md → 手动确认细分）
+import { createIntake, intakeStatus, intakeConfirm, intakeTypes, intakePreview, intakeReanalyze, intakeDiscard, saveUnifiedNote } from "./mobile-intake.js";
+import { analyzeVision, visionModelId } from "./vision-intake.js";
+import { triageProposals, bucketCounts, pickBatch, BUCKET_CN, BUCKET_ORDER } from "./triage.js";
 import {
   deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt
 } from "./document-meta.js";
-import { bjDateTime } from "./time.js";
+import { bjDateTime, utcMs } from "./time.js";
 import { beijingDate, healthTodaySummary, healthStatus } from "./health.js";
 import { exerciseToday, exerciseLog, exerciseYesterday } from "./exercise.js";
 import {
   todayReminders, completeReminder, undoReminder, cancelReminderByTitle,
   createReminder, parseReminder
 } from "./reminders.js";
-import { quoteOfDay, importQuotes } from "./quotes.js";
+import { quoteOfDay, importQuotes, extractQuotes } from "./quotes.js";
 import { syncRecallGaps, RECALL_EASE_ORDER, recallEaseRank } from "./recall-gaps.js";
 import { moneyCurve, relationCurve, timelineMonth } from "./timeline-analytics.js";
 import { buildRelationCandidates, relationsList, healthLifeCross } from "./cross-link.js";
+import { eventPersonHealth, decideEventPerson, rollbackSourceDocLinks, EP_BATCH_ID } from "./event-person.js";
 import { listRecentIdeas, latestObservation, reclassifyRecord, commitRecord, undoInboxRecord, recentRecords, extractFactFree, dateFromText, claimDateLabel } from "./records.js";
 import { latestSynthesis, buildDailySynthesis } from "./synthesis.js";
 import { confirmationsList, confirmationDecide, adoptLowRiskBatch, undoConfirmBatch, confirmationsStats, dismissDropProposals, purgeStructuralJunk, fixEventLabelLeak, eventDupReport, eventMergeDups, recycleJunkCard } from "./confirmations.js";
@@ -186,7 +196,7 @@ export async function dailyUpdate(env, body) {
   const text = s(body.text, 2000).trim();
   if (!docId || !text) return fail("doc_id_and_text_required");
   const d = await one(env,
-    "SELECT doc_id, content, source, created_at, created, recorded_at, logical_key " +
+    "SELECT doc_id, path, title, content, sha256, source, created_at, created, recorded_at, logical_key " +
     "FROM documents WHERE doc_id=? AND category='日常记录' AND COALESCE(deleted_at,'')=''", docId);
   if (!d) return fail("daily_not_found", 404);
 
@@ -203,6 +213,10 @@ export async function dailyUpdate(env, body) {
   const bytes = new TextEncoder().encode(content).length;
   const sha = await sha256Text(content);
   const now = nowIso();
+  // P0-3（2026-11-24）：编辑日常记录属于正文覆盖写入，改前留旧版完整快照（同 sha 自动跳过）。
+  await snapshotDocumentVersion(env,
+    { doc_id: d.doc_id, path: d.path, title: d.title, content: String(d.content || ""), sha256: d.sha256 },
+    { change_type: "update", change_reason: "编辑日常记录", changed_by: "kit/daily_update", source_ref: d.logical_key || d.doc_id });
   await run(env,
     "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
     "WHERE doc_id=?",
@@ -323,13 +337,20 @@ function buildTree(files) {
   return sort(root);
 }
 
+// 档案库目录树：只查渲染目录真正需要的列。
+// 以前这里还带 files 全量和 await archiveStats(env)（6 个 COUNT + 对 3500 万字正文做 SUM(LENGTH)），
+// 而手机端一个字段都不读——点开档案库要等它算完，这就是"卡几秒"的主因。
+// stats 有独立的 ?action=stats 接口，需要时单独取；corrected 改用一次 LEFT JOIN，不再逐行子查询。
 export async function archiveTree(env) {
   const rows = await all(env,
     "SELECT d.doc_id, d.path, d.title, d.category, LENGTH(d.content) AS chars, " +
     "COALESCE(d.updated_at,d.updated) AS updated, d.occurred_at, d.recorded_at, " +
     "COALESCE(d.canonical,0) AS canonical, d.layer, d.quality_state, " +
-    "(SELECT COUNT(*) FROM doc_corrections c WHERE c.doc_id=d.doc_id) AS corrected " +
-    "FROM documents d WHERE COALESCE(d.deleted_at,'')=''");
+    "COALESCE(c.n,0) AS corrected " +
+    "FROM documents d " +
+    "LEFT JOIN (SELECT doc_id, COUNT(*) AS n FROM doc_corrections GROUP BY doc_id) c " +
+    "ON c.doc_id=d.doc_id " +
+    "WHERE COALESCE(d.deleted_at,'')=''");
   const files = rows.map((r) => ({
     doc_id: r.doc_id, path: r.path, title: r.title, category: r.category,
     chars: Number(r.chars || 0), updated: r.updated,
@@ -337,7 +358,7 @@ export async function archiveTree(env) {
     canonical: !!r.canonical, layer: r.layer, quality_state: r.quality_state,
     corrected: Number(r.corrected || 0) > 0
   }));
-  return { ok: true, tree: buildTree(files), files, stats: await archiveStats(env) };
+  return { ok: true, tree: buildTree(files) };
 }
 
 export async function archiveDoc(env, docId) {
@@ -350,6 +371,9 @@ export async function archiveDoc(env, docId) {
   const corrections = await all(env,
     "SELECT id, old_text, new_text, edited_at FROM doc_corrections WHERE doc_id=? ORDER BY id", docId);
   const content = s(d.content || d.body_md || "", 4000000);
+  // P0-3：版本账本（轻量列，不含正文），手机端展示「历史版本」用。
+  let versionList = [];
+  try { versionList = await listDocumentVersions(env, docId); } catch { /* 未迁移时不阻断阅读 */ }
   return {
     ok: true,
     doc: {
@@ -363,6 +387,10 @@ export async function archiveDoc(env, docId) {
       ai_generated: isAiGenerated(d.title), content
     },
     corrections,
+    versions: versionList.slice(0, 10).map((v) => ({
+      version: v.version, change_type: v.change_type, change_reason: v.change_reason,
+      changed_by: v.changed_by, snapshot_at: v.snapshot_at, bytes: v.bytes, sha256: v.sha256
+    })),
     note: "原文一字不改；更正只追加留痕，旧字仍可展开。"
   };
 }
@@ -741,7 +769,7 @@ export async function correctionSave(env, body) {
   // 2026-11-19 实测：这里原来只往 doc_corrections 写一行，正文根本没改——
   // 用户改完再看还是旧内容，检索也还是旧内容。现在真正落盘，再留痕。
   const d = await one(env,
-    "SELECT doc_id, title, content, body_md FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
+    "SELECT doc_id, path, title, content, body_md, sha256 FROM documents WHERE doc_id=? AND COALESCE(deleted_at,'')=''", docId);
   if (!d) return fail("doc_not_found", 404);
   const content0 = String(d.content || d.body_md || "");
   // P1-B（2026-11-23）：正文入口统一为 content；body_md 只兜底读，不再双写。
@@ -752,6 +780,11 @@ export async function correctionSave(env, body) {
   const now = nowIso();
   const bytes = new TextEncoder().encode(content).length;
   const sha = await sha256Text(content);
+  // P0-3（2026-11-24）：用户更正属于「修改档案正文」，覆盖前先给旧版留完整快照。
+  // 失败降级：快照不阻断更正（更正更重要），返回体带 version_error 供面板提示。
+  const ver = await snapshotDocumentVersion(env,
+    { doc_id: d.doc_id, path: d.path, title: d.title, content: content0, sha256: d.sha256 },
+    { change_type: "correct", change_reason: "更正：" + oldText.slice(0, 60) + " → " + newText.slice(0, 60), changed_by: "kit/correct", source_ref: d.doc_id });
   await run(env,
     "UPDATE documents SET title=?, content=?, body_bytes=?, sha256=?, updated=?, updated_at=? " +
     "WHERE doc_id=?",
@@ -759,7 +792,7 @@ export async function correctionSave(env, body) {
   await run(env,
     "INSERT INTO doc_corrections (doc_id, old_text, new_text, edited_at) VALUES (?,?,?,?)",
     docId, oldText, newText, now);
-  return { ok: true, msg: "已更正并留痕，原话仍可查看" };
+  return { ok: true, msg: "已更正并留痕，原话仍可查看", version: ver.version || null, version_error: ver.error || null };
 }
 
 // ---------------------------------------------------------------- 一页小抄
@@ -884,11 +917,18 @@ export function isJunkProposalValue(value) {
   return /^(男|女|我|你|他|她|它|对方|本人|男声|女声|不知道|无|有|是|否|对|嗯|啊|的|了)$/.test(v);
 }
 
-export async function proposalsList(env) {
+export async function proposalsList(env, opts = {}) {
   // P1 分级呈现：一批只推 10 条（原 40 条把确认卡淹没），按 tier 分组——
   //   high = 预检 adopt 高分；mid = 未预检；low = 预检 doubt/低分。
+  // P1-4 六类分档（triage，纯规则零模型）：accepted / needs_confirm / duplicate /
+  //   insufficient / conflict / ignorable。只加视图，绝不改 status——
+  //   确认权只在人（红线第 1 条），任何分档都不自动转正。
+  // 分批（Owner 口径）：默认一批 5 条，offset 翻页；批次取 needs_confirm+accepted
+  //   两档（值得看的），其余档在计数里报出来，不淹没当前批。
   // 排序：high → mid → low，组内按分数/来源。垃圾候选（"男/女/我/对方"）先批量标
   // dismissed 留痕（不是删除），不再占用他的注意力。
+  const batchSize = Math.max(1, Math.min(20, Number(opts.size) || 5));
+  const batchOffset = Math.max(0, Number(opts.offset) || 0);
   try {
     const junk = await all(env, "SELECT id, value FROM pinned_proposal WHERE status='pending' LIMIT 2000");
     for (const j of (junk || [])) {
@@ -898,37 +938,68 @@ export async function proposalsList(env) {
     }
   } catch { /* 清理失败不影响主列表读取 */ }
 
-  const pending = await all(env,
+  // P1-4：全量拉取（上限 650 覆盖现有积压），六类分档后按桶取批。
+  // SQL 只按预检分数排；重复/冲突等桶间语义在 triageProposals 里判。
+  const rowsAll = await all(env,
     "SELECT id, fact_key, value, evidence_json, sources, created_at, audit_json FROM pinned_proposal " +
     "WHERE status='pending' " +
-    "ORDER BY COALESCE(CAST(json_extract(audit_json, '$.score') AS INTEGER), -1) DESC, sources DESC, id DESC LIMIT 10");
+    "ORDER BY COALESCE(CAST(json_extract(audit_json, '$.score') AS INTEGER), -1) DESC, sources DESC, id DESC LIMIT 650");
   const audited = await one(env,
     "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending' AND audit_json IS NOT NULL");
   const total = await one(env, "SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'");
+
+  // 当前小抄现值（供 duplicate/conflict 桶判定）
+  let factsForTriage = [];
+  try {
+    factsForTriage = await all(env, "SELECT fact_key, value FROM pinned_facts WHERE active=1 LIMIT 2000");
+  } catch { /* 表不可用时降级为无对照 */ }
+
+  const mapped = rowsAll.map((p) => {
+    let audit = null;
+    try {
+      const a = JSON.parse(String(p.audit_json || "null"));
+      if (a && a.verdict) audit = {
+        verdict: String(a.verdict), score: Number(a.score) || 0,
+        why: String(a.why || "").slice(0, 40), at: String(a.at || "")
+      };
+    } catch { /* 脏数据不影响候选本体 */ }
+    const score = audit ? audit.score : -1;
+    const tier = !audit ? "mid" : (audit.verdict === "adopt" && score >= 60) ? "high" : "low";
+    return {
+      id: p.id, fact_key: dedupFactKey(p.fact_key), value: p.value, sources: Number(p.sources || 0),
+      evidence: proposalEvidence(p.evidence_json),
+      audit, tier
+    };
+  });
+  // 六类分档（纯函数，不写库）
+  const triagedAll = triageProposals(mapped, factsForTriage);
+  const counts = bucketCounts(triagedAll);
+  // 审核批：六桶全排（needs_confirm → accepted → conflict → duplicate →
+  //   insufficient → ignorable）。全部进批才吃得空积压：duplicate/ignorable 的
+  //   出路是勾选后「批量不用」（decide-batch 只改状态可回滚），不能藏起来。
+  let batch = [];
+  const batchBuckets = BUCKET_ORDER;
+  for (const b of batchBuckets) {
+    const { items } = pickBatch(triagedAll, b, batchOffset, batchSize);
+    batch = batch.concat(items);
+    if (batch.length >= batchSize) { batch = batch.slice(0, batchSize); break; }
+  }
+  // 桶内剩余（本桶还没看过的），给"下一批"进度感知
+  const remaining = triagedAll.filter((t) =>
+    batchBuckets.includes(t.bucket) && !batch.some((b) => b.id === t.id)).length;
+
   return {
     ok: true,
     audit_done: Number((audited && audited.n) || 0),
     audit_total: Number((total && total.n) || 0),
-    tier_note: "high=预检建议采纳 / mid=待预检 / low=预检存疑；一批只推10条，其余折叠",
-    proposals: pending.map((p) => {
-      let audit = null;
-      try {
-        const a = JSON.parse(String(p.audit_json || "null"));
-        if (a && a.verdict) audit = {
-          verdict: String(a.verdict), score: Number(a.score) || 0,
-          why: String(a.why || "").slice(0, 40), at: String(a.at || "")
-        };
-      } catch { /* 脏数据不影响候选本体 */ }
-      const score = audit ? audit.score : -1;
-      const tier = !audit ? "mid" : (audit.verdict === "adopt" && score >= 60) ? "high" : "low";
-      return {
-        id: p.id, fact_key: dedupFactKey(p.fact_key), value: p.value, sources: Number(p.sources || 0),
-        evidence: proposalEvidence(p.evidence_json),
-        audit, tier
-      };
-    })
+    tier_note: "high=预检建议采纳 / mid=待预检 / low=预检存疑；P1-4 六类分档只产生视图，绝不自动转正",
+    buckets: counts,
+    batch: { offset: batchOffset, size: batchSize, remaining_after: remaining },
+    proposals: batch.map((t) => Object.assign(t, { bucket_cn: BUCKET_CN[t.bucket] || t.bucket }))
   };
 }
+
+// ---------------------------------------------------------------- P1-4 候选审核（分档器在 triage.js，import 在文件顶部）
 
 export async function proposalDecide(env, body) {
   const id = Number(body.id);
@@ -1147,12 +1218,25 @@ export async function eventDecide(env, body) {
 // 运行时拼核心背景，替代写死在源码里的 IMPORTANT_FACTS（会过期）
 export async function pinnedPrefix(env) {
   try {
-    const rows = await all(env, "SELECT fact_key, value FROM pinned_facts WHERE active=1 ORDER BY confirmed_at");
+    // 2026-11-27：AI 推断的事实默认生效，但必须和「用户亲手确认的」分开标注——
+    // 整表注入时一句话笼统说成"用户确认过"，会让模型把推断当硬事实、跨主体填空。
+    const rows = await all(env, "SELECT fact_key, value, source FROM pinned_facts WHERE active=1 ORDER BY confirmed_at");
     if (!rows.length) return "";
-    return [
-      "【核心背景】你正在为用户服务。以下是用户本人确认过的事实，问到它们时优先级最高：",
-      ...rows.map((r) => "- " + r.fact_key + "：" + r.value),
-      "",
+    const inferred = (r) => /ai_inferred|ai_proposal/.test(String(r.source || ""));
+    const confirmed = rows.filter((r) => !inferred(r));
+    const auto = rows.filter(inferred);
+    const lines = ["【核心背景】你正在为用户服务。以下是他的一页小抄，问到时优先级最高："];
+    if (confirmed.length) {
+      lines.push("【他本人确认过的】");
+      confirmed.forEach((r) => lines.push("- " + r.fact_key + "：" + r.value));
+    }
+    if (auto.length) {
+      lines.push("【由档案推断的｜他随时会改，别当成他亲口确认】");
+      auto.forEach((r) => lines.push("- " + r.fact_key + "：" + r.value));
+    }
+    lines.push("");
+    lines.push("两类都可以直接回答；但【由档案推断的】若与他本人确认的或检索原文冲突，以原文和他确认的为准，并说明这是从档案推断的。");
+    return lines.concat([
       "如果用户问及这些事实，直接回答，不要说「档案里没有记录」。",
       "【优先级】用户问到上面**同一个人、同一件事**时，以这些事实为准，高于检索片段。",
       // 下面这段边界是必须的，不是客套。
@@ -1168,7 +1252,7 @@ export async function pinnedPrefix(env) {
       "  - 小抄没有、检索片段里有：按片段回答，并注明来源文件名。",
       "  - 小抄没有、片段里也没有：直说「档案里没有记录」。",
       "    宁可说不知道，也不能张冠李戴——答错人物关系比答不出来伤害大得多。"
-    ].join("\n");
+    ]).join("\n");
   } catch { return ""; }
 }
 
@@ -1634,20 +1718,150 @@ async function docsOf(env, category, limit = 3) {
     "ORDER BY canonical DESC, LENGTH(content) DESC LIMIT " + Number(limit), category);
 }
 
+// ---------------------------------------------------------------- 本周对照卡
+// 2026-11-26 重写（Owner 判旧词频卡"提供不了任何有效信息"）。旧卡的三个病，
+// 全部有生产数据实锤，新卡逐条对着防：
+//  · 旧卡标题"本周"、实际读全部历史（LIMIT 500 无时间过滤，实测"近 348 条"=全库）
+//    → 新卡每个查询都带 7 天窗口，窗口口径写进 evidence；
+//  · 旧卡把 AI 的回复也数进"你的高频词"（348 条里 135 条是 assistant）
+//    → 新卡只数 role='user'；
+//  · 纯计数没有信息量，对比才有 → 三段：身体（本周 vs 上周）、口述账本、拍板欠账。
+// 红线：全部 SQL/JS 直算 0 token；上周样本不足就不做比值（实测上周 6 条 vs 本周
+// 177 条这种空窗期，比值毫无意义）；变化不过阈值就明说"都在日常波动内"，
+// 不硬凑；缺数据的天数如实标注，不假装完整。
+const WEEK_SECONDS = 7 * 86400;
+
+function weekWindowSql(col, tzShift) {
+  // 返回 [w0 表达式, w1 表达式]：近 7 天 / 前 7 天。tzShift 为 "+8 hours," 或 ""。
+  const t = tzShift ? "'" + tzShift + "'," : "";
+  const base = "datetime('now'," + t + "'-7 day')";
+  const base14 = "datetime('now'," + t + "'-14 day')";
+  return [
+    "SUM(CASE WHEN " + col + " >= " + base + " THEN 1 ELSE 0 END)",
+    "SUM(CASE WHEN " + col + " >= " + base14 + " AND " + col + " < " + base + " THEN 1 ELSE 0 END)"
+  ];
+}
+
 async function cardWeekly(env) {
-  const logs = await chatTexts(env);
-  const freq = new Map();
-  for (const t of logs) {
-    for (const w of ["累", "烦", "忙", "钱", "想", "没意思", "开心", "焦虑"]) {
-      if (t.indexOf(w) >= 0) freq.set(w, (freq.get(w) || 0) + 1);
+  const lines = [];
+
+  // —— 身体：四个指标挑「变化最大且过阈值」的一条报 ——
+  // date 是北京时间日历日（健康上报按北京日切），窗口用 +8 hours 对齐；
+  // AVG 自动忽略 NULL，所以"几天有数"必须单独数出来，否则缺 2 天的均值会被当成整周。
+  const hb = await all(env,
+    "SELECT CASE WHEN date >= date('now','+8 hours','-6 day') THEN 0 " +
+    "            WHEN date >= date('now','+8 hours','-13 day') THEN 1 END wk, " +
+    "SUM(CASE WHEN steps IS NOT NULL THEN 1 ELSE 0 END) steps_d, ROUND(AVG(steps)) steps, " +
+    "SUM(CASE WHEN sleep_total_min IS NOT NULL THEN 1 ELSE 0 END) sleep_d, ROUND(AVG(sleep_total_min)) sleep, " +
+    "SUM(CASE WHEN resting_hr IS NOT NULL THEN 1 ELSE 0 END) rhr_d, ROUND(AVG(resting_hr)) rhr, " +
+    "SUM(CASE WHEN hrv_ms IS NOT NULL THEN 1 ELSE 0 END) hrv_d, ROUND(AVG(hrv_ms)) hrv " +
+    "FROM health_daily WHERE date >= date('now','+8 hours','-13 day') GROUP BY wk");
+  const b0 = hb.find((r) => r.wk === 0), b1 = hb.find((r) => r.wk === 1);
+  // big：够不够"值得报"的门槛；delta：括号里的差值怎么说人话。
+  // 排名一律用相对变化 |x-a|/a——这是唯一能跨步数/睡眠/心率/HRV 比较的量；
+  // 展示却用各自的自然单位（睡眠说"少 32 分钟"比"-7%"直观），两件事分开。
+  const METRICS = [
+    { label: "日均步数", d: "steps_d", v: "steps", minDays: 4,
+      big: (a, x) => a > 0 && Math.abs(x - a) / a >= 0.2,
+      fmt: (x) => Math.round(x).toLocaleString("en-US") + " 步",
+      delta: (a, x) => Math.round((x - a) / a * 100) + "%" },
+    { label: "平均睡眠", d: "sleep_d", v: "sleep", minDays: 4,
+      big: (a, x) => Math.abs(x - a) >= 30,
+      fmt: (x) => Math.floor(x / 60) + " 小时 " + (Math.round(x) % 60) + " 分",
+      delta: (a, x) => (x > a ? "多 " : "少 ") + Math.abs(Math.round(x - a)) + " 分钟" },
+    { label: "静息心率", d: "rhr_d", v: "rhr", minDays: 4,
+      big: (a, x) => Math.abs(x - a) >= 3,
+      fmt: (x) => Math.round(x) + " bpm",
+      delta: (a, x) => (x > a ? "升 " : "降 ") + Math.abs(Math.round(x - a)) + " 点" },
+    { label: "HRV", d: "hrv_d", v: "hrv", minDays: 4,
+      big: (a, x) => a > 0 && Math.abs(x - a) / a >= 0.1,
+      fmt: (x) => Math.round(x) + " ms",
+      delta: (a, x) => Math.round((x - a) / a * 100) + "%" },
+  ];
+  let best = null;
+  for (const m of METRICS) {
+    if (!b0 || !b1) continue;
+    const n0 = Number(b0[m.d] || 0), n1 = Number(b1[m.d] || 0);
+    const v0 = b0[m.v], v1 = b1[m.v];
+    if (v0 == null || v1 == null) continue;
+    if (n0 < m.minDays || n1 < m.minDays) continue;   // 基线不足，不碰比值
+    if (!m.big(v1, v0)) continue;                    // 没过阈值，不小题大做
+    const score = v1 > 0 ? Math.abs(v0 - v1) / v1 : 0;
+    if (!best || score > best.score) {
+      best = { score, m, n0, v0, v1,
+        text: "身体 · " + m.label + "这周 " + m.fmt(v0) + "，上周 " + m.fmt(v1) +
+          "（" + m.delta(v1, v0) + "）。本周 " + n0 + " 天有数。" };
     }
   }
-  const top = topN(freq, 3).map(([w, n]) => w + " " + n + " 次").join("、") || "暂无高频词";
+  lines.push(best ? best.text : "身体 · 步数/睡眠/心率/HRV 和上周比都在日常波动内，没什么可报的。");
+
+  // —— 口述账本：本周存了几段，上周几段（user 消息 = 回忆/记一笔的原料）——
+  // created_at 存的是 UTC datetime，滚动 7 天窗口直接按 UTC 比较才是精确 7×24h，
+  // 不加 +8（加了会把窗口偏 8 小时）。只有 health_daily.date 是北京日历日才需 +8。
+  const [cw0, cw1] = weekWindowSql("created_at", "");
+  const cb = await one(env,
+    "SELECT " + cw0 + " w0, " + cw1 + " w1 FROM chat_logs WHERE role='user'");
+  const u0 = Number((cb && cb.w0) || 0), u1 = Number((cb && cb.w1) || 0);
+  // 口径诚实：chat_logs 的 user 消息是"你往输入框打了多少条"（记一笔/提问/闲聊都算），
+  // 不等于"存进档案多少段"——回忆模式的文字走 memoir/say 直接进 documents，不落这张表。
+  // 所以这里只报输入条数，不吹成"存档量"；也不做倍数对比（受"是否刚开始用"影响太大）。
+  if (u0 === 0) {
+    lines.push("记录 · 这 7 天没往输入框写过东西。打开「回忆」说一段，或随手记一笔都行。");
+  } else {
+    lines.push("记录 · 这 7 天输入 " + u0 + " 条（记一笔 / 提问都算），上周 " + u1 + " 条。");
+  }
+
+  // —— 拍板欠账：确认卡是"AI 出候选、你点头才算数"的账，欠几条必须让你知道 ——
+  // decided_at 是 UTC datetime，窗口不加 +8。
+  const cc = await one(env,
+    "SELECT SUM(status='pending') pend, " +
+    "SUM(CASE WHEN decided_at >= datetime('now','-7 day') THEN 1 ELSE 0 END) done7 " +
+    "FROM confirm_cards");
+  const pend = Number((cc && cc.pend) || 0), done7 = Number((cc && cc.done7) || 0);
+  if (pend > 0) lines.push("拍板 · 本周确认了 " + done7 + " 张候选卡，还有 " + pend + " 张等你点头（今天页「确认」区）。");
+  else if (done7 > 0) lines.push("拍板 · 本周确认了 " + done7 + " 张候选卡，没有欠账。");
+
+  // —— 词频降级成附注：只数本周、只数你的话；本周不足 10 条就不数 ——
+  let topWords = [];
+  if (u0 >= 10) {
+    const rows = await all(env,
+      "SELECT content FROM chat_logs WHERE role='user' AND created_at >= datetime('now','-7 day') LIMIT 500");
+    const freq = new Map();
+    for (const r of rows) {
+      const t = String(r.content || "");
+      for (const w of ["累", "烦", "忙", "钱", "想", "没意思", "开心", "焦虑"]) {
+        if (t.indexOf(w) >= 0) freq.set(w, (freq.get(w) || 0) + 1);
+      }
+    }
+    topWords = topN(freq, 3).filter(([, n]) => n >= 2);
+    if (topWords.length) lines.push("附注 · 这 7 天你的话里：" + topWords.map(([w, n]) => w + " " + n + " 次").join("、") + "。（只数了你的，AI 回声不算）");
+  }
+
+  // 结构化数据：前端精美卡片的数据源；旧版前端/旧测试仍读 body 纯文本，两边都活着。
+  // 环比方向语义：steps/HRV 降是中性偏负、睡眠少是负、静息心率升是负——
+  // 不做健康评判（铁律：不主动健康轰炸），颜色只表达"变化幅度感知"，负向红/正向绿仅用于步数。
+  const data = {
+    headline: best ? {
+      key: best.m.d.replace('_d', ''),
+      label: best.m.label,
+      now: best.m.fmt(best.v0),
+      prev: best.m.fmt(best.v1),
+      delta: best.m.delta(best.v1, best.v0),
+      // 步数/HRV/睡眠：降=红；静息心率：升=红
+      bad: best.m.d === "rhr_d" ? best.v0 > best.v1 : best.v0 < best.v1,
+      days: best.n0
+    } : null,
+    flat: !best,
+    record: { now: u0, prev: u1 },
+    confirm: { done: done7, pending: pend },
+    words: topWords.map(([w, n]) => ({ w, n }))
+  };
+
   return {
-    title: "本周洞察 · 一条", body:
-      "近 " + logs.length + " 条记录里出现最多的是：" + top + "。\n" +
-      "这是数出来的，不是 AI 的解读。如果某个词让你意外，可以点开档案库翻原文核对。",
-    evidence: "chat_logs"
+    title: "本周对照 · 近 7 天",
+    body: lines.join("\n"),
+    evidence: "health_daily + chat_logs(role=user) + confirm_cards · 近 7 天窗口",
+    data
   };
 }
 
@@ -1681,8 +1895,8 @@ export async function insightGenerate(env, kind) {
     try {
       const c = await fn(env);
       await run(env,
-        "INSERT INTO insight_cards (kind, title, body, evidence, created_at) VALUES (?,?,?,?,?)",
-        k, c.title, c.body, c.evidence || "", nowIso());
+        "INSERT INTO insight_cards (kind, title, body, evidence, data_json, created_at) VALUES (?,?,?,?,?,?)",
+        k, c.title, c.body, c.evidence || "", c.data ? JSON.stringify(c.data) : null, nowIso());
       out.push({ kind: k, title: c.title });
     } catch (e) { out.push({ kind: k, error: String(e).slice(0, 120) }); }
   }
@@ -1704,11 +1918,19 @@ export async function tryInsightAnswer(env, question) {
   // 明确的“提醒我…”先归待办；不要被“提醒我”这个洞察关键词抢走。
   if (parseReminder(q).matched) return null;
   if (!/建议|怎么办|该不该|帮我分析|怎么看|给我点|复盘|洞察|注意什么/.test(q)) return null;
-  // 洞察只剩两类：身体/精力走 health，其它复盘/建议走 weekly。
-  const kind = /身体|累|睡|精力|健康|状态|作息/.test(q) ? "health" : "weekly";
+  // 身体/精力走 health；复盘/建议优先读模型叙事回顾（weekly_recap），
+  // 没有叙事卡时退回纯 SQL 的本周对照卡（weekly）。
+  let kind = /身体|累|睡|精力|健康|状态|作息/.test(q) ? "health" : "weekly_recap";
   try {
-    const c = await one(env,
+    let c = await one(env,
       "SELECT title, body, evidence FROM insight_cards WHERE kind=? ORDER BY id DESC LIMIT 1", kind);
+    if (!c && kind === "weekly_recap") {
+      // 退回对照卡也只认新式（旧词频卡已判无效，不能拿来当复盘结论）
+      c = await one(env,
+        "SELECT title, body, evidence FROM insight_cards WHERE kind='weekly' " +
+        "AND evidence LIKE '%近 7 天窗口%' ORDER BY id DESC LIMIT 1");
+      if (c) kind = "weekly";
+    }
     if (!c) return null;
     return {
       ok: true, type: "query",
@@ -1732,25 +1954,34 @@ export const MASKS = {
 // ---------------------------------------------------------------- 每周洞察 / 反馈 / 后台执行器
 // 一周最多一条；用户回「别烦我」后 30 天不再主动生成（避免变成骚扰）。
 export async function weeklyEnsure(env) {
+  // 时间解析必须走 utcMs：卡片 created_at 有两种格式（lifeos-kit 写 "…-… …:…:…"、
+  // daily-batch 写 ISO 带 Z）。以前手工拼 "T"+"Z" 遇到带 Z 的值变成 "…ZZ" →
+  // Date.parse=NaN → 7 天保护整个失效，实测生产库每天插一张新卡（2026-11-26 修复）。
+  // 降频/保护都只认新式对照卡（evidence 带"近 7 天窗口"）：
+  //   · 旧词频卡上点过的「别烦我」不该压制全新的对照卡——那是对旧设计的不满，
+  //     不是对新设计。否则升级后 30 天内新卡一张都出不来（实测生产最新 stop 是旧卡）。
+  //   · 同理 7 天保护也只认新卡，否则旧卡把新卡顶到自然过期。
+  const NEW = "evidence LIKE '%近 7 天窗口%'";
   const stop = await one(env,
-    "SELECT created_at FROM insight_cards WHERE feedback='stop' ORDER BY id DESC LIMIT 1");
-  if (stop && stop.created_at) {
-    const t = Date.parse(String(stop.created_at).replace(" ", "T") + "Z");
-    if (Number.isFinite(t) && Date.now() - t < 30 * 86400000) return { ok: true, skipped: "user_stopped" };
-  }
+    "SELECT created_at FROM insight_cards WHERE feedback='stop' AND " + NEW + " ORDER BY id DESC LIMIT 1");
+  const stopT = stop && utcMs(stop.created_at);
+  if (stopT != null && Date.now() - stopT < 30 * 86400000) return { ok: true, skipped: "user_stopped" };
   const last = await one(env,
-    "SELECT created_at FROM insight_cards WHERE kind='weekly' ORDER BY id DESC LIMIT 1");
-  if (last && last.created_at) {
-    const t = Date.parse(String(last.created_at).replace(" ", "T") + "Z");
-    if (Number.isFinite(t) && Date.now() - t < 7 * 86400000) return { ok: true, skipped: "within_week" };
-  }
+    "SELECT created_at FROM insight_cards WHERE kind='weekly' AND " + NEW + " ORDER BY id DESC LIMIT 1");
+  const lastT = last && utcMs(last.created_at);
+  if (lastT != null && Date.now() - lastT < 7 * 86400000) return { ok: true, skipped: "within_week" };
   return await insightGenerate(env, "weekly");
 }
 
 export async function weeklyLatest(env) {
   const c = await one(env,
-    "SELECT id, title, body, evidence, feedback, created_at FROM insight_cards " +
-    "WHERE kind='weekly' ORDER BY id DESC LIMIT 1");
+    "SELECT id, title, body, evidence, feedback, data_json, created_at FROM insight_cards " +
+    "WHERE kind='weekly' AND evidence LIKE '%近 7 天窗口%' ORDER BY id DESC LIMIT 1");
+  // 只认新式对照卡：升级前那种旧词频卡就算没过期也一律不再弹（Owner 判定无效）。
+  // 新卡要等 cron 里 weeklyEnsure 生成——最迟 10 分钟，弹出来的第一张就是新卡。
+  if (c && c.data_json) {
+    try { c.data = JSON.parse(c.data_json); } catch { c.data = null; }
+  }
   return { ok: true, card: c || null };
 }
 
@@ -1859,7 +2090,16 @@ export async function factIndexList(env) {
 export async function uploadIntake(env, body) {
   const content = s(body.content, 1600000);
   const path = s(body.path, 500).trim();
-  const category = s(body.category, 60).trim() || "uncategorized";
+  // 2026-11-27：默认自动归类。规则命中零成本；判不出立即调模型（白天也用额度，非 drain），
+  // 不阻塞主流程——模型失败由 autoCategory 自己回落 uncategorized。显式传入的合法分类仍尊重。
+  const supplied = s(body.category, 60).trim();
+  let category = supplied && supplied !== "uncategorized" && supplied !== "auto" ? supplied : "";
+  let categorySource = supplied ? "caller" : "";
+  if (!category) {
+    const ac = await autoCategory(env, path, content);
+    category = ac.category;
+    categorySource = ac.source;
+  }
   if (!path || !content.trim()) return fail("path_and_content_required");
   const bytes = new TextEncoder().encode(content).length;
   if (bytes > 1536 * 1024) return fail("payload_too_large", 413, { bytes, limit: 1536 * 1024 });
@@ -1901,6 +2141,7 @@ export async function uploadIntake(env, body) {
   // 大活不当场干：挂一张云端任务卡，免费额度/本地打工脚本来领
   const big = body.big_task === true || bytes > 200 * 1024 || /audio|录音|转写/i.test(s(body.source_kind, 60));
   let taskId = null;
+  let queueTaskId = null;
   if (big) {
     const r = await run(env,
       "INSERT INTO system_tasks (type, level, title, description, status, payload) " +
@@ -1909,9 +2150,39 @@ export async function uploadIntake(env, body) {
       "上传后由后台领取：切片 / 转写 / 抽时间 / 归目录。原文已入库，可直接在档案库翻看。",
       JSON.stringify({ doc_id: docId, path, category, bytes }));
     taskId = r && r.meta && r.meta.last_row_id ? r.meta.last_row_id : null;
+    // P1-1 并行验证（2026-11-24）：同一份活儿再挂一条 Queue 任务（doc_ingest，
+    // status='queued'）。旧链路 cron 领 pending、消费者领 queued，互不抢活；
+    // 两边 result 都是规则整理结果，可直接对比一致性，验证通过后再切换。
+    // 失败绝不影响上传主流程——enqueueTask 内部全部有兜底（无绑定退回/日封顶拒入）。
+    try {
+      const q = await enqueueTask(env, {
+        task_type: "doc_ingest", level: "yellow", priority: 3,
+        title: "[队列] 处理新档案：" + title,
+        description: "P1-1 新旧并行验证：与旧 ingest 任务同参对照。",
+        payload: { doc_id: docId, path, category, bytes }
+      });
+      if (q && q.ok) queueTaskId = q.task_id;
+    } catch { /* 队列不可用不影响上传 */ }
   }
+
+  // 体检报告：上传即挂指标抽取（不是夜间限定）。Queue 秒级消费，handler 内立即调模型抽指标。
+  // 只认「体检」分类或文件名带体检报告——Owner 自己转 md 且文件名带字样，规则必命中。
+  let metricTaskId = null;
+  if (/体检/.test(category) || /体检报告|体检/.test(path)) {
+    try {
+      const mt = await enqueueTask(env, {
+        task_type: "metric_extract", level: "green", priority: 2,
+        title: "抽取体检指标：" + title,
+        description: "上传即处理：模型抽指标 → 归一 → 写 health_metrics，代码算数值。",
+        payload: { doc_id: docId, path, category, title }
+      });
+      if (mt && mt.ok) metricTaskId = mt.task_id;
+    } catch { /* 不影响上传 */ }
+  }
+
   return { ok: true, doc_id: docId, bytes, occurred_at: occurred, recorded_at: recorded,
-    task_id: taskId, big_task: !!big,
+    task_id: taskId, queue_task_id: queueTaskId, metric_task_id: metricTaskId, big_task: !!big,
+    category, category_source: categorySource,
     meta: { logical_key: meta.logical_key, layer: meta.layer, authority: meta.authority,
       canonical: !!meta.canonical, quality_state: meta.quality_state, batch_id: meta.batch_id } };
 }
@@ -1925,8 +2196,8 @@ export async function bigTasks(env) {
   return { ok: true, tasks: rows, by_status: byStatus };
 }
 
-// ---------------------------------------------------------------- 口述回忆录原版（2026-11-22）
-// Owner 定的产品口径：手机端「回忆模式」里输入的每段经历**逐字**追加进一份云端原版档案
+// ---------------------------------------------------------------- 口述回忆录原版（2026-11-22，2026-11-25 分册版）
+// Owner 定的产品口径：手机端「回忆模式」里输入的每段经历**逐字**追加进云端原版档案
 // （lifeos 口述回忆录.md），这份文件是一切衍生物（时间线、画像、事件候选）的源头。
 // 红线与全库一致：
 //   · 原文不可被系统/AI 改写——只做追加，绝不做润色、归纳、重排；AI 抽取走既有
@@ -1934,83 +2205,151 @@ export async function bigTasks(env) {
 //   · canonical=1 + quality_state=verified：他自己口述的一手叙事，天然有检索资格，
 //     并让夜间摘要池（排除账单/微信/system_status/manual）自动把它消化衍生；
 //   · 并发保护用 CAS：读旧内容 → UPDATE ... WHERE content=旧值；失败就重读重试。
-const MEMOIR_ORAL_PATH = "本地库/回忆录/lifeos 口述回忆录.md";
+// 2026-11-25 分册：单册写满自动开下一册（第一册沿用老路径，兼容存量数据）。
+//   · 段号改为显式计数（header 里的「累计段数」），不再靠正则数正文——
+//     用户正文里写「[口述·…·第N段]」这类字样也不会让段号错乱；
+//   · 每册 logical_key 带册号，避免建新册时把旧册 canonical 归档掉；
+//   · 读取按册返回，查看界面分册切换，不再有 60 万字符静默截断。
+const MEMOIR_BASE_PATH = "本地库/回忆录/lifeos 口述回忆录.md";   // 第 1 册（沿用旧路径，兼容存量）
 const MEMOIR_ORAL_LOGICAL = "memoir|oral|original";
-const MEMOIR_ORAL_CAP = 1400 * 1024; // 与上传入口 1.4MB 正文上限同口径，防无限膨胀
+const MEMOIR_VOL_CAP = 500 * 1024;   // 单册正文上限（字符）：远低于读取/显示的 60 万，留足余量
+const MEMOIR_SEG_MAX = 8000;         // 单段字数上限
 
-function memoirHeader(nseg, chars) {
-  return "# lifeos 口述回忆录（原版）\n\n" +
+function memoirPath(vol) {
+  return vol <= 1 ? MEMOIR_BASE_PATH : "本地库/回忆录/lifeos 口述回忆录-" + vol + ".md";
+}
+function memoirLogical(vol) {
+  return vol <= 1 ? MEMOIR_ORAL_LOGICAL : MEMOIR_ORAL_LOGICAL + "|v" + vol;
+}
+function memoirTitle(vol) {
+  return vol <= 1 ? "lifeos 口述回忆录.md" : "lifeos 口述回忆录(" + vol + ").md";
+}
+// 段号/字数显式计数写进 header 的固定行，重建时整体刷新。
+// 只从我们自己生成的这两行解析，不扫描正文——正文里出现相似字样也不会污染计数。
+const MEMOIR_META_SEGS = /累计段数：(\d+)/;
+const MEMOIR_META_CHARS = /正文字数：(\d+)/;
+function memoirHeader(vol, segs, chars) {
+  return "# lifeos 口述回忆录（原版） · 第 " + vol + " 册\n\n" +
     "> 本文件由 LifeOS「回忆模式」逐字累积：你输入的每段经历原样保存在这里，永不改写。\n" +
     "> 时间线、画像、事件等一切衍生内容都从这份原版消化而来（AI 只出候选，你确认才生效）。\n" +
-    "> 共 " + nseg + " 段 · 正文 " + chars + " 字。最后更新：由每次追加时刷新。\n\n---\n\n";
+    "> 第 " + vol + " 册 · 累计段数：" + segs + " · 正文字数：" + chars + "。\n\n---\n\n";
 }
-
+function readMemoirMeta(content) {
+  const c = String(content || "");
+  const sm = c.match(MEMOIR_META_SEGS), cm = c.match(MEMOIR_META_CHARS);
+  return { segs: sm ? Number(sm[1]) : null, chars: cm ? Number(cm[1]) : null };
+}
 const MEMOIR_SPLIT = "\n\n---\n\n";
 function memoirBody(content) {
   const c = String(content || "");
   const i = c.indexOf(MEMOIR_SPLIT);
   return i < 0 ? c : c.slice(i + MEMOIR_SPLIT.length);
 }
+// 段间分隔也计入字数（口径与旧版一致，回执不会因分册突然变小）。
 function memoirBodyChars(content) {
-  return memoirBody(content).replace(/\[口述·[^\]]+\]\n/g, "").trim().length;
+  return memoirBody(content).trim().length;
 }
-
-// 统计"你按顺序说的话"里已经有多少段（[口述·日期 时间·第N段] 标头）。
+// 正文里的段标头只用于展示着色；段号来源已改为 header 显式计数。
+// 保留此函数供既有工具/测试核对展示段数，但不再作为写入时的计数依据。
 function parseMemoirSegments(content) {
   const body = memoirBody(content);
   const out = [];
   const re = /\[口述·(\d{4}-\d{2}-\d{2} \d{2}:\d{2})·第(\d+)段\]\n([\s\S]*?)(?=\n\n\[口述·|$)/g;
   let m;
-  while ((m = re.exec(body)) !== null) {
-    out.push({ at: m[1], n: Number(m[2]), text: m[3].trim() });
+  while ((m = re.exec(body)) !== null) out.push({ at: m[1], n: Number(m[2]), text: m[3].trim() });
+  return out;
+}
+async function loadVolume(env, vol) {
+  return one(env, "SELECT doc_id, content, updated_at FROM documents WHERE path=?1 AND COALESCE(deleted_at,'')=''", memoirPath(vol));
+}
+// 探测已存在的最大册号（用于读取册列表；从 1 往上找，遇空洞跳过最多 3 层）。
+async function listVolumes(env) {
+  const out = [];
+  for (let v = 1; v <= 200; v++) {
+    const row = await loadVolume(env, v);
+    if (row && row.content) {
+      const meta = readMemoirMeta(row.content);
+      out.push({ vol: v, doc_id: row.doc_id, content: row.content, updated_at: row.updated_at,
+        // 段号只能来自 header（正文里的伪标头不可信），缺失则退回正则数一遍
+        segs: meta.segs == null ? parseMemoirSegments(row.content).length : meta.segs,
+        // 字数一律按正文实际长度算：header 里的数字只是展示，
+        // 一旦因并发/手工编辑过期，用它会误判"还没满"而写爆单册
+        chars: memoirBodyChars(row.content) });
+    } else if (!out.length) {
+      // 一册都没有：不用再往上找，省掉 200 次空查
+      break;
+    } else if (v > 3) {
+      // 已有册，连续 3 册都没有就认为到头（册号连续分配，不该有永久空洞）
+      const last = await loadVolume(env, v + 1);
+      const last2 = await loadVolume(env, v + 2);
+      if (!last && !last2) break;
+    }
   }
   return out;
 }
+// 当前应写入的册：优先最后一册，若满则新建下一册。
+// total 是所有册加起来的正文字数——回执里的「累计」必须是全局的，
+// 否则换到第 2 册时数字会从 50 万突然掉回几十，看着像数据丢了。
+async function targetVolume(env) {
+  const vols = await listVolumes(env);
+  const total = vols.reduce((a, v) => a + v.chars, 0);
+  if (!vols.length) return { vol: 1, row: null, segs: 0, chars: 0, total: 0, nextVol: false };
+  const last = vols[vols.length - 1];
+  if (last.chars + 1 < MEMOIR_VOL_CAP) return { vol: last.vol, row: last, segs: last.segs, chars: last.chars, total, nextVol: false };
+  return { vol: last.vol + 1, row: null, segs: last.segs, chars: 0, total, nextVol: true };
+}
+function appendToVolume(content, at, segN, text) {
+  return memoirBody(content).replace(/\s+$/, "") +
+    "\n\n[口述·" + at + "·第" + segN + "段]\n" + text + "\n";
+}
 
 // POST memoir/say {text} —— 追加一段口述，返回回执（第 N 段、共 X 字）。
-// 头部（含段数/字数统计）每次整体重建，段与段之间以一个空行分隔——
-// 这样"原版文件"永远是一份干净的、可以按日期衍生的 Markdown。
 export async function memoirSay(env, body) {
   const text = String(body.text || "").replace(/\r\n/g, "\n").trim();
   if (!text) return fail("empty_text", 400);
-  if (text.length > 8000) return fail("segment_too_long", 400, { max: 8000 });
+  if (text.length > MEMOIR_SEG_MAX) return fail("segment_too_long", 400, { max: MEMOIR_SEG_MAX });
   const at = bjDateTime(nowIso());
-  const cur = await one(env,
-    "SELECT doc_id, content FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
-  let docId;
-  if (!cur) {
-    docId = "doc_" + crypto.randomUUID();
+  const target = await targetVolume(env);
+  const segN = target.segs + 1;
+  const nextChars = (target.nextVol ? 0 : target.chars) + text.length;   // 本册字数（写进 header）
+  const totalChars = target.total + text.length;                          // 全局累计（回执用）
+
+  // 新建册（第一册或写满后的下一册）
+  if (!target.row) {
+    const docId = "doc_" + crypto.randomUUID();
     const created = nowIso();
-    const content = memoirHeader(1, text.length) + "[口述·" + at + "·第1段]\n" + text + "\n";
+    const content = memoirHeader(target.vol, segN, nextChars) +
+      "[口述·" + at + "·第" + segN + "段]\n" + text + "\n";
     const bytes = new TextEncoder().encode(content).length;
     const sha256 = await sha256Text(content);
     const meta = {
-      logical_key: MEMOIR_ORAL_LOGICAL, layer: "curated", authority: "L1",
+      logical_key: memoirLogical(target.vol), layer: "curated", authority: "L1",
       canonical: 1, quality_state: "verified",
       batch_id: "oral_memoir_20261122", source_model: "oral_input",
-      supersedes_doc_id: null, meta_note: "口述回忆录原版：逐字累积，系统只追加不改写"
+      supersedes_doc_id: null, meta_note: "口述回忆录原版第" + target.vol + "册：逐字累积，系统只追加不改写"
     };
     await insertDocumentRow(env, {
-      doc_id: docId, path: MEMOIR_ORAL_PATH, title: "lifeos 口述回忆录.md",
+      doc_id: docId, path: memoirPath(target.vol), title: memoirTitle(target.vol),
       category: "回忆录", source: "oral_memoir",
       time_range: at.slice(0, 10), content,
       body_bytes: bytes, sha256,
       created, updated: created, created_at: created, updated_at: created,
       occurred_at: null, recorded_at: created
     }, meta);
-    return { ok: true, seg_n: 1, chars: text.length, total_chars: text.length, created: true, doc_id: docId };
+    return { ok: true, seg_n: segN, chars: text.length, total_chars: totalChars, vol_chars: nextChars,
+      volume: target.vol, created: true, doc_id: docId };
   }
-  docId = cur.doc_id;
-  let oldFull = String(cur.content || "");
-  if (oldFull.length + text.length > MEMOIR_ORAL_CAP) {
-    return fail("memoir_full", 413, { limit: MEMOIR_ORAL_CAP });
+
+  // 追加到现有册：CAS 写回，失败重读重建重试。
+  const path = memoirPath(target.vol);
+  let oldFull = String(target.row.content || "");
+  // 单段字数已达上限：明确报错，不再静默截断（前端会提示改用「导出+新建」而非重试）
+  if (oldFull.length + text.length > MEMOIR_VOL_CAP + 64 * 1024) {
+    return fail("memoir_full", 413, { limit: MEMOIR_VOL_CAP, volume: target.vol });
   }
-  const segs = parseMemoirSegments(oldFull);
-  const n = segs.length + 1;
-  let next = memoirHeader(n, memoirBodyChars(oldFull) + text.length) +
-    memoirBody(oldFull).replace(/\s+$/, "") + "\n\n[口述·" + at + "·第" + n + "段]\n" + text + "\n";
-  // CAS 写回：内容没被并发请求改动才成功；失败重读重建重试（只他一人用，冲突概率极低）。
-  let saved = false, lastErr = "", finalN = n;
+  const newBody = appendToVolume(oldFull, at, segN, text);
+  let next = memoirHeader(target.vol, segN, nextChars) + newBody;
+  let saved = false, lastErr = "", finalN = segN, finalChars = nextChars;
   for (let tries = 0; tries < 3 && !saved; tries++) {
     const now2 = nowIso();
     const bytes = new TextEncoder().encode(next).length;
@@ -2019,34 +2358,40 @@ export async function memoirSay(env, body) {
       const r = await env.DB.prepare(
         "UPDATE documents SET content=?1, sha256=?2, body_bytes=?3, updated=?4, updated_at=?5 " +
         "WHERE path=?6 AND content=?7"
-      ).bind(next, sha256, bytes, now2, now2, MEMOIR_ORAL_PATH, oldFull).run();
+      ).bind(next, sha256, bytes, now2, now2, path, oldFull).run();
       saved = Number((r && r.meta && r.meta.changes) || 0) === 1;
       if (!saved) lastErr = "cas_miss";
     } catch (e) { lastErr = String(e).slice(0, 120); }
     if (saved) break;
-    const fresh = await one(env, "SELECT content FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
+    const fresh = await loadVolume(env, target.vol);
     if (!fresh || !fresh.content) return fail("memoir_row_lost", 500);
     oldFull = String(fresh.content);
-    finalN = parseMemoirSegments(oldFull).length + 1;
-    next = memoirHeader(finalN, memoirBodyChars(oldFull) + text.length) +
-      memoirBody(oldFull).replace(/\s+$/, "") + "\n\n[口述·" + bjDateTime(nowIso()) + "·第" + finalN + "段]\n" + text + "\n";
+    const fm = readMemoirMeta(oldFull);
+    finalN = (fm.segs == null ? parseMemoirSegments(oldFull).length : fm.segs) + 1;
+    const fc = memoirBodyChars(oldFull);
+    finalChars = fc + text.length;
+    next = memoirHeader(target.vol, finalN, finalChars) +
+      appendToVolume(oldFull, bjDateTime(nowIso()), finalN, text);
   }
   if (!saved) return fail("cas_conflict", 409, { note: "并发写入未落，请重试", detail: lastErr });
-  return { ok: true, seg_n: finalN, chars: text.length, total_chars: memoirBodyChars(next), created: false, doc_id: docId };
+  return { ok: true, seg_n: finalN, chars: text.length, total_chars: totalChars, vol_chars: finalChars,
+    volume: target.vol, created: false, doc_id: target.row.doc_id };
 }
 
-// GET memoir/original —— 原版全文 + 段数统计（查看面板与导出都吃它）。
-export async function memoirOriginal(env) {
-  const row = await one(env,
-    "SELECT doc_id, content, updated_at FROM documents WHERE path=?1", MEMOIR_ORAL_PATH);
-  if (!row || !row.content) return { ok: true, exists: false, content: "", segs: 0, chars: 0 };
-  const segs = parseMemoirSegments(row.content);
+// GET memoir/original?vol=N —— 册列表 + 指定册正文（默认最后一册）。
+// 返回 volumes 供界面分册切换；content 只给当前册，杜绝 60 万字符静默截断。
+export async function memoirOriginal(env, query) {
+  const vols = await listVolumes(env);
+  if (!vols.length) return { ok: true, exists: false, content: "", segs: 0, chars: 0, volumes: [], volume: 1 };
+  let want = query && query.vol ? Number(query.vol) : vols[vols.length - 1].vol;
+  if (!vols.some(v => v.vol === want)) want = vols[vols.length - 1].vol;
+  const cur = vols.find(v => v.vol === want);
   return {
-    ok: true, exists: true, doc_id: row.doc_id,
-    content: String(row.content).slice(0, 600000),
-    segs: segs.length,
-    chars: memoirBodyChars(row.content),
-    updated_at: row.updated_at
+    ok: true, exists: true, doc_id: cur.doc_id,
+    content: String(cur.content || "").slice(0, 700000),
+    segs: cur.segs, chars: cur.chars, updated_at: cur.updated_at,
+    volume: cur.vol,
+    volumes: vols.map(v => ({ vol: v.vol, segs: v.segs, chars: v.chars }))
   };
 }
   // 折叠流时间线：年份 + 大事数，点开才展开
@@ -2117,21 +2462,37 @@ function zipStore(files) {
   return new Blob([...chunks, ...central, eocd], { type: "application/zip" });
 }
 
+// 成品分类 = 档案库「我的记录」这一组：口述正文、分析报告、画像、时间线、便签。
+// 原料（微信/OCR/账单…）是喂分析用的燃料，体积占大头，不进导出（Owner 2026-11-27 定）。
+const PRODUCT_CATEGORIES = [
+  "回忆录原件", "回忆录", "画像", "时间线", "锤子便签", "便签", "口述",
+  "手机上传:今日饮食", "手机上传:随手记", "手机上传:体检报告", "手机上传:网页剪藏", "手机上传:其他",
+  "随手记"
+];
+const PRODUCT_PLACEHOLDERS = PRODUCT_CATEGORIES.map(() => "?").join(",");
+// 单类导出上限：防极端分类（如微信历史大表）把 Workers 内存撑爆；成品总量远低于此。
+const EXPORT_ROW_CAP = 2000;
+
 export async function exportList(env) {
+  // 只 COUNT 不读 content：SUM(LENGTH(content)) 会把全库正文字节都读一遍，白烧 D1 额度。
   const rows = await all(env,
-    "SELECT category, COUNT(*) AS n, SUM(LENGTH(content)) AS chars FROM documents " +
-    "WHERE COALESCE(deleted_at,'')='' GROUP BY category ORDER BY n DESC");
+    "SELECT category, COUNT(*) AS n FROM documents " +
+    "WHERE COALESCE(deleted_at,'')='' AND category IN (" + PRODUCT_PLACEHOLDERS + ") " +
+    "GROUP BY category ORDER BY n DESC",
+    ...PRODUCT_CATEGORIES);
   return { ok: true, categories: rows.map((r) => ({
-    category: r.category, docs: Number(r.n), chars: Number(r.chars),
+    category: r.category, docs: Number(r.n),
     url: "/api/kit/export?category=" + encodeURIComponent(r.category)
   })) };
 }
 
 export async function exportZip(env, category) {
+  const allProducts = category === "product";
   const rows = await all(env,
     "SELECT path, content, body_md FROM documents WHERE COALESCE(deleted_at,'')='' " +
-    (category ? "AND category=? " : "") + "ORDER BY path LIMIT 120",
-    ...(category ? [category] : []));
+    (allProducts ? "AND category IN (" + PRODUCT_PLACEHOLDERS + ") " :
+      (category ? "AND category=? " : "")) + "ORDER BY path LIMIT " + EXPORT_ROW_CAP,
+    ...(allProducts ? PRODUCT_CATEGORIES : (category ? [category] : [])));
   if (!rows.length) return fail("no_documents", 404);
   const files = rows.map((r) => {
     let p = s(r.path).replace(/\\/g, "/").replace(/^.*?本地库\//, "");
@@ -2143,7 +2504,7 @@ export async function exportZip(env, category) {
     status: 200,
     headers: {
       "content-type": "application/zip",
-      "content-disposition": 'attachment; filename="lifeos-' + (category || "all") + '.zip"',
+      "content-disposition": 'attachment; filename="lifeos-' + (allProducts ? "product" : encodeURIComponent(category || "all")) + '.zip"',
       "cache-control": "no-store"
     }
   });
@@ -2348,7 +2709,8 @@ export async function todaySummary(env, date) {
 
 // P1-5 确认中心桥接：confirmations.js 不反向 import 本模块（会成环），
 // 处置/读写函数从这里按引用注入。新增处置动作只改这一处。
-function kitBridge(e) {
+// P2-2：导出给 index.js 的 memory-intake 路由用（同一桥接、同一落地路径）。
+export function kitBridge(e) {
   return { all, one, run, isJunkProposalValue, proposalDecide, eventDecide, confirmDecide, pinnedSet };
 }
 
@@ -2376,7 +2738,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
       }));
     }
     if (action === "quotes/today" && method === "GET") return ok(await quoteOfDay(env, q("date")));
-    if (action === "quotes/import" && method === "POST") return ok(await importQuotes(env, body.text));
+    if (action === "quotes/import" && method === "POST") return ok(await importQuotes(env, body.text, { quotes: body.quotes, source: body.source }));
+    // 2026-12-01 Owner：摘抄必须先过 AI 的眼睛——一大段里哪些是值得留的句子，模型判断，
+    // 用户勾选后走 quotes/import 的 quotes 数组入库。AI 不可用时服务端自动退标点切分。
+    if (action === "quotes/extract" && method === "POST") return ok(await extractQuotes(env, body.text));
     if (action === "ideas/recent" && method === "GET") return ok(await listRecentIdeas(env, q("limit") || 3));
     // 当天的综合：只读最近一篇；POST 可以强制现在生成（测试/手动）。
     if (action === "life/synthesis" && method === "GET") return ok(await latestSynthesis(env));
@@ -2404,7 +2769,7 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "facts/history" && method === "GET") return ok(await pinnedHistory(env, q("key")));
     if (action === "facts/rollback" && method === "POST") return ok(await pinnedRollback(env, body));
     if (action === "facts/conflicts" && method === "GET") return ok(await factConflicts(env));
-    if (action === "proposals" && method === "GET") return ok(await proposalsList(env));
+    if (action === "proposals" && method === "GET") return ok(await proposalsList(env, { size: Number(q("size")), offset: Number(q("offset")) }));
     if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
     if (action === "proposals/decide-batch" && method === "POST") return ok(await proposalsDecideBatch(env, body));
     // P1-5 确认中心：三表逻辑视图（数据原位不动，处置桥接回现有函数）
@@ -2454,9 +2819,36 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "timeline/month" && method === "GET") return ok(await timelineMonth(env, q("ym"), q("force") === "1"));
     if (action === "relations" && method === "GET") return ok(await relationsList(env, q("status")));
     if (action === "relations/build" && method === "POST") return ok(await buildRelationCandidates(env, { days: Number(body.days) || 7 }));
+    // ================= P1-5 人物↔事件关联回填（2026-11-24） =================
+    // 概览：覆盖率 + 候选积压；start：投首批 Queue 任务（链式分批，幂等可重跑）
+    if (action === "ep/health" && method === "GET") return ok(await eventPersonHealth(env));
+    if (action === "ep/start" && method === "POST") {
+      const t = await enqueueTask(env, {
+        task_type: "event_person_backfill", payload: { after_id: body.after_id || "", hop: 0 },
+        title: "人物↔事件关联回填 · 第 1 批", description: "P1-5 全量扫描；来源同原件直接回填，文本命中只进候选",
+        priority: 2
+      });
+      return ok({ ok: !!t.ok, task_id: t.task_id, enqueued: !!t.enqueued, note: t.note || t.fallback || null });
+    }
+    if (action === "ep/pending" && method === "GET") {
+      const rows = await all(env,
+        "SELECT rel_id, person_id, person_name, other_id, other_title, occurred_at, confidence, evidence_json, created_at " +
+        "FROM lifeos_relation WHERE batch_id=?1 AND status='pending' ORDER BY CASE confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, created_at DESC LIMIT ?2",
+        EP_BATCH_ID, Math.min(60, Number(q("limit")) || 20));
+      return ok({ ok: true, relations: (rows || []).map((r) => Object.assign({}, r, {
+        evidence: (() => { try { return JSON.parse(r.evidence_json || "{}"); } catch { return {}; } })()
+      })) });
+    }
+    if (action === "ep/decide" && method === "POST") return ok(await decideEventPerson(env, { rel_id: body.rel_id, action: body.action }));
+    if (action === "ep/rollback" && method === "POST") {
+      // B 类回滚通道：只删 origin='source_doc' 的自动回填行（人工确认的 confirmed_backfill 不动），
+      // 必须带 confirm:'ROLLBACK' 才执行。
+      if (body.confirm !== "ROLLBACK") return fail("confirm_required", 400, { need: "confirm=ROLLBACK" });
+      return ok(await rollbackSourceDocLinks(env, { per_id: body.per_id || null }));
+    }
     if (action === "cross/health-life" && method === "GET") return ok(await healthLifeCross(env));
     if (action === "memoir/say" && method === "POST") return ok(await memoirSay(env, body));
-    if (action === "memoir/original" && method === "GET") return ok(await memoirOriginal(env));
+    if (action === "memoir/original" && method === "GET") return ok(await memoirOriginal(env, { vol: q("vol") }));
     if (action === "gaps/answer" && method === "POST") return ok(await gapAnswer(env, body));
     if (action === "gaps/dismiss" && method === "POST") return ok(await gapDismiss(env, body));
     // P3 主动访谈：每次只展示一个问题；每天最多 1 问；跳过降权延后；可整体暂停。
@@ -2526,6 +2918,25 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "exercise/log" && method === "POST") return ok(await exerciseLog(env, body));
     if (action === "facts/seed" && method === "POST") return ok({ ok: true, added: 0, reason: "auto_seed_disabled" });
     if (action === "upload" && method === "POST") return ok(await uploadIntake(env, body));
+    // 手机上传统一入口：图片 OCR / 文本 → 待确认 md → 手动确认 → 细分 md。
+    // 照片原图永不上传，状态表只存指针；正文只有 md。
+    if (action === "intake/create" && method === "POST") return ok(await createIntake(env, body));
+    if (action === "intake/status" && method === "GET") return ok(await intakeStatus(env));
+    if (action === "intake/preview" && method === "POST") return ok(await intakePreview(env, body));
+    if (action === "intake/reanalyze" && method === "POST") return ok(await intakeReanalyze(env, body));
+    if (action === "intake/discard" && method === "POST") return ok(await intakeDiscard(env, body));
+    if (action === "note/save" && method === "POST") return ok(await saveUnifiedNote(env, body));
+    if (action === "intake/confirm" && method === "POST") return ok(await intakeConfirm(env, body));
+    if (action === "intake/types" && method === "GET") return ok(intakeTypes());
+    // 云端视觉兜底：图片只在本次请求内存里走一程，识别完即丢，不落任何存储。
+    if (action === "intake/analyze" && method === "POST") return ok(await analyzeVision(env, body));
+    if (action === "intake/vision-model" && method === "GET") return ok({ ok: true, model: visionModelId() });
+    // 体检指标：一键改（直接生效、不进确认卡，保留原文片段）+ 列表（看板/核对用）
+    if (action === "metrics/list" && method === "GET") return ok(await listMetrics(env, { year: q("year"), limit: q("limit") }));
+    if (action === "metrics/correct" && method === "POST") return ok(await correctMetric(env, {
+      id: body.id, value: body.value, unit: body.unit, metric_label: body.metric_label,
+      ref_low: body.ref_low, ref_high: body.ref_high
+    }));
     if (action === "tasks" && method === "GET") return ok(await bigTasks(env));
     if (action === "timeline" && method === "GET") return ok(await timelineYears(env));
     if (action === "export" && method === "GET") {
@@ -2534,6 +2945,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     }
     return fail("unknown_action", 404, { action });
   } catch (e) {
-    return fail("kit_error", 500, { detail: String(e).slice(0, 300) });
+    // 兜底也要给人话：前端 api() 优先显示 message，只给 kit_error 用户只能看机器码。
+    console.warn("kit_error", url.pathname, String(e && e.stack || e).slice(0, 300));
+    return fail("kit_error", 500, { message: '云端处理出错，这条没有存上，稍后请重试', detail: String(e).slice(0, 300) });
   }
 }

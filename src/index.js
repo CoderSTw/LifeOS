@@ -6,7 +6,7 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD, mobileIconPng } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide } from "./lifeos-kit.js";
+import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide, kitBridge } from "./lifeos-kit.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt } from "./document-meta.js";
 import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
@@ -21,6 +21,17 @@ import {
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
 import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
 import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
+// 2026-11-27：体检指标数值直答（代码算数值，模型只写一句建议）
+import { answerMetricQuestion, isMetricValueQuestion } from "./health-metrics.js";
+// P2-2（2026-11-24）记忆入库 Workflow：Worker 侧接口。
+// Workflows 类（MemoryIntakeFlow）的导出在 src/entry.js——那是 wrangler 的 main。
+// 这里不 re-export：该类 import "cloudflare:workers"，Node 测试直接 import 本文件，
+// 传染进去会把测试链拦腰打断（见 entry.js 头注释）。
+import { startMemoryIntake, confirmIntakeRun, intakeRunsOverview, expireIntakeRuns, cancelIntakeRun } from "./memory-intake.js";
+// P2-3（2026-11-25）Agent 长任务：Worker 侧接口 + 只读运行时（Workflow 类同 P2-2 隔离在 entry.js）。
+import { createAgentTask, confirmAgentTask, agentOverview, agentDetail, agentCancel } from "./agent-tasks.js";
+import { runReadTool } from "./agent-tool-runtime.js";
+import { agentExpirePending } from "./agent-tasks-core.js";
 // 魔搭魔粒每日自动化：北京 06:00 签到领 200(+50)，北京 21:00 后花完（Owner 2026-11-18 批准，11-19 提前到 21:00）
 import { checkin as modelscopeCheckin, spendRemainder as modelscopeSpend } from "./modelscope-daily.js";
 // 外部信息简报（InstaBox 抓取端）：KV 存储 + /api/digest/* + /m/digest 手机视图 + Cron 唤醒
@@ -43,7 +54,7 @@ import {
 } from "./reminders.js";
 import { HEALTH_SHORTCUT_B64 } from "./health-shortcut.js";
 // 用户手册：App 与 docs/manual 的 Markdown 同源（由 scripts/build-manual.mjs 构建）
-import { MANUAL } from "./manual-content.js";
+import { MANUAL, MANUAL_MD } from "./manual-content.js";
 // V6.2 个人事实查询层：年龄/出生/上学/考公等优先走 D1 结构化字段，不靠关键词碰运气
 import { createPersonalFacts, detectFactIntent } from "./personal-facts.js";
 // V5 第 3—4 步：档案库与同步状态接口（复用 callTool 与 lifeos_inbox）
@@ -81,6 +92,11 @@ import { quotaState } from "./quota.js";
 import { CHANGELOG } from "./changelog-content.js";
 // V5.2 §8：模型配置向导（官方入口 + 与代码一致的 Secret 名称）
 import { MODEL_GUIDE, guideSummary } from "./model-guide.js";
+// P1-1 Queues：事件驱动后台任务（D1 存真相，消息只带 job_id；消费者/Cron 兜底/看板/重放）
+import { handleQueueBatch, enqueueTask, requeueStalled, queueOverview, replayTasks, setQueuePaused, ledgerToday } from "./queue.js";
+// P1-3 Web Push：订阅管理 + RFC8291 加密外发 + 频控（免费，VAPID 自签）
+import { saveSubscription, listSubscriptions, removeSubscription, pushNotify, pushStatus, pushOutboundProbe } from "./web-push.js";
+import { SW_PUSH_JS } from "./sw-push.js";
 
 // 档案库接口的依赖装配（函数声明已提升，可在此安全引用）
 const archive = createMobileArchive({
@@ -1604,8 +1620,12 @@ function mobilePage() {
   // 升级记录的最新日期直接写进页面 meta：红点不必联网就能判定，离线也准。
   // P5-B：65KB 的 changelog 全文不再内嵌首屏（点开面板才拉 /m/api/changelog）。
   const logLatest = (CHANGELOG.days && CHANGELOG.days[0] && CHANGELOG.days[0].date) || "";
+  // 使用说明兜底：没密钥 / 云端读不到时，页面直接用同一份手册原文（不再另写一套文案）。
+  // 注意替换的是带引号的字面量 "__LIFEOS_GUIDE_MD__"，注入值自带引号。
+  const guideFallback = JSON.stringify(MANUAL_MD || "").replace(/<\//g, "<\\/");
   const html = MOBILE_HTML.split("__LIFEOS_BUILD__").join(MOBILE_BUILD)
-    .split("__LIFEOS_LOG_DATE__").join(logLatest);
+    .split("__LIFEOS_LOG_DATE__").join(logLatest)
+    .split('"__LIFEOS_GUIDE_MD__"').join(guideFallback);
   return new Response(html, {
     status: 200,
     headers: {
@@ -1618,7 +1638,8 @@ function mobilePage() {
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "x-frame-options": "DENY",
-      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      // 2026-11-30：照片统一走云端识别，本地 OCR 已移除，CSP 收回外链白名单。
+      "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     }
   });
 }
@@ -2884,6 +2905,39 @@ function assistantToolCtx(env, opts) {
   };
 }
 
+// P2-3 Agent 长任务的桥接：只读走独立运行时，写操作走 kitBridge 的同一条
+// 手动确认路径（proposalDecide / confirmDecide / pinnedSet），绝不另开写口。
+function agentTaskBridge(env, request) {
+  const kit = kitBridge(env);
+  return {
+    execRead: (tool, args) => runReadTool(env, tool, args),
+    execWrite: async (op) => {
+      const a = op.args || {};
+      if (op.tool === "review.decide") {
+        const r = await kit.confirmDecide(env, { item_key: a.item_key, action: a.action || "confirm", note: a.note || "" });
+        return r && r.ok !== false ? { ok: true, data: r } : { ok: false, code: (r && r.code) || "decide_failed" };
+      }
+      if (op.tool === "record.save_note" || op.tool === "inbox.create") {
+        const res = await inboxCreate(new Request("https://m.internal/api/inbox", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ content: a.content, source: "Agent长任务", created_at: a.created_at || inboxNow() })
+        }), env, { clientId: "agent-task", role: "write", mask: "(agent)" });
+        const data = await res.json().catch(() => null);
+        return (res.status === 201 || res.status === 200) && data && data.ok
+          ? { ok: true, data }
+          : { ok: false, code: (data && data.error) || "save_failed" };
+      }
+      if (op.tool === "archive.pinned_set" || op.tool === "pinned.set") {
+        const r = await kit.pinnedSet(env, a);
+        return r && r.ok !== false ? { ok: true, data: r } : { ok: false, code: (r && r.code) || "pin_failed" };
+      }
+      // 未映射的写工具一律拒绝——宁可少做，不悄悄走陌生写口。
+      return { ok: false, code: "write_tool_unmapped", tool: op.tool };
+    },
+    pushNotify: (conf) => pushNotify(env, conf)
+  };
+}
+
 // 任务路由：先问模型（classify 小额度），拿不到合法 JSON 就退回关键词分流。
 async function assistantRoute(env, question, opts) {
   const heur = routeByHeuristic(question);
@@ -4098,6 +4152,14 @@ async function assistantConfig(env) {
 // ================================================================
 // 文档读写 + 乐观锁（并发安全）
 //
+// ⚠️ P0-3（2026-11-24）真相标注：本组端点操作的是 lifeos_document 表，
+//   该表在生产库中为 0 行（Phase8 建好但未启用的平行档案系统）。真实正文在
+//   documents 表（747 行）。因此对真实档案的「版本追溯」不走这里，而是走
+//   src/doc-version.js：在 correctionSave / dailyUpdate / applyCorrection 三个
+//   真实正文覆盖入口，把被替换掉的旧版完整快照写入 document_versions，
+//   并由手机端 /m/api/kit/doc（archiveDoc）返回。本组端点保留以兼容旧契约，
+//   未来若要启用 Phase8 体系再迁 documents→lifeos_document，届时可复用此乐观锁。
+//
 // 规则：
 //   * GET 返回 current_version
 //   * PUT 必须带 expected_version，缺省直接 400（不允许盲写）
@@ -4290,7 +4352,7 @@ async function documentUpdate(request, env, auth, id) {
 // 鉴权：三个接口都是 POST，走全局 guard()，requiredAction 判定为 write，
 //   因此调用方必须是 write 或 admin 角色（read 角色返回 403）。
 
-const TASK_STATUSES = ["pending", "processing", "completed", "failed"];
+const TASK_STATUSES = ["pending", "processing", "completed", "failed", "queued"];
 
 // payload / result 统一归一化为字符串：传对象自动序列化，传字符串原样存
 function taskJsonText(v) {
@@ -6050,10 +6112,23 @@ async function aiChatStream(request, env) {
   // 门禁正则收敛到 lifeos-kit.js 的 looksLikeFactQuestion，
   // 这里和 aiChatRouter 共用同一份，避免两处各写一份之后互相漂移。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
-  const gateSaysQuestion = looksLikeFactQuestion(content);
+  const gateSaysQuestion = looksLikeFactQuestion(content) && !isMetricValueQuestion(content);
   if (!aiMode && gateSaysQuestion) {
     const h = await tryFactAnswer(env, content);
     if (h) return reply(h);
+  }
+  // 体检指标数值问句也要跳过洞察快答，确保走精确查表而非上周的旧洞察
+  if (!aiMode && isMetricValueQuestion(content)) {
+    const mqEarly = await answerMetricQuestion(env, content).catch(() => null);
+    if (mqEarly && mqEarly.hit) {
+      return reply({
+        ok: true, type: "query", intent: "query", understanding: "体检指标数值直答",
+        answer: mqEarly.answer, sources: [], keywords: [],
+        retrieval_tier: "metric_table", chunk_refs: [],
+        ...(mqEarly.years ? { metric_years: mqEarly.years } : {}),
+        ...(mqEarly.empty ? { metric_empty: true } : {})
+      });
+    }
   }
   // 「第一份工作」原文有就直答：必须排在洞察/模型之前，否则会白等 20 秒。
   if (!aiMode && /(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
@@ -6066,7 +6141,7 @@ async function aiChatStream(request, env) {
       });
     }
   }
-  const ih = aiMode ? null : await tryInsightAnswer(env, content);
+  const ih = aiMode || isMetricValueQuestion(content) ? null : await tryInsightAnswer(env, content);
   if (ih) return reply(ih);
 
   const corePrefix = (await pinnedPrefix(env)) || CORE_PREFIX;
@@ -6211,8 +6286,9 @@ async function aiChatStream(request, env) {
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
       "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
       "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
-      "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
-      "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
+      "他问怎么把体检报告入库，就说：主页输入栏点「＋」选「文件」（拍照用「相机」，相册用「照片」），照片统一走云端识别，落到手机上传待确认；",
+      "他确认归到体检报告后才写进正式档案、后台抽成指标；问「我 2025 年的尿酸是多少」「今年和去年尿酸对比怎么样」就能直接给数值和差值。照片原图用完即丢，不保存。识别不准就在确认弹窗点删除，删掉后重拍。",
+      "他问拍饭菜怎么算热量，就说：直接用「相机」或「照片」拍，系统会识别食材和份量，给一个热量区间并标注由照片估算，他随时能改，写进今日饮食。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const up0 = await callModelStream(env, {
@@ -6269,7 +6345,8 @@ async function aiChatStream(request, env) {
       } else {
         lines.push("昨天的健康数据也还没同步。");
       }
-      lines.push("体检报告入库后（手机「档案」→「数据增补」上传），再问一次就能把报告指标和手表数据放在一起比。");
+      lines.push("体检报告从主页「＋」选「文件」上传（拍照用相机、相册用照片），照片统一走云端识别；确认弹窗会先把识别文字给他看、问他准不准、能当场改，识别不准就点删除后重拍，确认后抽成指标，再问「我 2025 年尿酸多少」就能直接给数值；照片原图用完即丢。拍饭菜会直接识别食材和热量区间，标注由照片估算，可随时改。");
+      lines.push("他把随手记和对话记的一句看作同一份东西：普通对话里记的一句和拍照归到随手记的内容都在「本地库/随手记/随手记.md」，按时间倒着翻就是全部；点亮「回忆」的口述另存在原版回忆录，不混进来。随手记不做死分类，只带摘要和具体关键词；他问「我存过关于看牙的事吗」就去这份文件里找。");
       const stEx = await storedOf({ type: "query" });
       return reply({
         ok: true, type: "query", intent: "query", understanding,
@@ -6594,10 +6671,23 @@ async function aiChatRouter(request, env) {
   // 事实类疑问句先查小抄，命中即 0 token 直答（不调任何模型）
   // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
-  const gateSaysQuestion = looksLikeFactQuestion(content);
+  const gateSaysQuestion = looksLikeFactQuestion(content) && !isMetricValueQuestion(content);
   if (!aiMode && gateSaysQuestion) {
     const pinnedHit = await tryFactAnswer(env, content);
     if (pinnedHit) return replyJson(pinnedHit);
+  }
+  // 体检指标数值问句：跳过事实/洞察快答，直接精确查表
+  if (!aiMode && isMetricValueQuestion(content)) {
+    const mqEarly2 = await answerMetricQuestion(env, content).catch(() => null);
+    if (mqEarly2 && mqEarly2.hit) {
+      return replyJson({
+        ok: true, type: "query", intent: "query", understanding: "体检指标数值直答",
+        answer: mqEarly2.answer, sources: [], keywords: [],
+        retrieval_tier: "metric_table", chunk_refs: [],
+        ...(mqEarly2.years ? { metric_years: mqEarly2.years } : {}),
+        ...(mqEarly2.empty ? { metric_empty: true } : {})
+      });
+    }
   }
   if (!aiMode && /(第一份工作|第一个工作|第一份正式工作)/.test(content)) {
     const fj = await firstJobAnswer(env);
@@ -6611,7 +6701,7 @@ async function aiChatRouter(request, env) {
   }
 
   // 建议类：读上周预计算好的洞察卡，同样 0 token
-  const insightHit = aiMode ? null : await tryInsightAnswer(env, content);
+  const insightHit = aiMode || isMetricValueQuestion(content) ? null : await tryInsightAnswer(env, content);
   if (insightHit) return replyJson(insightHit);
 
   // 前端模型选择器传来的偏好：
@@ -6734,8 +6824,9 @@ async function aiChatRouter(request, env) {
       "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
       "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
       "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
-      "他问怎么把体检报告入库，就说：手机「档案」页的「数据增补」里选文件上传，文本或已转文字的 PDF 能直接入库；",
-      "拍成图片的那种要先 OCR 成文字。入库后问「结合我的体检报告和昨天的健康数据」就能检索出报告和手表数据一起分析。",
+      "他问怎么把体检报告入库，就说：主页输入栏点「＋」选「文件」（拍照用「相机」，相册用「照片」），照片统一走云端识别，落到手机上传待确认；",
+      "他确认归到体检报告后才写进正式档案、后台抽成指标；问「我 2025 年的尿酸是多少」「今年和去年尿酸对比怎么样」就能直接给数值和差值。照片原图用完即丢，不保存。识别不准就在确认弹窗点删除，删掉后重拍。",
+      "他问拍饭菜怎么算热量，就说：直接用「相机」或「照片」拍，系统会识别食材和份量，给一个热量区间并标注由照片估算，他随时能改，写进今日饮食。",
       "用中文，像熟人一样直接说，控制在 300 字内。"
     ].join("\n");
     const r0 = await callModel(env, {
@@ -7182,6 +7273,12 @@ export default {
     }
   },
 
+  // P1-1 Queues 消费者入口（2026-11-24）：消息只带 job_id/task_type/priority，
+  // 处理逻辑在 src/queue.js。CAS 领取保证重复投递不重复执行；最终失败进 DLQ。
+  async queue(batch, env, ctx) {
+    await handleQueueBatch(batch, env, ctx);
+  },
+
   // Cron Trigger：2026-11-18 起只有一个 */10，所有定时任务都在这里按北京时间分派。
   async scheduled(event, env, ctx) {
     // 0018：每一次 cron 触发都留一行心跳，成功失败都写，避免"配置了但没人知道有没有跑"。
@@ -7200,6 +7297,23 @@ export default {
       const drained = await drainBufferedRecords(env, 30);
       if (drained && drained.drained) run.cursor = "buffered_drained=" + drained.drained;
     } catch (e) { /* 补传失败下一轮再来 */ }
+    // P1-1 队列兜底：Queues 消息只保留 24h，「queued 超 20 分钟没动」的任务在这里重投。
+    // 消息丢了不丢任务——D1 才是真相。每轮最多 20 条，日发送封顶由 queue.js 自己刹。
+    try {
+      const rq = await requeueStalled(env, 20);
+      if (rq && rq.requeued) run.cursor = (run.cursor ? run.cursor + "; " : "") + "queue_requeued=" + rq.requeued;
+    } catch (e) { /* 兜底失败下一轮再来 */ }
+    // P2-2 记忆入库流水线过期回收：超过 7 天没等到确认的运行标 expired。
+    // 过期 ≠ 接受——候选行保持 pending，Owner 之后仍可手动裁决。幂等，每轮都跑得起。
+    try {
+      const ex = await expireIntakeRuns(env);
+      if (ex && ex.expired) run.cursor = (run.cursor ? run.cursor + "; " : "") + "intake_expired=" + ex.expired;
+    } catch (e) { /* 回收失败下一轮再来 */ }
+    // P2-3 Agent 长任务过期回收：7 天未确认的任务标 expired（过期≠确认）。
+    try {
+      const ax = await agentExpirePending(env, 50);
+      if (ax && ax.expired) run.cursor = (run.cursor ? run.cursor + "; " : "") + "agent_expired=" + ax.expired;
+    } catch (e) { /* 回收失败下一轮再来 */ }
     try {
       await weeklyEnsure(env);
       await runPendingTask(env);
@@ -7470,6 +7584,19 @@ async function handleRequest(request, env, requestId) {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileManifest();
     }
+    // P1-3：Service Worker（scope 限定在 /m，与页面同源）。no-store 保证升级即时生效。
+    if (path === "/m/sw.js") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return new Response(SW_PUSH_JS, {
+        status: 200,
+        headers: {
+          "content-type": "application/javascript; charset=utf-8",
+          "cache-control": "no-store",
+          "service-worker-allowed": "/",
+          "x-content-type-options": "nosniff"
+        }
+      });
+    }
     if (path === "/m/icon.svg") {
       if (method !== "GET") return err("method_not_allowed", 405);
       return mobileIcon();
@@ -7588,6 +7715,37 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/tasks/list" && method === "GET") return tasksList(env, url);
       if (path === "/m/api/tasks/delete" && method === "POST") return tasksDelete(request, env);
       if (path === "/m/api/tasks/plan" && method === "POST") return tasksPlan(request, env);
+      // P1-2 后台任务统一管理：手机端可见队列积压/今日账本（只读，复用现有表）
+      if (path === "/m/api/queue/overview" && method === "GET") return json(await queueOverview(env));
+      // P1-3 Web Push：订阅登记（手机端注册 ServiceWorker 后上报）、状态查询、管理端测试推送
+      if (path === "/m/api/push/subscribe" && method === "POST") {
+        const rl = await mobileRateLimit(env, request, "push_sub", 10);
+        if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return err("invalid_json", 400);
+        const r = await saveSubscription(env, parsed.value, request.headers.get("user-agent") || "");
+        return r.ok ? json(r) : err(r.code, 400);
+      }
+      if (path === "/m/api/push/status" && method === "GET") return json(await pushStatus(env));
+      // 本机退订：置 active=0（幂等，不按密钥限流之外的破坏性操作）
+      if (path === "/m/api/push/unsubscribe" && method === "POST") {
+        const rl = await mobileRateLimit(env, request, "push_unsub", 10);
+        if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return err("invalid_json", 400);
+        const r = await removeSubscription(env, parsed.value && parsed.value.endpoint);
+        return r.ok ? json(r) : err(r.code, 400);
+      }
+      // 手机端「发一条测试通知」：admin_test 场景（无节流），仍受日封顶约束
+      if (path === "/m/api/push/test" && method === "POST") {
+        const rl = await mobileRateLimit(env, request, "push_test", 5);
+        if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
+        const r = await pushNotify(env, {
+          scenario: "admin_test", title: "LifeOS 测试推送",
+          body: "如果你看到这条通知，说明推送链路已通。", url: "/m", tag: "test"
+        });
+        return json(r);
+      }
       // ---- v3：理解层与执行层 ----
       if (path === "/m/api/intent" && method === "POST") return intentPreview(request, env);
       if (path === "/m/api/record" && method === "POST") return recordEndpoint(request, env);
@@ -7634,6 +7792,55 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/ai/reminders" && method === "GET") return aiRemindersEndpoint(env);
       if (path === "/m/api/ai/resources/quota" && method === "POST") return aiResourceQuotaUpdate(request, env);
       if (path === "/m/api/ai/resources/claim" && method === "POST") return aiResourceClaim(request, env);
+      // P2-2 记忆入库流水线（确认必须关联具体 run_id 与其候选清单，不做模糊总确认）：
+      //   start   认领一批 pending 候选起流水线（Workflows 可用走 durable，否则同步降级）
+      //   list    面板读进度（workflow_runs 镜像，只回元数据）
+      //   confirm 用户裁决落地（复用 proposalDecide 同一条路径；唤醒或直落两种模式）
+      //   cancel  人工取消非终态运行
+      if (path === "/m/api/intake/start" && method === "POST") {
+        const b = await readJsonBody(request);
+        return json(await startMemoryIntake(env, b.ok ? b.value : {}));
+      }
+      if (path === "/m/api/intake/list" && method === "GET") return json({ ok: true, runs: await intakeRunsOverview(env) });
+      if (path === "/m/api/intake/confirm" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await confirmIntakeRun(env, b.value || {}, kitBridge(env)));
+      }
+      if (path === "/m/api/intake/cancel" && method === "POST") {
+        const b = await readJsonBody(request);
+        return json(await cancelIntakeRun(env, b.ok ? b.value : {}));
+      }
+      // P2-3 Agent 长任务（7 类）：确认必须关联 task_id + step_id + operation + target。
+      //   start    建任务并起 durable 流水线（无绑定→同步降级）
+      //   list     面板读进度（只回元数据与用户可见的 reason/target）
+      //   detail   步骤级进度（详细结果在单独字段，不默认铺给前端）
+      //   confirm  写步骤逐条确认，走与手动确认同一条写路径
+      //   cancel   人工终止（先落地状态再终止实例）
+      if (path === "/m/api/agent/start" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        const body = b.value || {};
+        return json(await createAgentTask(env, body, agentTaskBridge(env, request)));
+      }
+      if (path === "/m/api/agent/list" && method === "GET") return json({ ok: true, tasks: await agentOverview(env) });
+      if (path === "/m/api/agent/detail" && method === "GET") {
+        const id = String(url.searchParams.get("task_id") || "").trim();
+        if (!id) return err("task_id_required", 400);
+        const d = await agentDetail(env, id);
+        return d ? json({ ok: true, task: d }) : err("task_not_found", 404);
+      }
+      if (path === "/m/api/agent/confirm" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        return json(await confirmAgentTask(env, b.value || {}, agentTaskBridge(env, request)));
+      }
+      if (path === "/m/api/agent/cancel" && method === "POST") {
+        const b = await readJsonBody(request);
+        if (!b.ok) return err("invalid_json", 400);
+        const v = b.value || {};
+        return json(await agentCancel(env, String(v.task_id || "").trim()));
+      }
       if (path === "/m/api/health/ingest" && method === "POST") {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
@@ -7862,6 +8069,89 @@ async function handleRequest(request, env, requestId) {
       return tasksDelete(request, env);
     }
 
+    // ================= P1-1 Queues：后台任务统一管理（2026-11-24） =================
+    // 看板/重放/暂停沿用现有 Bearer 鉴权（guard 已在上面跑过）；写操作要求 write 角色。
+    if (path === "/api/queue/overview") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json(await queueOverview(env));
+    }
+    if (path === "/api/queue/ledger") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json({ ok: true, today: await ledgerToday(env) });
+    }
+    if (path === "/api/queue/pause") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      return json(await setQueuePaused(env, parsed.value.paused === true || parsed.value.paused === 1));
+    }
+    if (path === "/api/queue/replay") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      const r = await replayTasks(env, {
+        task_id: parsed.value.task_id || null,
+        from_failed: parsed.value.from_failed === true,
+        limit: parsed.value.limit
+      });
+      return r.ok ? json(r) : err(r.code, r.code === "task_not_found" ? 404 : 409, r);
+    }
+    // 测试/运维入口：手工造一条 doc_ingest 队列任务（有 Bearer write 权限即可）
+    // P1-3 外发链路探测：真实走一遍 VAPID 签名+RFC8291 加密+POST 推送服务
+    // （端点是随机不存在的 /wp/<rand>，返回 404/410 即证明签名与加密被
+    // 推送服务受理——见 web-push.js pushOutboundProbe 注释；不留订阅、不占日额度）。
+    if (path === "/api/push/probe" && method === "POST") {
+      const r = await pushOutboundProbe(env, { host: "fcm.googleapis.com" });
+      return json(r);
+    }
+    if (path === "/api/queue/enqueue") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      const b = parsed.value || {};
+      if (!isNonEmptyString(b.task_type)) return err("task_type_required", 400);
+      const r = await enqueueTask(env, {
+        task_type: b.task_type, payload: b.payload, priority: b.priority,
+        title: b.title, description: b.description, level: b.level, chunk_id: b.chunk_id
+      });
+      return r.ok ? json(r, r.enqueued ? 201 : 200) : err(r.code, r.code === "queue_daily_cap" ? 429 : 400, r);
+    }
+
+    // ================= P1-3 Web Push（2026-11-24） =================
+    // 双轨挂载：手机页面走 /m/api/push/*（移动密钥），管理/验证走 /api/push/*（Bearer）。
+    // 订阅落库与外发逻辑完全同一函数，鉴权只是入口不同。
+    if (path === "/api/push/subscribe" && method === "POST") {
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      const r = await saveSubscription(env, parsed.value, request.headers.get("user-agent") || "");
+      return r.ok ? json(r) : err(r.code, 400);
+    }
+    if (path === "/api/push/unsubscribe" && method === "POST") {
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      const r = await removeSubscription(env, parsed.value && parsed.value.endpoint);
+      return r.ok ? json(r) : err(r.code, 400);
+    }
+    if (path === "/api/push/status") {
+      if (method !== "GET") return err("method_not_allowed", 405);
+      return json(await pushStatus(env));
+    }
+    // 管理端测试推送：真实走一遍加密+外发（受日封顶与场景节流约束）
+    if (path === "/api/push/test") {
+      if (method !== "POST") return err("method_not_allowed", 405);
+      const parsed = await readJsonBody(request);
+      if (!parsed.ok) return err("invalid_json", 400);
+      const b = parsed.value || {};
+      const r = await pushNotify(env, {
+        scenario: "admin_test",
+        title: b.title || "LifeOS 测试推送",
+        body: b.body || "如果你看到这条通知，说明推送链路已通。",
+        url: b.url || "/m",
+        tag: b.tag || "test"
+      });
+      return json(r);
+    }
+
     // ================= 外部信息简报（InstaBox 抓取端推送） =================
     // 鉴权已由上方 guard() 统一完成：POST 需要 write 角色，GET 需要 read 角色。
     if (path.startsWith("/api/digest/")) return digestRoutes(request, env, url, path, method);
@@ -7944,7 +8234,11 @@ async function handleRequest(request, env, requestId) {
       return json(await todaySummary(env, url.searchParams.get("date")));
     }
     if (path === "/api/insights/refresh" && method === "POST") {
-      return json(await insightGenerate(env, "all"));
+      // weekly 走 weeklyEnsure：尊重"一周一条"与「别烦我」30 天降频，
+      // 手动刷新不能成为绕过降频的后门。
+      const w = await weeklyEnsure(env);
+      const h = await insightGenerate(env, "health");
+      return json({ ok: true, weekly: w, health: h });
     }
     // 每日免费额度批处理：桌面端/本机验收可直接触发一次（无需手机密钥）；status 只读回看。
     if (path === "/api/daily/run" && method === "POST") {
@@ -7962,7 +8256,7 @@ async function handleRequest(request, env, requestId) {
       try {
         const b = await readJsonBody(request);
         if (!b.ok) return err("invalid_json", 400);
-        return json(await importQuotes(env, b.value.text));
+        return json(await importQuotes(env, b.value.text, { quotes: b.value.quotes, source: b.value.source }));
       } catch (e) {
         console.log("quote_import_error", String(e && e.stack || e).slice(0, 500));
         return json({ ok: false, error: "quote_import_failed", detail: String(e).slice(0, 300) }, 500);

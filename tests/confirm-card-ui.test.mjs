@@ -141,7 +141,9 @@ test("页面上不再出现工程黑话，换成你的动作", () => {
   assert.ok(!MOBILE_HTML.includes('不写一页小抄'));
   assert.match(MOBILE_HTML, /记下正确答案/);
   assert.match(MOBILE_HTML, /记下这句/);
-  assert.match(MOBILE_HTML, /你的原话一个字都不改/);
+  // 2026-12-01 Owner 通令：注释性文字全删——「你的原话一个字都不改」这类
+  // 保证式说明也在清除之列，断言反过来守它不再出现。
+  assert.ok(!MOBILE_HTML.includes('你的原话一个字都不改'), "注释句已按 Owner 要求删除");
   assert.match(MOBILE_HTML, /展开其余/);
 });
 

@@ -5,17 +5,44 @@
 //
 // 不做的事：不保存提示词或档案原文；不记录任何密钥；不把档案发给
 // archiveAllowed=false 的提供商；不虚构 Token 或费用（拿不到就标估算/未知）。
+//
+// ============================================================
+// P1-6（2026-11-24）双路由合并说明
+//
+// 合并前这里和第二份路由 model-router.js 各有一套：PROVIDERS 表、候选链、付费预算
+// （这里 KV ai:spend:*，那边 D1 daily_cost）、健康度（这里 ai:health:*，那边 dq:cool:v1）、
+// 以及两份几乎一样的 fetch/解析/降级实现。同一句「今天还能不能付费」有两个答案、
+// 「这条通道健康吗」有两份记录——这是真实的账目风险，不只是代码重复。
+//
+// 合并后分工（唯一真相各归一处）：
+//   · model-router.js  = 唯一路由核心：候选顺序、降级、冷却（dq:cool:v1）、
+//                        付费门禁（D1 daily_cost，北京日界）、调用与重试。
+//   · ai-providers.js  = 唯一模型注册表：提供商元数据、AI_MODEL_POOL、档案闸门
+//                        （archiveAllowed 由 ai-resources 推导）。
+//   · 本文件           = 只有"网关"这一层：任务分级（light/deep/classify）、
+//                        档案隐私闸门、每任务候选池派生、以及对外契约
+//                        （aiChat / aiStatus / probeProvider / budgetState）。
+//                       执行一律委托 callModel，不再自己发请求。
+//
+// 对外契约一字未改：index.js 的 12 处 aiChatJson、模型面板、/m/api/ai/status、
+// 成本面板读到的字段形状与错误码都与合并前相同（tests/ai-gateway.test.mjs 锁住）。
+// ============================================================
 
 import { AI_PROVIDERS, AI_MODEL_POOL, modelsForTask, providerOf } from "./ai-providers.js";
 import { resolveModel, costFromUsage, estimateCallCost, AI_PRICING_META, isPeak } from "./ai-pricing.js";
+import {
+  callModel, readCooldowns, addTodayCost,
+  PAID_COST_PER_CALL_RMB, DAILY_BUDGET_RMB_DEFAULT
+} from "./model-router.js";
 
 const DEFAULT_TIMEOUT_MS = 25000;
+// 尝试次数上限：避免一次请求把整池模型全撞一遍，拖长响应时间。
 const FREE_MAX_ATTEMPTS = 4;
 const PAID_MAX_ATTEMPTS = 2;
-const HEALTH_COOLDOWN_MS = 5 * 60 * 1000;
-const HEALTH_FAIL_THRESHOLD = 2;
 
 // 付费预算（CNY）。默认值刻意保守：宁可停住也不静默花钱。
+// 单一真相：日上限用 model-router 的 MODEL_DAILY_BUDGET_RMB（0.5，成本面板同一口径），
+// 月上限是本层独有的第二道闸（Owner 未改过，保持 5.00）。
 export const AI_BUDGET_DEFAULTS = {
   daily_cny: 0.50,
   monthly_cny: 5.00
@@ -26,7 +53,10 @@ function budgetLimits(env) {
   const m = Number(env.AI_MONTHLY_BUDGET_CNY);
   const def = AI_BUDGET_DEFAULTS;
   return {
-    daily: Number.isFinite(d) && d > 0 ? d : def.daily_cny,
+    // 日上限两个变量都认：老部署只设了 AI_DAILY_BUDGET_CNY，新口径是 MODEL_DAILY_BUDGET_RMB。
+    daily: Number.isFinite(d) && d > 0 ? d
+      : Number(Number(env.MODEL_DAILY_BUDGET_RMB)) > 0 ? Number(env.MODEL_DAILY_BUDGET_RMB)
+        : def.daily_cny || DAILY_BUDGET_RMB_DEFAULT,
     monthly: Number.isFinite(m) && m > 0 ? m : def.monthly_cny
   };
 }
@@ -54,20 +84,39 @@ async function kvPut(env, key, val, ttl) {
   try { await env.KV.put(key, String(val), ttl ? { expirationTtl: ttl } : undefined); } catch { /* 统计失败不影响调用 */ }
 }
 
-// 付费支出计数：KV 累计，按 UTC 日/月分键。
+// 月账仍在 KV（model-router 只有日账）。日账已合并到 D1 daily_cost —— 见 paidSpend。
 export async function paidSpend(env) {
   const day = utcDay(Date.now());
   const month = utcMonth(Date.now());
-  const [daily, monthly, calls] = await Promise.all([
-    kvGetNumForGate(env, "ai:spend:day:" + day),
+  const [monthly, calls] = await Promise.all([
     kvGetNumForGate(env, "ai:spend:month:" + month),
     kvGetNumForGate(env, "ai:calls:day:" + day)
   ]);
+  // 日花费读 D1（与 model-router 的护栏同一张表、同一个北京日界）。
+  // 这样"今天花了多少"只有一个答案，不会出现 D1 说 0.4、KV 说 0.1 而两边都放行的情况。
+  let daily = { ok: false, value: 0, error: "no_db" };
+  if (env.DB) {
+    try {
+      const r = await env.DB
+        .prepare("SELECT cost_rmb FROM daily_cost WHERE date = date('now', '+8 hours')")
+        .all();
+      const row = (r && r.results && r.results[0]) || null;
+      const n = row ? Number(row.cost_rmb) : 0;
+      daily = Number.isFinite(n) ? { ok: true, value: n } : { ok: false, value: 0, error: "bad_value" };
+    } catch (e) {
+      daily = { ok: false, value: 0, error: String(e && e.message || e).slice(0, 80) };
+    }
+  }
   const ok = daily.ok && monthly.ok;
   return {
     ok,
-    daily_cny: daily.value, monthly_cny: monthly.value, calls_today: calls.value, day, month,
-    ...(ok ? {} : { error: "付费预算读取失败，已按额度用完处理", detail: [daily, monthly].filter((x) => !x.ok).map((x) => x.error).join("; ") })
+    daily_cny: Math.round(daily.value * 1e6) / 1e6,
+    monthly_cny: Math.round(monthly.value * 1e6) / 1e6,
+    calls_today: calls.value, day, month,
+    ...(ok ? {} : {
+      error: "付费预算读取失败，已按额度用完处理",
+      detail: [daily, monthly].filter((x) => !x.ok).map((x) => x.error).join("; ")
+    })
   };
 }
 
@@ -85,43 +134,17 @@ export async function budgetState(env) {
   };
 }
 
+// 月账累计仍写 KV（日账由 model-router 的 addTodayCost 写 D1，委托调用时它已经记过）。
 async function addPaidSpend(env, cny) {
   const n = Number(cny) || 0;
   if (n <= 0) return;
-  const day = "ai:spend:day:" + utcDay(Date.now());
   const month = "ai:spend:month:" + utcMonth(Date.now());
-  await Promise.all([
-    kvPut(env, day, (await kvGetNum(env, day)) + n, 60 * 60 * 48),
-    kvPut(env, month, (await kvGetNum(env, month)) + n, 60 * 60 * 24 * 40)
-  ]);
+  await kvPut(env, month, (await kvGetNum(env, month)) + n, 60 * 60 * 24 * 40);
 }
 
 async function bumpCalls(env) {
   const k = "ai:calls:day:" + utcDay(Date.now());
   await kvPut(env, k, (await kvGetNum(env, k)) + 1, 60 * 60 * 48);
-}
-
-// 供应商健康：连续失败达到阈值就冷却，避免每次请求都撞墙。
-async function healthOf(env, key) {
-  if (!env.KV) return { fails: 0, cooling: false };
-  try {
-    const raw = await env.KV.get("ai:health:" + key);
-    if (!raw) return { fails: 0, cooling: false };
-    const h = JSON.parse(raw);
-    return { fails: Number(h.fails) || 0, cooling: Number(h.until) > Date.now() };
-  } catch { return { fails: 0, cooling: false }; }
-}
-async function recordHealth(env, key, ok) {
-  if (!env.KV) return;
-  let h = { fails: 0, until: 0 };
-  try { h = JSON.parse(await env.KV.get("ai:health:" + key) || '{"fails":0,"until":0}'); } catch { /* 新键 */ }
-  if (ok) {
-    if (h.fails) await kvPut(env, "ai:health:" + key, JSON.stringify({ fails: 0, until: 0 }), 3600);
-    return;
-  }
-  const fails = (Number(h.fails) || 0) + 1;
-  const next = { fails, until: fails >= HEALTH_FAIL_THRESHOLD ? Date.now() + HEALTH_COOLDOWN_MS : 0 };
-  await kvPut(env, "ai:health:" + key, JSON.stringify(next), 3600);
 }
 
 // 用量落库。只记录元数据，不记录 prompt / 档案内容。
@@ -148,94 +171,6 @@ function usageId() {
   return "AIU-" + Date.now().toString(36) + "-" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-function classifyError(status, text) {
-  if (status === 429) return "rate_limited";
-  if (status === 401 || status === 403) return "auth";
-  if (status === 404) return "model_unavailable";
-  if (status >= 500) return "provider_error";
-  return "bad_response";
-}
-
-async function fetchWithTimeout(url, init, timeoutMs) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const r = await fetch(url, Object.assign({}, init, { signal: ctrl.signal }));
-    return { ok: true, res: r };
-  } catch (e) {
-    return { ok: false, error: String(e && e.name === "AbortError" ? "timeout" : e).slice(0, 160) };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function deepSeekConfig(env) {
-  const base = String(env.AI_API_BASE || "").trim().replace(/\/+$/, "");
-  const key = String(env.AI_API_KEY || "").trim();
-  const model = String(env.AI_MODEL || "").trim();
-  if (!base || !key || !model) return null;
-  return { base, key, model };
-}
-
-function openaiCompatConfig(env, provider) {
-  const key = String(env[provider.keyEnv] || "").trim();
-  if (!key) return null;
-  const base = String(env[provider.baseEnv] || "").trim().replace(/\/+$/, "") || defaultBase(provider);
-  return { base, key };
-}
-function defaultBase(p) {
-  if (p.id === "groq") return "https://api.groq.com/openai/v1";
-  if (p.id === "openrouter") return "https://openrouter.ai/api/v1";
-  if (p.id === "radeon" || p.id === "radeon_qwen") return "https://developer.amd.com.cn/radeon/api/v1";
-  if (p.id === "workbuddy") return "http://127.0.0.1:57891/v1";
-  if (p.id === "qwen_gw") return "http://127.0.0.1:8787/v1";
-  return "";
-}
-
-function extractOpenAi(data) {
-  const text = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
-  return { text, usage: (data && data.usage) || null, modelId: (data && data.model) || null };
-}
-// Workers AI 的 Text Generation 现在返回 OpenAI 风格对象
-// （{id, object:"chat.completion", choices:[{message:{content}}], usage}），
-// 历史形状还有 {response:{content}} / {response:"…"} / {result:"…"}。
-// 全部兼容，否则解析不到内容会把实际可用的免费模型误判为不可用。
-function extractWorkersAi(res) {
-  if (!res) return { text: "", usage: null };
-  if (typeof res === "string") return { text: res, usage: null };
-  let text = "";
-  const c0 = res.choices && Array.isArray(res.choices) ? res.choices[0] : null;
-  if (c0) {
-    const msg = c0.message || c0.delta || {};
-    if (typeof msg.content === "string") text = msg.content;
-    else if (typeof c0.text === "string") text = c0.text;
-    else if (Array.isArray(msg.content)) text = msg.content.map((x) => (typeof x === "string" ? x : (x && x.text) || "")).join("");
-    if (!text && typeof msg.reasoning_content === "string") text = msg.reasoning_content;
-  }
-  if (!text) {
-    const r = res.response;
-    if (typeof r === "string") text = r;
-    else if (r && typeof r.content === "string") text = r.content;
-    else if (r && Array.isArray(r.content)) text = r.content.map((x) => (typeof x === "string" ? x : (x && x.text) || "")).join("");
-    else if (typeof res.result === "string") text = res.result;
-  }
-  return { text, usage: res.usage || null, modelId: res.model || null };
-}
-
-function normalizeUsage(u) {
-  if (!u) return null;
-  const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? u.prompt ?? 0) || 0;
-  const completion = Number(u.completion_tokens ?? u.output_tokens ?? u.completion ?? 0) || 0;
-  if (!prompt && !completion) return null;
-  return {
-    prompt_tokens: prompt,
-    completion_tokens: completion,
-    total_tokens: Number(u.total_tokens ?? prompt + completion) || prompt + completion,
-    cache_hit_tokens: Number(u.prompt_cache_hit_tokens ?? 0) || 0,
-    cache_miss_tokens: Number(u.prompt_cache_miss_tokens ?? 0) || (prompt ? prompt - (Number(u.prompt_cache_hit_tokens) || 0) : 0)
-  };
-}
-
 function parseJson(text) {
   const raw = String(text || "").trim();
   try { return JSON.parse(raw); } catch { /* 继续尝试 */ }
@@ -247,112 +182,39 @@ function parseJson(text) {
   return null;
 }
 
-// —— 单个候选模型的调用 ——
-async function callCandidate(env, cand, args) {
-  const p = providerOf(cand);
-  const t0 = Date.now();
-  const timeoutMs = args.timeoutMs || DEFAULT_TIMEOUT_MS;
-  const messages = [{ role: "system", content: args.system }, { role: "user", content: args.user }];
-
-  if (cand.provider === "workersai") {
-    if (!env.AI) return { ok: false, code: "binding_missing", detail: "worker 未绑定 ai", latency_ms: Date.now() - t0 };
-    try {
-      // Workers AI 各模型对 response_format 支持不一致：不支持的模型会直接返回空 content，
-      // 反而把可用的免费模型判成不可用。因此 JSON 只靠提示词约束，不发送该参数。
-      const body = { messages, max_tokens: args.maxTokens, temperature: args.temperature ?? 0.2 };
-      const res = await Promise.race([
-        env.AI.run(cand.model, body),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs))
-      ]);
-      const ex = extractWorkersAi(res);
-      if (!ex.text) {
-        // 空响应时把原始结构片段带出来，便于确认字段形状；只截 160 字，不落库。
-        let preview = "";
-        try { preview = JSON.stringify(res).slice(0, 600); } catch { preview = String(res).slice(0, 600); }
-        return { ok: false, code: "empty_response", detail: preview, latency_ms: Date.now() - t0 };
-      }
-      return { ok: true, text: ex.text, json: cand.jsonMode !== false ? parseJson(ex.text) : null, usage: normalizeUsage(ex.usage), latency_ms: Date.now() - t0 };
-    } catch (e) {
-      const msg = String(e && e.message || e);
-      return { ok: false, code: /timeout/.test(msg) ? "timeout" : /exceed|limit|quota|capacity/i.test(msg) ? "rate_limited" : "provider_error", detail: msg.slice(0, 160), latency_ms: Date.now() - t0 };
-    }
-  }
-
-  // OpenAI 兼容通道（DeepSeek 与已配置的第三方）
-  let base = "", key = "", model = cand.model;
-  if (cand.provider === "deepseek") {
-    const cfg = deepSeekConfig(env);
-    if (!cfg) return { ok: false, code: "ai_not_configured", detail: "缺少 AI_API_BASE/AI_API_KEY/AI_MODEL" };
-    base = cfg.base; key = cfg.key;
-    if (cand.model === "env:AI_MODEL") model = cfg.model;
-  } else {
-    const cfg = openaiCompatConfig(env, p);
-    if (!cfg) return { ok: false, code: "key_not_configured", detail: "缺少 " + p.keyEnv };
-    base = cfg.base; key = cfg.key;
-    // 第三方通道的模型 id 由 Secret 决定（cand.model 形如 "env:GROQ_MODEL"）。
-    if (String(cand.model).indexOf("env:") === 0) {
-      const varName = String(cand.model).slice(4);
-      const v = String(env[varName] || "").trim();
-      if (!v) return { ok: false, code: "model_not_configured", detail: "缺少 " + varName };
-      model = v;
-    }
-    if (!base) return { ok: false, code: "base_not_configured", detail: "缺少 " + (p.baseEnv || "接入地址") };
-  }
-  if (!base) return { ok: false, code: "base_not_configured", detail: "" };
-
-  const payload = { model, messages, temperature: args.temperature ?? 0.2, max_tokens: args.maxTokens };
-  if (cand.jsonMode !== false && cand.provider === "deepseek") payload.response_format = { type: "json_object" };
-  const f = await fetchWithTimeout(base + "/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + key },
-    body: JSON.stringify(payload)
-  }, timeoutMs);
-  if (!f.ok) return { ok: false, code: f.error === "timeout" ? "timeout" : "network_error", detail: f.error, latency_ms: Date.now() - t0 };
-  const status = f.res.status;
-  if (status !== 200) {
-    const t = (await f.res.text().catch(() => "")).slice(0, 160);
-    return { ok: false, code: classifyError(status, t), http_status: status, detail: t, latency_ms: Date.now() - t0 };
-  }
-  const data = await f.res.json().catch(() => null);
-  const ex = extractOpenAi(data);
-  if (!ex.text) return { ok: false, code: "empty_response", http_status: 200, detail: "", latency_ms: Date.now() - t0 };
-  return {
-    ok: true, text: ex.text, json: cand.jsonMode !== false ? parseJson(ex.text) : null,
-    usage: normalizeUsage(ex.usage), model_id: ex.modelId, latency_ms: Date.now() - t0
-  };
+function deepSeekConfig(env) {
+  const base = String(env.AI_API_BASE || "").trim().replace(/\/+$/, "");
+  const key = String(env.AI_API_KEY || "").trim();
+  const model = String(env.AI_MODEL || "").trim();
+  if (!base || !key || !model) return null;
+  return { base, key, model };
 }
 
-function paidCost(env, usage, modelId, peak) {
-  const canonical = resolveModel(modelId || env.AI_MODEL).canonical;
-  if (usage) {
-    const c = costFromUsage(usage, canonical, peak);
-    return { cost_usd: c.usd, cost_cny: c.cny, basis: "api_usage", canonical };
-  }
-  return { cost_usd: 0, cost_cny: 0, basis: "unknown", canonical };
+// 默认接入地址（网关自用的兜底；router 的 PROVIDERS 表是主来源）。
+// 只用于判断"这条通道配没配全"，不用于发请求（发请求由 router 统一负责）。
+function defaultBase(p) {
+  if (p.id === "groq") return "https://api.groq.com/openai/v1";
+  if (p.id === "openrouter") return "https://openrouter.ai/api/v1";
+  if (p.id === "radeon" || p.id === "radeon_qwen") return "https://developer.amd.com.cn/radeon/api/v1";
+  if (p.id === "workbuddy") return "http://127.0.0.1:57891/v1";
+  if (p.id === "qwen_gw") return "http://127.0.0.1:8787/v1";
+  return "";
 }
 
-// —— 路由表 ——
-function candidateConfigured(env, m) {
-  const p = AI_PROVIDERS[m.provider];
-  if (!p) return false;
-  if (m.provider === "workersai") return !!env.AI;
-  if (m.provider === "deepseek") return !!deepSeekConfig(env);
-  if (!String(env[p.keyEnv] || "").trim()) return false;
-  const base = defaultBase(p) || String(env[p.baseEnv] || "").trim();
-  if (!base) return false;
-  if (m.needsModelEnv && !String(env[m.needsModelEnv] || "").trim()) return false;
-  return true;
-}
-
+// ---- 候选池：AI_MODEL_POOL 按任务/优先级派生，交给路由核执行 ----
+// 两道隐私闸门都已在这一步完成（与合并前同一顺序、同一判定来源）：
+//   1. modelsForTask 的档案闸门——archiveContext=true 时按 ai-resources 目录
+//      过滤掉未授权读档案的提供商（radeon 等已授权第三方仍保留，这是 2026-11-10 政策）；
+//   2. archiveContext=false（明确通用问题）且未开 AI_ALLOW_THIRD_PARTY_GENERAL 时，
+//      只留 Workers AI / DeepSeek——"配置了 Key 不等于放开通用外发"。
+// 路由核不再二次过滤（allowProviders 留作委托方的通用能力，本入口不需要）。
 function candidates(env, args) {
   const task = args.task || "light";
-  // 2026-11-10 档案政策：默认按“可能含档案内容”处理，免费模型都可以参与。
-  // archiveContext=false 表示明确的通用问题；这条路径仍尊重 AI_ALLOW_THIRD_PARTY_GENERAL：
-  // 开关关着就只走 Workers AI / DeepSeek，避免“配置了 Key 就等于放开通用外发”。
-  const thirdPartyGeneral = String(env.AI_ALLOW_THIRD_PARTY_GENERAL || "") === "1";
+  // archiveContext=false 表示明确的通用问题；这条路径仍尊重 AI_ALLOW_THIRD_PARTY_GENERAL，
+  // 开关关着就只走 Workers AI / DeepSeek，避免"配置了 Key 就等于放开通用外发"。
   const archiveContext = args.archiveContext !== false;
-  let pool = modelsForTask(task, { archiveContext, needJson: args.json !== false })
-    .filter((m) => candidateConfigured(env, m));
+  let pool = modelsForTask(task, { archiveContext, needJson: args.json !== false });
+  const thirdPartyGeneral = String(env.AI_ALLOW_THIRD_PARTY_GENERAL || "") === "1";
   if (!archiveContext && !thirdPartyGeneral) {
     pool = pool.filter((m) => m.provider === "workersai" || m.provider === "deepseek");
   }
@@ -360,7 +222,19 @@ function candidates(env, args) {
   const free = pool.filter((m) => m.tier === "free").sort(byPriority);
   const paid = pool.filter((m) => m.tier === "paid").sort(byPriority);
   // 深度任务：DeepSeek 优先；轻量任务：免费优先，付费兜底。
-  return task === "deep" ? paid.concat(free) : free.concat(paid);
+  const ordered = task === "deep" ? paid.concat(free) : free.concat(paid);
+  // 转成路由核的候选形状：key/label/tier/model/provider + cooldown_key。
+  // cooldown_key 用 provider:model，与 router 日常链的通道 key 是两个键空间，
+  // 各自冷却互不干扰——但同一份 dq:cool:v1 存储，读一次就够。
+  return ordered.map((m) => ({
+    key: m.provider + ":" + m.model,
+    cooldown_key: m.provider + ":" + m.model,
+    provider: m.provider,
+    model: m.model,
+    label: m.display || (m.provider + " " + m.model),
+    tier: m.tier,
+    lastResort: !!m.lastResort
+  }));
 }
 
 /**
@@ -374,124 +248,129 @@ export async function aiChat(env, args) {
   const task = args.task || "light";
   const list = candidates(env, args);
   const peak = isPeak();
-  const attempts = [];
-  let fellBack = false;
 
   if (!list.length) {
-    return { ok: false, code: "no_route", task, attempts: [], detail: "没有符合任务与隐私约束的模型", user_message: "服务端还没有配置可用的模型通道；请先在「我的 → 模型与服务」查看配置。" };
+    return {
+      ok: false, code: "no_route", task, attempts: [],
+      detail: "没有符合任务与隐私约束的模型",
+      user_message: "服务端还没有配置可用的模型通道；请先在「我的 → 模型与服务」查看配置。"
+    };
   }
 
   const limits = budgetLimits(env);
   const bud = await budgetState(env);
-  // 尝试次数上限：避免一次请求把整池模型全撞一遍，拖长响应时间。
-  let freeTries = 0, paidTries = 0, lastResortTried = false;
 
-  for (let i = 0; i < list.length; i++) {
-    const cand = list[i];
-    const p = AI_PROVIDERS[cand.provider];
-    const healthKey = cand.provider + ":" + cand.model;
+  const r = await callModel(env, {
+    messages: [
+      { role: "system", content: String(args.system || "") },
+      { role: "user", content: String(args.user || "") }
+    ],
+    maxTokens: args.maxTokens,
+    temperature: args.temperature,
+    timeoutMs: args.timeoutMs || DEFAULT_TIMEOUT_MS,
+    task,
+    // P1-6 付费口径（Owner 指令原文：「免费优先 + DeepSeek 付费预算 + 降级」）：
+    // 付费候选始终留在池里，deep 排前、light 排后，能不能真的发由 paidGate 决定
+    // ——这是网关预算闸（D1 日账 + KV 月账，读失败 fail-closed）合并成一个布尔传给路由核。
+    // 注意与 /api/ai-chat 的"只有 AI 详答能付费"是两条链各自的口径：那条链直接调路由核；
+    // 本入口（助理/整理/归纳等）历史上就是"免费优先、预算内付费兜底"，合并保持语义不变。
+    allowPaid: true,
+    paidGate: bud.paid_allowed,
+    maxAttempts: FREE_MAX_ATTEMPTS + PAID_MAX_ATTEMPTS,
+    orderedCandidates: list,
+    // JSON 任务给 DeepSeek 传 response_format:{type:"json_object"}（路由核按 provider 判断）。
+    responseFormatJson: args.json !== false,
+    skipUsageLog: true,   // 台账由本层写（含 ai-pricing 真值成本），路由核不重复记
+    probe: false
+  });
 
-    const isLastResort = !!cand.lastResort;
-    if (isLastResort && lastResortTried) {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "last_resort_used" });
-      continue;
-    }
-    if (cand.tier === "free" && !isLastResort && freeTries >= FREE_MAX_ATTEMPTS) {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "attempt_cap" });
-      continue;
-    }
-    if (cand.tier === "paid" && paidTries >= PAID_MAX_ATTEMPTS) {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "attempt_cap" });
-      continue;
-    }
-    if (cand.tier === "paid" && !bud.paid_allowed) {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "budget_exhausted" });
-      continue;
-    }
-    const h = await healthOf(env, healthKey);
-    if (h.cooling) {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "cooling_down" });
-      continue;
-    }
-    if (cand.tier === "free" && !env.AI && cand.provider === "workersai") {
-      attempts.push({ provider: cand.provider, model: cand.model, skipped: "binding_missing" });
-      continue;
-    }
-    if (fellBack) attempts.push({ note: "fallback" });
+  const attemptLog = (r.attempts || []).map((a) => ({
+    provider: a.provider, model: a.model, label: a.label, tier: a.tier,
+    ok: !!a.ok,
+    ...(a.skipped ? { skipped: a.skipped } : {}),
+    ...(a.ok || a.skipped ? {} : { code: a.code, http_status: null, detail: String(a.detail || "").slice(0, 120) }),
+    ms: a.ms || 0
+  }));
 
-    if (isLastResort) lastResortTried = true;
-    if (cand.tier === "free") freeTries++; else paidTries++;
-    const res = await callCandidate(env, cand, args);
-    await recordHealth(env, healthKey, res.ok);
-    await bumpCalls(env);
-
-    if (res.ok) {
-      // 兜底判定：免费池出现过真实错误或本轮被跳过（冷却/未绑定），最终由付费模型完成，都算兜底。
-      if (cand.tier === "paid" && attempts.some((a) => a.code || a.skipped)) fellBack = true;
-      let cost = { cost_usd: 0, cost_cny: 0, basis: "free", canonical: null };
-      if (cand.tier === "paid") {
-        cost = paidCost(env, res.usage, res.model_id || cand.model, peak);
-        if (res.usage === null) {
-          const est = estimateCallCost(Math.ceil((String(args.user || "").length + String(args.system || "").length) / 1.6), Math.ceil((res.text || "").length / 1.6), cost.canonical, peak, 0);
-          cost = { cost_usd: est.usd, cost_cny: est.cny, basis: "estimated", canonical: cost.canonical };
-        }
+  if (r.ok) {
+    const tier = r.tier || (attemptLog.find((a) => a.ok) || {}).tier || "free";
+    const isFree = tier !== "paid";
+    // 成本：付费成功按 ai-pricing 真值算（上游回 usage 就按真值，没回就标 estimated），
+    // 并把真值记进两道账：D1 daily_cost（护栏，与 route 同一张表）+ KV 月账。
+    let cost = { cost_usd: 0, cost_cny: 0, basis: "free", canonical: null };
+    if (!isFree) {
+      const canonical = resolveModel(r.model || env.AI_MODEL).canonical;
+      if (r.usage) {
+        const c = costFromUsage(r.usage, canonical, peak);
+        cost = { cost_usd: c.usd, cost_cny: c.cny, basis: "api_usage", canonical };
+      } else {
+        const est = estimateCallCost(
+          Math.ceil((String(args.user || "").length + String(args.system || "").length) / 1.6),
+          Math.ceil((r.text || "").length / 1.6), canonical, peak, 0);
+        cost = { cost_usd: est.usd, cost_cny: est.cny, basis: "estimated", canonical };
+      }
+      if (cost.cost_cny > 0) {
+        // 路由核在委托形态下不记护栏账（skipUsageLog），这里补上：D1 日账 + KV 月账。
+        await addTodayCost(env, Math.max(cost.cost_cny, PAID_COST_PER_CALL_RMB));
         await addPaidSpend(env, cost.cost_cny);
       }
-      const tokenSource = res.usage ? "api" : "unavailable";
-      await logUsage(env, {
-        id: usageId(), ts, provider: cand.provider, model: res.model_id || cand.model, task,
-        ok: true, http_status: 200, error_code: null,
-        prompt_tokens: res.usage ? res.usage.prompt_tokens : null,
-        completion_tokens: res.usage ? res.usage.completion_tokens : null,
-        cache_hit_tokens: res.usage ? res.usage.cache_hit_tokens : null,
-        cache_miss_tokens: res.usage ? res.usage.cache_miss_tokens : null,
-        token_source: tokenSource, free: cand.tier === "free",
-        cost_usd: cost.cost_usd, cost_cny: cost.cost_cny, cost_basis: cost.basis,
-        fell_back: fellBack, attempts: i + 1, latency_ms: res.latency_ms ?? (Date.now() - started)
-      });
-      return {
-        ok: true, text: res.text, json: res.json, usage: res.usage,
-        model: res.model_id || cand.model, model_display: cand.display,
-        provider: cand.provider, provider_name: p ? p.name : cand.provider,
-        tier: cand.tier, free: cand.tier === "free", task,
-        cost: { usd: cost.cost_usd, cny: cost.cost_cny, basis: cost.basis, paid_model: cand.tier === "paid" },
-        token_source: tokenSource,
-        fell_back: fellBack, attempts: i + 1, attempt_log: attempts,
-        latency_ms: res.latency_ms ?? (Date.now() - started),
-        budget: { daily_limit_cny: limits.daily, monthly_limit_cny: limits.monthly }
-      };
     }
-
-    attempts.push({
-      provider: cand.provider, model: cand.model, code: res.code,
-      http_status: res.http_status || null, detail: (res.detail || "").slice(0, 120)
-    });
+    await bumpCalls(env);
+    const tokenSource = r.usage ? "api"
+      : (Number(r.prompt_tokens) > 0 && r.tokens_estimated === 0 ? "api" : "unavailable");
     await logUsage(env, {
-      id: usageId(), ts, provider: cand.provider, model: cand.model, task,
-      ok: false, http_status: res.http_status || null, error_code: res.code,
-      prompt_tokens: null, completion_tokens: null, cache_hit_tokens: null, cache_miss_tokens: null,
-      token_source: "unavailable", free: cand.tier === "free",
-      cost_usd: 0, cost_cny: 0, cost_basis: res.code === "key_not_configured" || res.code === "ai_not_configured" ? "not_called" : "unknown",
-      fell_back: fellBack, attempts: i + 1, latency_ms: res.latency_ms ?? (Date.now() - started)
+      id: usageId(), ts, provider: r.provider, model: r.model, task,
+      ok: true, http_status: 200, error_code: null,
+      prompt_tokens: r.usage ? r.usage.prompt_tokens : null,
+      completion_tokens: r.usage ? r.usage.completion_tokens : null,
+      cache_hit_tokens: r.usage ? r.usage.cache_hit_tokens : null,
+      cache_miss_tokens: r.usage ? r.usage.cache_miss_tokens : null,
+      token_source: tokenSource, free: isFree,
+      cost_usd: cost.cost_usd, cost_cny: cost.cost_cny, cost_basis: cost.basis,
+      fell_back: attemptLog.length > 1, attempts: attemptLog.length,
+      latency_ms: r.ms ?? (Date.now() - started)
     });
-    // 认证/配置类错误换下一个候选即可，不必重试当前模型
+    return {
+      ok: true, text: r.text, json: args.json === false ? null : parseJson(r.text),
+      usage: r.usage, model: r.model, model_display: r.label,
+      provider: r.provider, provider_name: r.provider_name || r.provider,
+      tier, free: isFree, task,
+      cost: { usd: cost.cost_usd, cny: cost.cost_cny, basis: cost.basis, paid_model: !isFree },
+      token_source: tokenSource,
+      fell_back: attemptLog.length > 1, attempts: attemptLog.length, attempt_log: attemptLog,
+      latency_ms: r.ms ?? (Date.now() - started),
+      budget: { daily_limit_cny: limits.daily, monthly_limit_cny: limits.monthly }
+    };
   }
 
-  // 选择最有信息量的错误：真实的供应商故障优先于"某通道未配置"，
-  // 否则用户看到的永远是末尾那条 not_configured，掩盖了真正失败原因。
-  const NOT_CONFIGURED = ["ai_not_configured", "key_not_configured", "binding_missing", "base_not_configured"];
-  const realErrors = attempts.filter((a) => a.code && !NOT_CONFIGURED.includes(a.code));
-  const last = realErrors.pop() || attempts.filter((a) => a.code).pop() || {};
+  // 失败：把路由核的失败原因翻译回本层的错误码词表（index.js 有按码分支的判断）。
+  const NOT_CONFIGURED = ["ai_not_configured", "key_not_configured", "binding_missing", "base_not_configured", "not_configured", "model_not_configured"];
+  const real = attemptLog.filter((a) => a.code && !NOT_CONFIGURED.includes(a.code));
+  const last = real.pop() || attemptLog.filter((a) => a.code).pop() || {};
+  const code = r.code === "no_route"
+    ? (list.some((c) => c.provider === "groq" || c.provider === "zhipu") ? "key_not_configured" : "ai_not_configured")
+    : (last.code || r.code || "all_providers_failed");
+
+  await logUsage(env, {
+    id: usageId(), ts, provider: last.provider || "none", model: last.model || "none", task,
+    ok: false, http_status: null, error_code: code,
+    prompt_tokens: null, completion_tokens: null, cache_hit_tokens: null, cache_miss_tokens: null,
+    token_source: "unavailable", free: true,
+    cost_usd: 0, cost_cny: 0, cost_basis: NOT_CONFIGURED.includes(code) ? "not_called" : "unknown",
+    fell_back: true, attempts: attemptLog.length, latency_ms: r.ms ?? (Date.now() - started)
+  });
+
   return {
-    ok: false, code: last.code || "all_providers_failed", task,
-    detail: (last.detail || "").slice(0, 160),
-    attempts, fell_back: fellBack,
-    user_message: friendlyMessage(last.code, bud)
+    ok: false, code, task,
+    detail: String(r.detail || "").slice(0, 160),
+    attempts: attemptLog, fell_back: attemptLog.length > 1,
+    degraded: true,
+    user_message: friendlyMessage(code, bud)
   };
 }
 
 function friendlyMessage(code, bud) {
-  if (code === "rate_limited") return "模型暂时限流，稍后再问一次；你的输入内容没有被丢弃。";
+  if (code === "rate_limited" || code === "http_429") return "模型暂时限流，稍后再问一次；你的输入内容没有被丢弃。";
   if (code === "timeout") return "模型响应超时。可以再问一次，或把问题拆小一点。";
   if (code === "budget_exhausted" || (bud && !bud.paid_allowed && !code)) return "本月/今日付费额度已用完，已自动停止付费调用。";
   if (code === "ai_not_configured" || code === "key_not_configured") return "服务端还没有配置可用模型。";
@@ -499,9 +378,11 @@ function friendlyMessage(code, bud) {
   return "模型暂时不可用，稍后再试；已保留你的输入。";
 }
 
-// 供 /m/api/ai/status 等只读接口使用
+// 供 /m/api/ai/status 等只读接口使用。
+// 健康度改读 model-router 的 dq:cool:v1（合并后的唯一真相），不再维护第二份 ai:health:*。
 export async function aiStatus(env) {
   const bud = await budgetState(env);
+  const cool = await readCooldowns(env).catch(() => ({}));
   const providers = [];
   for (const id of Object.keys(AI_PROVIDERS)) {
     const p = AI_PROVIDERS[id];
@@ -518,8 +399,8 @@ export async function aiStatus(env) {
       if (!env.AI_MODEL) missing.push("AI_MODEL");
     } else {
       const hasKey = !!(env[p.keyEnv] && String(env[p.keyEnv]).trim());
-      const pool = models[0] || {};
-      const modelVar = pool.needsModelEnv || null;
+      const pool0 = models[0] || {};
+      const modelVar = pool0.needsModelEnv || null;
       const baseVar = p.baseEnv || null;
       const hasBase = !!defaultBase(p) || !!(baseVar && String(env[baseVar] || "").trim());
       const hasModel = !modelVar || !!(env[modelVar] && String(env[modelVar]).trim());
@@ -530,8 +411,12 @@ export async function aiStatus(env) {
     }
     const health = [];
     for (const m of models) {
-      const h = await healthOf(env, id + ":" + m.model);
-      health.push({ model: m.model, display: m.display, cooling: h.cooling, fails: h.fails });
+      const until = Number(cool[id + ":" + m.model]) || 0;
+      health.push({
+        model: m.model, display: m.display,
+        cooling: until > Date.now(),
+        fails: until > Date.now() ? 1 : 0
+      });
     }
     providers.push({
       id, name: p.name, free: !!p.free, paid: !!p.paid,
@@ -558,34 +443,51 @@ export async function aiStatus(env) {
 
 // 只测试一个已配置的提供商，不参与任务路由、不读取档案。
 // 用途：模型与服务页的「测试连接」；合成提示词，成功与否都返回真实错误。
+// P1-6：执行交给路由核的探针形态（单候选、无降级、不冷却、不落台账），
+// 台账只在本层写一行 task='probe'。
 export async function probeProvider(env, providerId, modelKey) {
   const wanted = String(modelKey || "").trim();
   const cand = AI_MODEL_POOL.find((m) => m.provider === providerId && (!wanted || m.model === wanted));
   if (!cand) return { ok: false, code: wanted ? "unknown_model" : "unknown_provider", provider: providerId };
-  const res = await callCandidate(env, cand, {
-    task: "light",
-    system: "你是连通性探针。只输出一句不超过 10 个字的中文，不要解释。",
-    user: "合成测试文本（不含任何个人档案）：请回复「连接正常」。",
+  const started = Date.now();
+  const r = await callModel(env, {
+    messages: [
+      { role: "system", content: "你是连通性探针。只输出一句不超过 10 个字的中文，不要解释。" },
+      { role: "user", content: "合成测试文本（不含任何个人档案）：请回复「连接正常」。" }
+    ],
     maxTokens: 256,
-    json: false,
-    timeoutMs: 20000
+    temperature: 0,
+    timeoutMs: 20000,
+    task: "probe",
+    allowPaid: cand.tier === "paid",
+    maxAttempts: 1,
+    orderedCandidates: [{
+      key: cand.provider + ":" + cand.model,
+      cooldown_key: cand.provider + ":" + cand.model,
+      provider: cand.provider, model: cand.model,
+      label: cand.display || cand.model, tier: cand.tier
+    }],
+    skipUsageLog: true,
+    probe: true
   });
-  const u = res.usage || null;
+  const u = r.ok ? (r.usage || null) : null;
+  const code = r.ok ? null : (r.code === "no_route" ? "key_not_configured" : r.code);
   await logUsage(env, {
-    id: usageId(), ts: new Date().toISOString(), provider: providerId, model: res.model_id || cand.model,
-    task: "probe", ok: !!res.ok, http_status: res.http_status || (res.ok ? 200 : null),
-    error_code: res.code || null,
+    id: usageId(), ts: new Date().toISOString(), provider: providerId, model: r.model || cand.model,
+    task: "probe", ok: !!r.ok, http_status: r.ok ? 200 : null,
+    error_code: code,
     prompt_tokens: u && u.prompt_tokens, completion_tokens: u && u.completion_tokens,
     cache_hit_tokens: u && u.cache_hit_tokens, cache_miss_tokens: u && u.cache_miss_tokens,
     // token_source 只有一个说法：供应商回了 usage 记 'api'，拿不到记 'unavailable'。
-    // 这里以前写 'api_usage'，和主链路的 'api' 是两个词，面板按值过滤时永远漏掉探针行。
     token_source: u ? "api" : "unavailable",
-    free: cand.tier === "free", cost_usd: 0, cost_cny: 0, cost_basis: cand.tier === "free" ? "free" : "estimated",
-    fell_back: false, attempts: 1, latency_ms: res.latency_ms || null
+    free: cand.tier === "free", cost_usd: 0, cost_cny: 0,
+    cost_basis: cand.tier === "free" ? "free" : "estimated",
+    fell_back: false, attempts: 1, latency_ms: r.ms || (Date.now() - started)
   });
   return {
-    ok: !!res.ok, provider: providerId, model: res.model_id || cand.model,
-    tier: cand.tier, code: res.code || null, detail: res.detail || null,
-    latency_ms: res.latency_ms || null, usage: u
+    ok: !!r.ok, provider: providerId, model: r.model || cand.model,
+    tier: cand.tier, code,
+    detail: r.detail ? String(r.detail).slice(0, 200) : null,
+    latency_ms: r.ms || (Date.now() - started), usage: u
   };
 }

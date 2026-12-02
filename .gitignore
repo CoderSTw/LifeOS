@@ -137,3 +137,11 @@ scripts/.deck_out/
 .health_token.*
 # 生成的 .shortcut 里烧了同一个令牌，同样不入库（可由脚本重新生成）
 *.shortcut
+
+.cdp_token
+.cdp-profile/
+
+# 2026-12-02 设计语言 v2.0 本地验收截图与一次性预览页
+.shots/
+.tmp-*.html
+tests/_dump/

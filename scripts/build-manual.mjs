@@ -53,7 +53,10 @@ const payload = {
 const js = "// 本文件由 scripts/build-manual.mjs 自动生成，请勿手改。\n" +
   "// 权威来源：docs/manual/LifeOS_用户操作手册.md（改文案请改那个文件，然后重新构建）\n" +
   "export const MANUAL = " + JSON.stringify(payload) + ";\n" +
-  "export const MANUAL_SOURCE_SHA256 = MANUAL.source_sha256;\n";
+  "export const MANUAL_SOURCE_SHA256 = MANUAL.source_sha256;\n" +
+  // 原文整份（Markdown）：手机端「没密钥 / 云端读不到」时的兜底直接用它，
+  // 不再在 mobile-page.js 里另写一套精简文案——两套说法迟早对不上（2026-12-01）。
+  "export const MANUAL_MD = " + JSON.stringify(md) + ";\n";
 fs.writeFileSync(OUT, js, "utf8");
 console.log("手册构建完成：", payload.chapters.length, "章，版本", payload.version, "更新于", payload.updated,
   "，正文指纹", payload.source_sha256.slice(0, 12), "→", OUT);

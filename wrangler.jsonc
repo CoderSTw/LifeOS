@@ -3,7 +3,7 @@
   // 生产部署请使用 wrangler.production.jsonc（见 Phase3A_云端配置准备清单.md）
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "lifeos-cloud-test",
-  "main": "src/index.js",
+  "main": "src/entry.js",
   "compatibility_date": "2026-10-30",
 
   "d1_databases": [
@@ -61,6 +61,21 @@
   "triggers": {
     "crons": ["0 3 * * *", "0 0 * * 1"]
   },
+
+  // ---- P2-2 Workflows（2026-11-24）：本地同样要有绑定，
+  // 否则 memory-intake 在 dev 下永远走同步降级通道，测不到 durable 分支。
+  "workflows": [
+    {
+      "binding": "MEMORY_INTAKE",
+      "name": "lifeos-memory-intake-local",
+      "class_name": "MemoryIntakeFlow"
+    },
+    {
+      "binding": "AGENT_TASKS",
+      "name": "lifeos-agent-tasks-local",
+      "class_name": "AgentTaskFlow"
+    }
+  ],
 
   // Cloudflare 原生限流绑定（Phase 3 审计 B10）
   // 本地用较宽松阈值（100 次 / 10 秒），避免干扰回归测试；

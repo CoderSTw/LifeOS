@@ -7,6 +7,7 @@ import { callModel } from "./model-router.js";
 import { parseReminder, createReminder } from "./reminders.js";
 import { ensureDailyDocument } from "./v3-pipeline.js";
 import { latestSynthesis } from "./synthesis.js";
+import { snapshotDocumentVersion } from "./doc-version.js";
 import { normalizeWhoAndLog } from "./name-normalize.js";
 
 export const RECORD_KINDS = ["past", "now", "idea", "todo"];
@@ -511,7 +512,7 @@ export async function applyCorrection(env, { oldText, newText }) {
   let rows = null;
   try {
     rows = await env.DB.prepare(
-      "SELECT doc_id,title,content,logical_key FROM documents " +
+      "SELECT doc_id,title,path,content,logical_key FROM documents " +
       "WHERE category='日常记录' AND COALESCE(deleted_at,'')='' AND content LIKE ?1 " +
       "ORDER BY created_at DESC LIMIT 5"
     ).bind("%" + o + "%").all();
@@ -526,6 +527,10 @@ export async function applyCorrection(env, { oldText, newText }) {
   const now = new Date().toISOString();
   const bytes = new TextEncoder().encode(content).length;
   const sha = await sha256Hex(content);
+  // P0-3（2026-11-24）：Agent/系统更正也属于覆盖正文，改前留旧版完整快照（失败不阻断更正）。
+  await snapshotDocumentVersion(env,
+    { doc_id: d.doc_id, path: d.path, title: d.title, content: String(d.content || "") },
+    { change_type: "correct", change_reason: "更正：" + o.slice(0, 60) + " → " + n.slice(0, 60), changed_by: "records/applyCorrection", source_ref: d.logical_key || d.doc_id });
   try {
     await env.DB.batch([
       env.DB.prepare(

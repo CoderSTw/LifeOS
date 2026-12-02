@@ -3,25 +3,48 @@
 // 运行：node tests/ai-gateway.test.mjs
 import assert from "node:assert/strict";
 import { aiChat, aiStatus, budgetState } from "../src/ai-gateway.js";
+import { invalidateCooldowns } from "../src/model-router.js";
 
 let n = 0;
-const t = async (name, fn) => { try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; } };
+const t = async (name, fn) => {
+  invalidateCooldowns();   // P1-6：冷却读有 45s 实例记忆，测试逐条隔离必须显式失效
+  try { await fn(); n++; console.log("  ok - " + name); } catch (e) { console.log("  FAIL - " + name + "\n    " + e.message); process.exitCode = 1; }
+};
 
 function stubKV() {
   const store = new Map();
   return {
     store,
     async get(k) { return store.has(k) ? store.get(k) : null; },
-    async put(k, v) { store.set(k, String(v)); }
+    async put(k, v) { store.set(k, String(v)); },
+    async delete(k) { store.delete(k); }
   };
 }
 
-function recordingDB() {
+// D1 桩：同时支持 .prepare().bind().run/all() 和 .prepare().all()。
+// opts.dailyCost：预置当日付费花费（合并后网关日账读 D1 daily_cost，
+// model-router 预算读同表同字段；KV 只留月账）。
+function recordingDB(opts) {
+  const dailyCost = opts && Number.isFinite(Number(opts.dailyCost)) ? Number(opts.dailyCost) : null;
   const inserts = [];
   return {
     inserts,
     prepare(sql) {
-      return { bind: (...a) => ({ async run() { inserts.push({ sql, args: a }); return { meta: { changes: 1 } }; }, async all() { return { results: [] }; } }) };
+      const stmt = {
+        bind: (...a) => ({
+          async run() { inserts.push({ sql, args: a }); return { meta: { changes: 1 } }; },
+          async all() {
+            if (dailyCost !== null && /daily_cost/.test(sql)) return { results: [{ cost_rmb: dailyCost }] };
+            return { results: [] };
+          }
+        }),
+        async run() { inserts.push({ sql, args: [] }); return { meta: { changes: 1 } }; },
+        async all() {
+          if (dailyCost !== null && /daily_cost/.test(sql)) return { results: [{ cost_rmb: dailyCost }] };
+          return { results: [] };
+        }
+      };
+      return stmt;
     }
   };
 }
@@ -152,11 +175,9 @@ await t("429 与超时被正确分类，且不会无限重试", async () => {
 });
 
 await t("日预算耗尽后停止付费调用，免费池仍可用", async () => {
-  const kv = stubKV();
-  const day = new Date().toISOString().slice(0, 10);
-  kv.store.set("ai:spend:day:" + day, "99");
+  // P1-6 单一真相：日账在 D1 daily_cost（北京日界），不再预置 KV ai:spend:day。
   const ai = stubAI(() => ({ response: { content: "free still works" }, usage: { prompt_tokens: 5, completion_tokens: 2 } }));
-  const env = { AI: ai, KV: kv, DB: recordingDB(), ...DEEPSEEK_ENV, AI_DAILY_BUDGET_CNY: "0.5" };
+  const env = { AI: ai, KV: stubKV(), DB: recordingDB({ dailyCost: 99 }), ...DEEPSEEK_ENV, AI_DAILY_BUDGET_CNY: "0.5" };
   const st = await budgetState(env);
   assert.equal(st.daily_exhausted, true);
   assert.equal(st.paid_allowed, false);
@@ -177,14 +198,12 @@ await t("KV 读失败时付费闸门 fail-closed，绝不当成没花过钱放�
 });
 
 await t("预算耗尽且无免费可用时，明确拒绝而不是静默花钱", async () => {
-  const kv = stubKV();
-  const day = new Date().toISOString().slice(0, 10);
-  kv.store.set("ai:spend:day:" + day, "99");
+  // P1-6 单一真相：日账预置改 D1 daily_cost（见 recordingDB），不再写 KV ai:spend:day。
   const realFetch = globalThis.fetch;
   let called = 0;
   globalThis.fetch = async () => { called++; return new Response("{}", { status: 200 }); };
   try {
-    const env = { KV: kv, DB: recordingDB(), ...DEEPSEEK_ENV };   // 无 Workers AI 绑定
+    const env = { KV: stubKV(), DB: recordingDB({ dailyCost: 99 }), ...DEEPSEEK_ENV };   // 无 Workers AI 绑定
     const r = await aiChat(env, { task: "deep", system: "s", user: "u", maxTokens: 50 });
     assert.equal(r.ok, false);
     assert.equal(called, 0, "预算耗尽时不得发出付费请求");
@@ -219,20 +238,30 @@ await t("拿不到 usage 时标注 unavailable，不伪造 Token", async () => {
 });
 
 await t("连续失败的模型进入冷却，成功后恢复", async () => {
+  // P1-6 单一真相：健康度只有 model-router 的 dq:cool:v1 一份（ai:health:* 已退役）。
+  // 语义（实现决定，测试是锁契约不是锁实现）：失败的通道进冷却后不是被硬排除，
+  // 而是「挪到链尾」——池里还有别的可用通道时优先用别的；全部冷却时才照试一次，
+  // 试成功即销账（这就是"恢复"）。
   const kv = stubKV();
   let mode = "fail";
-  const ai = stubAI(() => { if (mode === "fail") throw new Error("provider down"); return { response: { content: "ok" } }; });
+  const ai = stubAI(() => { if (mode === "fail") throw new Error("provider down"); return { response: { content: "ok" }, usage: { prompt_tokens: 3, completion_tokens: 2 } }; });
   const env = { AI: ai, KV: kv, DB: recordingDB() };
-  await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 50 });
-  await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 50 });
-  const cooling = Array.from(kv.store.keys()).filter((k) => k.startsWith("ai:health:"));
-  assert.ok(cooling.length > 0, "应记录供应商健康");
-  const h = JSON.parse(kv.store.get(cooling[0]));
-  assert.ok(h.fails >= 2 || h.until > Date.now(), "连续失败应累计或进入冷却");
+  const r1 = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 50 });
+  assert.equal(r1.ok, false);
+  const coolRaw = kv.store.get("dq:cool:v1");
+  assert.ok(coolRaw, "失败后应写入唯一冷却表 dq:cool:v1");
+  const cool = JSON.parse(coolRaw);
+  const keys = Object.keys(cool);
+  assert.ok(keys.length >= 1, "至少一条通道进入冷却");
+  assert.ok(keys.every((k) => Number(cool[k]) > Date.now()), "冷却值是到期时刻");
+  assert.ok(!Array.from(kv.store.keys()).some((k) => k.startsWith("ai:health:")), "旧双健康表不得复活");
   mode = "ok";
-  const r = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 50 });
-  assert.equal(r.ok, false, "冷却期内该模型不再被尝试");
-  assert.ok(r.attempts.every((a) => a.skipped === "cooling_down" || a.skipped === "budget_exhausted"));
+  const r2 = await aiChat(env, { task: "light", system: "s", user: "u", maxTokens: 50 });
+  assert.equal(r2.ok, true, "冷却链尾仍可被试到，上游恢复就应成功");
+  // 只销「被试成功那一条」的账：workersai 池里两个模型都进了冷却，
+  // 先试到谁成功就销谁，另一条没被试到就继续躺着——这是正确语义，不是残留 bug。
+  const cool2 = JSON.parse(kv.store.get("dq:cool:v1") || "{}");
+  assert.ok(!cool2["workersai:" + r2.model], "被试成功的通道冷却必须销账: " + r2.model);
 });
 
 await t("未配置任何通道时返回可读错误而不是崩溃", async () => {

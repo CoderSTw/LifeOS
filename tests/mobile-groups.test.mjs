@@ -49,9 +49,11 @@ test("U-054 / U-056：页签置顶；两张清单收进明细页；额度页逐�
 
   const tabs = modal.indexOf('class="dq-tabs"');
   const hero = modal.indexOf('class="dq-hero"');
+  const tip = modal.indexOf('id="dqGlanceTipBox"');
   const limits = modal.indexOf('data-pane="limits"');
   const detail = modal.indexOf('data-pane="detail"');
-  assert.ok(tabs > 0 && hero > tabs && limits > hero && detail > limits, "页签必须在顶部，顺序：页签→大数字→额度→明细");
+  assert.ok(hero > 0 && tip > hero && tabs > tip && limits > tabs && detail > limits,
+    "顺序必须是：大数字→补缺口提醒→页签→额度→明细（U-057）");
 
   // U-056：两张清单和 dailyPending 全部搬进明细页，第一屏不再被任务占满
   const detailHtml = modal.slice(detail);
@@ -86,27 +88,37 @@ test("U-054 / U-056：页签置顶；两张清单收进明细页；额度页逐�
   }
 });
 
-test("U-056：逐模型行双图标 + 已调用 / · / 剩余三列对齐，共享池不再单独一行", () => {
+test("U-057：逐模型行 logo+名单列，图标无灰底，已调用/·/剩余对齐，共池按品牌色着色", () => {
   const src = MOBILE_HTML;
-  // 图标：网站 + 模型双徽标，统一 18px / 12px
+  // 双图标 + 两个短名，顺序：网站 logo → 网站名 → 模型 logo → 模型名
   assert.match(src, /QUOTA_SITE_ICONS = \{/, "缺网站图标映射");
   assert.match(src, /QUOTA_MODEL_ICONS = \{/, "缺模型图标映射");
   assert.match(src, /ICON_QWEN = '<svg viewBox="0 0 24 24"/, "千问模型 logo 应复用 simple-icons 路径");
-  assert.match(src, /'modelscope-free': \{ svg: ICON_QWEN/, "魔搭行要显示 魔搭 + Qwen 双图标");
-  assert.match(src, /\.dq-mark\{width:18px;height:18px/, "图标尺寸必须统一");
-  assert.match(src, /\.dq-mark svg\{width:12px;height:12px/, "图形尺寸必须统一");
-  assert.match(src, /marks\.appendChild\(mark\(site, 'site'\)\)/, "网站图标应出现在模型图标前");
-  assert.match(src, /marks\.appendChild\(mark\(model, 'model'\)\)/, "模型图标应在网站图标后");
+  assert.match(src, /'modelscope-free': \{ svg: ICON_QWEN, color: '#6950EF', short: 'Qwen3\.8'/, "魔搭行要显示 魔搭 + Qwen 双图标");
+  assert.match(src, /\.dq-mark\{width:14px;height:14px/, "图标尺寸必须统一");
+  assert.match(src, /\.dq-mark svg\{width:14px;height:14px/, "图形尺寸必须统一");
+  assert.match(src, /background:transparent/, "logo 不许带灰底阴影，只要图标本身");
+  assert.doesNotMatch(src, /\.dq-mark\.model\{/, "旧的模型图标灰底样式必须删掉");
+  assert.match(src, /name\.appendChild\(mark\(site, 'site'\)\)/, "网站 logo 必须在最前");
+  assert.match(src, /name\.appendChild\(el\('span', 'dq-limit-site', site\.short/, "网站短名应在网站 logo 后");
+  assert.match(src, /name\.appendChild\(mark\(model, 'model'\)\)/, "模型 logo 应在网站名后");
+  assert.match(src, /var modelText = el\('span', 'dq-limit-model', model\.short/, "模型短名应单独成列");
+  assert.match(src, /name\.appendChild\(modelText\)/, "模型短名应在模型 logo 后");
   // 三列对齐：文字列 + 已调用 + 间隔点 + 剩余，四列 grid
-  assert.match(src, /\.dq-limit-row\{display:grid;grid-template-columns:minmax\(0,1fr\) 11\.5ch \.8ch 16ch/, "行内列宽必须固定，已调用/·/剩余才会对齐");
+  assert.match(src, /\.dq-limit-row\{display:grid;grid-template-columns:minmax\(0,1fr\) 68px 6px 88px/, "行内列宽必须固定，已调用/·/剩余才会对齐");
   assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-num', '已调用 ' \+ calls \+ ' 次'\)\)/, "已调用单独一列");
   assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-sep', left \? '·' : ''\)\)/, "间隔点单独一列");
-  assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-left', left\)\)/, "剩余单独一列");
-  // 共享池：成员行共用池子剩余，不再插池子行
+  assert.match(src, /box\.appendChild\(leftCell\)/, "剩余单独一列");
+  // 单位 shorten + 9975 口径说明
+  assert.match(src, /replace\(\/USD\\s\*等值\/i, '\$'\)/, "USD 等值得写成 $，别占版面");
+  assert.match(src, /池子按官方 UTC 日重置（北京 08:00）/, "共享池剩余要写清重置窗口");
+  assert.match(src, /本行「已调用」按北京时间 0 点起统计/, "两种时间口径必须说明，不然 9975 看着像算错");
+  // 共享池：成员行共用池子剩余，不再插池子行；共池小标按品牌色
   assert.doesNotMatch(src, /dq-limit-pool/, "单独共享池行必须删掉");
-  assert.match(src, /return poolByKey\[\(m\.limit_unit \|\| '次'\) \+ '#' \+ m\.shared_group\] \|\| null/, "共享模型应能取到同组池子");
-  assert.match(src, /return '剩余 ' \+ fmt\(pool\.remaining\) \+ ' ' \+ \(pool\.unit \|\| m\.limit_unit \|\| '次'\)/, "共享池成员应显示池子剩余");
-  assert.match(src, /el\('span', 'dq-limit-share', '共池'\)/, "共享行应有「共池」小标，说明剩余不是独占");
+  assert.match(src, /return '剩余 ' \+ fmt\(pool\.remaining\) \+ ' ' \+ unitText\(pool\.unit/, "共享池成员应显示池子剩余与单位");
+  assert.match(src, /el\('span', 'dq-limit-share ' \+ m\.shared_group, '共池'\)/, "共享行应有按池子着色的「共池」小标");
+  assert.match(src, /\.dq-limit-share\.radeon\{background:rgba\(237,28,36/, "Radeon 共池小标用品牌红浅底");
+  assert.match(src, /\.dq-limit-share\.workersai\{background:rgba\(243,128,32/, "Cloudflare 共池小标用品牌橙浅底");
 });
 
 test("U-053：所有弹窗纯白实色卡片 + 背景模糊不缩放", () => {

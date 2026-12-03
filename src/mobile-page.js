@@ -100,9 +100,9 @@ export const MOBILE_ICON = [
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
 
-// 2026-12-03 U-050：「昨晚 + 额度」合并成可点击的「额度」块，建议搬进每日额度弹窗（上一版 2026-12-02T09:23:24Z）
+// 2026-12-03 U-052：一眼卡改「今天已调用 N 次」，弹窗逐模型额度（共享池单独行），设置入口移除（上一版 2026-12-03T01:47:34Z）
 
-export const MOBILE_BUILD = "2026-12-03T01:47:34Z";
+export const MOBILE_BUILD = "2026-12-03T02:37:28Z";
 
 
 
@@ -1675,6 +1675,14 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
+
+/* U-052：逐模型额度行——名字左、数字右，共享池单独一行加浅底 */
+.dq-limit-row{display:flex;align-items:baseline;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.dq-limit-row:last-child{border-bottom:0}
+.dq-limit-name{flex:1;min-width:0;font-size:var(--fs-13);color:var(--ink);line-height:1.45}
+.dq-limit-num{flex:0 0 auto;font-size:var(--fs-12);color:var(--ink2);font-variant-numeric:tabular-nums;text-align:right}
+.dq-limit-pool{display:flex;align-items:baseline;gap:8px;margin:4px 0 6px;padding:7px 10px;border-radius:var(--r-12);background:var(--group)}
+.dq-limit-pool .dq-limit-name{font-weight:600}
 
 .dq-rank{display:inline-flex;flex:0 0 auto;width:18px;height:18px;align-items:center;justify-content:center;border-radius:var(--r-6);background:var(--group);color:var(--ink2);font-size:var(--fs-11);font-weight:600}
 
@@ -3706,7 +3714,7 @@ dialog.ev-dialog::backdrop{
 
       </div>
 
-      <!-- U-050：昨晚与额度合并成「额度」一块——先总量榨干百分比，再产出内容。
+      <!-- U-050 / U-052：昨晚与额度合并成「额度」一块——先今天总调用次数，再产出内容。
            整行可点，直接开每日额度弹窗；那条建议搬进弹窗，不再占卡面。 -->
       <button class="tglance tglance-link" id="tglanceQuota" type="button" hidden>
 
@@ -4551,6 +4559,8 @@ dialog.ev-dialog::backdrop{
 
         <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="quota">额度</button>
 
+        <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="limits">模型额度</button>
+
       </div>
 
 
@@ -4586,6 +4596,16 @@ dialog.ev-dialog::backdrop{
         <div class="dq-block"><div class="dq-h">额度进度</div><div id="dailyDrain" class="subtle"></div></div>
 
         <div class="dq-block"><div class="dq-h">意图复核</div><div id="dailyIntent"></div></div>
+
+      </div>
+
+      <!-- U-052：逐模型额度——每个模型一行，有额度的报剩余、不限额的只报已调用；
+           Workers AI / Radeon 是多模型共用一个池，池子状态单独一行，不挂到单个模型上 -->
+      <div class="dq-pane" data-pane="limits" hidden>
+
+        <div class="dq-block"><div class="dq-h">有日额度</div><div id="dqCappedList"></div></div>
+
+        <div class="dq-block"><div class="dq-h">不限额 / 无公开日额度</div><div id="dqUncappedList"></div></div>
 
       </div>
 
@@ -4733,15 +4753,7 @@ dialog.ev-dialog::backdrop{
 
 
 
-    <!-- U-038：每日额度内容多，设置抽屉只有 300px 宽、下滑太久；收成进入型一行，内容进独立弹窗 -->
-
-    <button class="set-entry" id="quotaEntry" type="button" aria-haspopup="dialog">
-
-      <span>每日额度</span>
-
-      <span class="se-r"><span class="quota-badge" id="quotaEntryN" hidden></span><span class="chev" aria-hidden="true"></span></span>
-
-    </button>
+    <!-- U-052：每日额度入口已从设置移除，唯一入口是一眼卡「额度」行（点开弹窗） -->
 
 
 
@@ -11838,8 +11850,6 @@ dialog.ev-dialog::backdrop{
 
   $('logEntry').addEventListener('click', function () { openChangelog(); });
 
-  $('quotaEntry').addEventListener('click', function () { openQuotaModal(); });
-
   $('recallEntry').addEventListener('click', function () { openRecallModal(); });
 
 
@@ -12126,6 +12136,103 @@ dialog.ev-dialog::backdrop{
 
 
 
+  // ---------- U-052：逐模型额度明细 ----------
+  // 每个模型一行「已调用 N 次」；有日额度的再报剩余（官方余额优先，否则 limit - 已用）。
+  // 共享池（Workers AI 三个 / Radeon 两个）各模型只报自己的调用次数，
+  // 池子已用/剩余单独一行——因为那是整组共用的，挂到单个模型上就是假的。
+  function renderQuotaLimits(d) {
+
+    var cappedEl = $('dqCappedList'), freeEl = $('dqUncappedList');
+
+    if (!cappedEl || !freeEl) return;
+
+    cappedEl.textContent = ''; freeEl.textContent = '';
+
+    var models = d.models || [];
+
+    var callsRows = d.today_calls_by_model || [];
+
+    // (provider, model) → 今天调用次数；llama 有 model_prefix，用前缀兜一下
+    function callsOf(m) {
+      var n = 0;
+      callsRows.forEach(function (r) {
+        if (r.provider !== m.provider) return;
+        if (m.model && r.model === m.model) n += Number(r.calls || 0);
+        else if (m.model_prefix && String(r.model).indexOf(m.model_prefix) === 0) n += Number(r.calls || 0);
+      });
+      return n;
+    }
+
+    function row(name, num, cls) {
+      var box = el('div', cls || 'dq-limit-row');
+
+      box.appendChild(el('span', 'dq-limit-name', name));
+
+      box.appendChild(el('span', 'dq-limit-num', num));
+
+      return box;
+    }
+
+    // 共享池：按 unit#group 分组，从 drain.groups 取整组已用/剩余
+    var groups = (d.drain && d.drain.groups) || [];
+
+    var poolByKey = {};
+
+    groups.forEach(function (g) { if (g.shared) poolByKey[g.group_id] = g; });
+
+    var shownPools = {};
+
+    var capped = [], uncapped = [];
+
+    models.forEach(function (m) {
+      (m.limit ? capped : uncapped).push(m);
+    });
+
+    capped.forEach(function (m) {
+      var calls = callsOf(m);
+
+      var left = '';
+
+      var official = (m.key === 'modelscope-free' && m.official_remaining != null)
+        ? Number(m.official_remaining)
+        : (Number.isFinite(Number(m.remaining)) ? Number(m.remaining) : null);
+
+      if (official != null) {
+        left = '剩余 ' + Math.round(official * 100) / 100 + ' ' + (m.limit_unit || '次');
+      }
+
+      cappedEl.appendChild(row(m.display || m.key, '已调用 ' + calls + ' 次' + (left ? ' · ' + left : '')));
+
+      // 共享池：这个池子的第一行模型出现时把池子状态插进去，后面同池的不再重复
+      if (m.shared_group) {
+        var gid = (m.limit_unit || '次') + '#' + m.shared_group;
+
+        if (poolByKey[gid] && !shownPools[gid]) {
+          shownPools[gid] = true;
+
+          var g = poolByKey[gid];
+
+          var box = el('div', 'dq-limit-pool');
+
+          box.appendChild(el('span', 'dq-limit-name', (m.shared_group === 'workersai' ? 'Workers AI 共享池' : 'Radeon 共享池') + '（' + g.pools.length + ' 个模型共用）'));
+
+          box.appendChild(el('span', 'dq-limit-num', '已调用 ' + g.used + ' ' + g.unit + ' · 剩余 ' + Math.round(g.remaining * 100) / 100 + '/' + g.limit));
+
+          cappedEl.appendChild(box);
+        }
+      }
+    });
+
+    uncapped.forEach(function (m) {
+      freeEl.appendChild(row(m.display || m.key, '已调用 ' + callsOf(m) + ' 次'));
+    });
+
+    if (!capped.length) cappedEl.appendChild(el('p', 'quiet', '没有配置日额度的模型。'));
+
+    if (!uncapped.length) freeEl.appendChild(el('p', 'quiet', '没有不限额的模型。'));
+
+  }
+
   // ---------- 每日额度：今天榨了多少免费额度、跑了哪些任务 ----------
 
   function loadDaily() {
@@ -12138,15 +12245,16 @@ dialog.ev-dialog::backdrop{
 
       var totals = d.totals || {};
 
-      // 主指标：今天用免费额度替代了多少次调用（真实全天汇总，不是最近 40 行）。
+      // U-052：主指标＝今天所有模型调用总次数（北京 0 点起），与一眼卡「额度」行同源。
+      // 以前用 totals.calls（lifeos_daily_job 的魔粒消耗），和一眼卡对不上，已弃用。
 
       var big = $('dqBig'), cap = $('dqCap');
 
-      var calls = totals.calls || 0;
+      var calls = Number(totals.model_calls_today || 0);
 
       if (big) big.textContent = String(calls);
 
-      if (cap) cap.textContent = '次免费模型调用（今天）';
+      if (cap) cap.textContent = '次调用（今天 · 北京时间）';
 
       // U-037：任务清单是第一屏主角，只写任务名 + 数字 + 状态，不写解释句。
 
@@ -12518,20 +12626,6 @@ dialog.ev-dialog::backdrop{
 
         if (gn) taskRow(pb, 'warn', '想问你', gn + ' 件');
 
-        // 设置入口行上的小红数：不点开也知道有没有事找你
-
-        var badge = $('quotaEntryN');
-
-        if (badge) {
-
-          var waiting = pn + gn;
-
-          badge.textContent = String(waiting);
-
-          badge.hidden = !waiting;
-
-        }
-
       }
 
       var ib = $('dailyIntent');
@@ -12647,6 +12741,11 @@ dialog.ev-dialog::backdrop{
         if (!ins.weekly && !ins.weekly_recap && !ins.health) nb.appendChild(el('p', 'quiet', '还没有洞察卡。'));
 
       }
+
+      // U-052：逐模型额度。d.models 是额度计划（含 limit / remaining / 单位 / 官方余额），
+      // d.today_calls_by_model 是北京 0 点起逐模型真实调用数。两家共享池（Workers AI / Radeon）
+      // 的池子状态从 d.drain.groups 取，单独成行，不挂到单个模型上——否则每行都写「剩余 8800」是假的。
+      renderQuotaLimits(d);
 
     }).catch(function (e) {
 
@@ -13916,8 +14015,8 @@ dialog.ev-dialog::backdrop{
 
   // 它们不是折叠块，所以不参与 .fold 的展开逻辑。密钥排在它们后面。
 
-  // U-044：查漏 / 曲线 / 多维联动已搬进今天页，不再占设置抽屉
-  var SET_ORDER = ['guideEntry', 'logEntry', 'quotaEntry', 'keyFold',
+  // U-044：查漏 / 曲线 / 多维联动已搬进今天页；U-052：每日额度入口也移走（唯一入口＝一眼卡「额度」行）
+  var SET_ORDER = ['guideEntry', 'logEntry', 'keyFold',
 
     'archiveFold', 'exportFold', 'factFold'];
 
@@ -15835,7 +15934,7 @@ dialog.ev-dialog::backdrop{
 
   // 两块都是「有就说、没有就不显示」，绝不占位写「未知」。
   // 天气走外部 API，接口侧限时 900ms，慢就整行不出现。
-  // U-050：昨晚/额度合并成一块，顺序为「总量榨干百分比 → 产出内容」；
+  // U-050 / U-052：昨晚/额度合并成一块，顺序为「今天总调用次数 → 产出内容」；
   // 整行可点开每日额度弹窗；那条建议搬进弹窗，不再占卡面。
   function tLoadGlance() {
 
@@ -15856,7 +15955,9 @@ dialog.ev-dialog::backdrop{
 
       else if (rowW) rowW.hidden = true;
 
-      // 额度：第一行「54%（135/250），还剩 115 次」，第二行「访谈题 11 道 · 健康洞察 1 条」
+      // U-052：第一行「今天已调用 N 次」（所有模型，北京 0 点起，与弹窗顶部同源），
+      // 第二行「访谈题 11 道 · 健康洞察 1 条」。百分比/余额/圆环全部撤掉——
+      // 各家额度单位不通约（次 / neurons / 点），凑一个百分比是假账。
       var n = d.night, pctEl = $('tglanceQuotaPct'), outEl = $('tglanceQuotaOut'), tipEl = $('dqGlanceTip'), tipBox = $('dqGlanceTipBox');
 
       // 建议跟着额度数据走：拿到就塞进弹窗，拿不到就把弹窗那块收起
@@ -15868,11 +15969,13 @@ dialog.ev-dialog::backdrop{
 
       }
 
-      if (!n || !pctEl || !outEl) { if (rowQ) rowQ.hidden = true; return; }
+      if (!pctEl || !outEl) { if (rowQ) rowQ.hidden = true; return; }
 
-      var pct = (n.quota && n.quota.used > 0) ? (n.quotaText || '') : '';
+      var calls = Number(d.model_calls_today || 0);
 
-      var out = n.headline || '';
+      var pct = calls > 0 ? '今天已调用 ' + calls + ' 次' : '';
+
+      var out = (n && n.headline) || '';
 
       if (!pct && !out) { rowQ.hidden = true; return; }
 

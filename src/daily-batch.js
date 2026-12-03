@@ -1155,6 +1155,44 @@ export async function runDailyBatch(env, opts = {}) {
 }
 
 // 「每日额度」视图：额度看板 + 今天跑了什么 + 今天产出的两张洞察。
+// U-052：今天（北京时间 0 点起）的模型调用窗口。
+// ts 是 UTC ISO，北京 0 点 = UTC 前一天 16:00，所以窗口起点 = day 的 UTC 00:00 再减 8 小时。
+// 一眼卡和每日额度弹窗共用这一套窗口，保证两处数字同源。
+function todayWindow(day) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || "")) ? String(day) : beijingDate(Date.now());
+  return {
+    day: d,
+    from: new Date(Date.parse(d + "T00:00:00Z") - 8 * 3600 * 1000).toISOString(),
+    to: new Date(Date.parse(d + "T00:00:00Z") + 24 * 3600 * 1000 - 8 * 3600 * 1000).toISOString()
+  };
+}
+
+export async function todayModelCalls(env, day) {
+  if (!env || !env.DB) return 0;
+  const w = todayWindow(day);
+  try {
+    const r = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM lifeos_ai_usage WHERE ts >= ?1 AND ts < ?2"
+    ).bind(w.from, w.to).first();
+    return Number((r && r.n) || 0);
+  } catch { return 0; }
+}
+
+// 今天每个模型各自的调用次数（按 provider + model 精确聚合）。
+// Workers AI 三个模型共用一个池，但在 usage 表里是三个不同的 model 名，
+// 所以逐模型列的时候必须按 model 拆开，不能按 provider 混成一个数。
+export async function todayCallsByModel(env, day) {
+  if (!env || !env.DB) return [];
+  const w = todayWindow(day);
+  try {
+    const r = await env.DB.prepare(
+      "SELECT provider, model, COUNT(*) AS calls FROM lifeos_ai_usage " +
+      "WHERE ts >= ?1 AND ts < ?2 GROUP BY provider, model"
+    ).bind(w.from, w.to).all();
+    return (r && r.results) || [];
+  } catch { return []; }
+}
+
 export async function dailyOverview(env, opts = {}) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const now = Number(opts.now) || Date.now();
@@ -1437,6 +1475,8 @@ export async function dailyOverview(env, opts = {}) {
     proposals_adopt: proposalsAdopt,
     pending_gaps: pendingGaps,
     intent,
-    totals: { ...totals, providers_at_cap: at_cap }
+    // U-052：今天逐模型调用次数（北京 0 点起）+ 总数，一眼卡与弹窗共用
+    today_calls_by_model: await todayCallsByModel(env, day),
+    totals: { ...totals, providers_at_cap: at_cap, model_calls_today: await todayModelCalls(env, day) }
   };
 }

@@ -29,15 +29,14 @@ function quotaModalHtml() {
   return MOBILE_HTML.slice(a, b);
 }
 
-test("「每日额度」在设置里只占一行入口，容器都搬进弹窗", () => {
+test("「每日额度」入口已移出设置，容器都在弹窗里", () => {
   const html = drawerHtml();
-  assert.match(html, /id="quotaEntry"[\s\S]{0,160}class="chev"/, "设置里应是进入型条目（右侧 ›）");
-  assert.match(html, /id="quotaEntryN"/, "入口行应有待处理红数徽标");
+  assert.doesNotMatch(html, /id="quotaEntry"|id="quotaEntryN"/, "U-052：设置里不再有每日额度入口");
   assert.doesNotMatch(html, /id="quotaFold"/, "折叠块已移除");
   assert.doesNotMatch(html, /id="quotaList"|id="costBox"/);
   const modal = quotaModalHtml();
   ["dailyJobs", "dailyDrainStages", "dqDoneN", "dqPendingN", "dailyModels", "dailyIntent", "dailyInsights", "dailyRun",
-    "dailyDuty", "dailyDrainOrder", "dailyFindings", "dailyDrain", "quotaClose"]
+    "dailyDuty", "dailyDrainOrder", "dailyFindings", "dailyDrain", "quotaClose", "dqCappedList", "dqUncappedList"]
     .forEach((id) => assert.ok(modal.includes('id="' + id + '"'), "弹窗缺少容器 " + id));
 });
 
@@ -150,11 +149,11 @@ test("设置全部取消分组、平铺展示", () => {
   assert.doesNotMatch(MOBILE_HTML, /id="catSheet"/, "分类已全自动，不再有分类 sheet");
 });
 
-test("U-044：设置只留 7 项，曲线/查漏/联动已搬进今天页", () => {
+test("U-044 / U-052：设置只留 6 项，曲线/查漏/联动/每日额度已搬走", () => {
   const order = /var SET_ORDER = \[([\s\S]*?)\];/.exec(MOBILE_HTML);
   assert.ok(order, "找不到 SET_ORDER");
   const ids = Array.from(order[1].matchAll(/'([^']+)'/g), (m) => m[1]);
-  assert.deepEqual(ids, ["guideEntry", "logEntry", "quotaEntry", "keyFold", "archiveFold", "exportFold", "factFold"]);
+  assert.deepEqual(ids, ["guideEntry", "logEntry", "keyFold", "archiveFold", "exportFold", "factFold"]);
   assert.doesNotMatch(MOBILE_HTML, /var SET_ORDER = \[[\s\S]*?'(recallEntry|lifeCurveFold|crossLinkFold)'/);
   const health = MOBILE_HTML.indexOf('id="thealthSec"');
   const rec = MOBILE_HTML.indexOf('id="trecSec"');
@@ -268,7 +267,7 @@ test("U-049：「一眼」信息中心——天气 + 昨晚汇报，四句砍到
   // ③ 四句砍到两句在 home-four.test.mjs 里测（那段代码在 lifeos-kit.js，不在这份 HTML）
 });
 
-test("U-050：「额度」块——先榨干比例后产出，整行点开每日额度，建议搬进弹窗", () => {
+test("U-050 / U-052：「额度」块——今天总调用次数 + 产出，整行点开每日额度，建议搬进弹窗", () => {
   const idx = (s) => MOBILE_HTML.indexOf(s);
 
   // 旧的三行结构必须清干净
@@ -277,14 +276,21 @@ test("U-050：「额度」块——先榨干比例后产出，整行点开每日
   }
   assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">昨晚<\/span>/, "「昨晚」不再是卡上标签");
 
-  // 卡上只有「额度」一个标签，值里先百分比后产出
+  // 卡上只有「额度」一个标签，值里先今天调用次数、后产出
   assert.match(MOBILE_HTML, /<span class="tglance-k">额度<\/span>/, "标签应叫「额度」");
-  assert.ok(idx('id="tglanceQuotaPct"') < idx('id="tglanceQuotaOut"'), "先榨干百分比，再产出内容");
-  assert.match(MOBILE_HTML, /\.tglance-pct\{[^}]*tabular-nums/, "百分比要等宽数字");
+  assert.ok(idx('id="tglanceQuotaPct"') < idx('id="tglanceQuotaOut"'), "先调用次数，再产出内容");
+  assert.match(MOBILE_HTML, /\.tglance-pct\{[^}]*tabular-nums/, "数字要等宽");
 
   // 整行点击 → 打开现有每日额度弹窗
   assert.match(MOBILE_HTML, /if \(rowQ\) rowQ\.addEventListener\('click', function \(\) \{ openQuotaModal\(\); \}\)/,
     "点额度行应一步到位开每日额度弹窗");
+
+  // U-052：卡上只报「今天已调用 N 次」+ 产出，不再有百分比 / 余额 / 圆环
+  assert.match(MOBILE_HTML, /'今天已调用 ' \+ calls \+ ' 次'/, "卡上应报今天总调用次数");
+  assert.match(MOBILE_HTML, /model_calls_today/, "总数应与弹窗同源");
+  assert.doesNotMatch(MOBILE_HTML, /tglance-tip|额度 \d+\/\d+|榨干百分比/, "旧百分比文案清干净");
+  assert.match(MOBILE_HTML, /data-tab="limits"/, "弹窗应有模型额度页签");
+  assert.match(MOBILE_HTML, /已调用 ' \+ calls \+ ' 次'/, "不限额模型只报已调用次数，不报剩余");
 
   // 建议搬进弹窗，拿不到就收起
   const modal = quotaModalHtml();

@@ -73,7 +73,7 @@ import {
 import { credibility, documentCredibility } from "./credibility.js";
 // v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
 import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
-import { runDailyBatch, dailyOverview } from "./daily-batch.js";
+import { runDailyBatch, dailyOverview, todayModelCalls } from "./daily-batch.js";
 // P2-B 影子测试：夜间 01:00-05:00 独立队列，新旧双管线在同一份语料上只读对比。
 import { runShadowRound, shadowSummary } from "./shadow-diff.js";
 import { systemHealth } from "./system-health.js";
@@ -7699,7 +7699,9 @@ async function handleRequest(request, env, requestId) {
           ok: true,
           day: night.day || beijingDate(Date.now()),
           night: night.night || null,
-          weather: (w && w.weather) || null
+          weather: (w && w.weather) || null,
+          // U-052：今天所有模型调用总次数（北京 0 点起），与弹窗顶部大数字同源
+          model_calls_today: await todayModelCalls(env, night.day || beijingDate(Date.now()))
         });
       }
       // 系统健康看板（2026-11-21）：只读、不调模型，把后台干了多少活用三句话说清。

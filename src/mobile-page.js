@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-01 U-036：每日额度一级只留大数字和待处理，删长说明 + 修排版（上一版 2026-12-01T09:15:00Z）
 
-export const MOBILE_BUILD = "2026-12-02T06:30:00Z";
+export const MOBILE_BUILD = "2026-12-02T09:23:24Z";
 
 
 
@@ -2807,9 +2807,33 @@ button.tsec-h:active{opacity:.7}
 
 .tsec.open>.tsec-body{height:auto}
 
+/* U-045：等你处理 —— 六块待处理收进一张卡，内部组不再各自画卡片底 */
+.pend-label{font-size:var(--fs-11);color:var(--ink3);font-weight:600;letter-spacing:.04em;margin:12px 0 6px}
+.pend-label:first-child{margin-top:0}
+.tpending-wrap>.pend-group{background:none;border-radius:0;padding:0;margin:0 0 10px;corner-shape:initial}
+.tpending-wrap>.pend-group:last-child{margin-bottom:0}
+.tpending-wrap>.pend-group>.tsec-h{margin-bottom:8px}
+
 .tstats{font-size:var(--fs-15);color:var(--ink);line-height:1.5;font-weight:500;letter-spacing:-.01em}
 
 .tanalysis{font-size:var(--fs-13);color:var(--ink2);line-height:1.6;margin-top:6px}
+
+/* U-046：板块内的次级小注（运动并入健康、妙想并入记录），一条细分隔线 + 小字标签 */
+.tsub{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.tsub-k{display:block;font-size:var(--fs-11);color:var(--ink3);font-weight:600;letter-spacing:.04em;margin-bottom:4px}
+.tsub .tstats{font-size:var(--fs-13);color:var(--ink2)}
+.tsub .idea{padding:6px 0}
+
+/* U-048：信息中心里的「昨晚的整理」子块——四句聚合之后，一条分隔线 + 小一号标题 */
+.syn-sub-h{display:flex;align-items:center;gap:7px;margin:14px 0 6px;padding-top:11px;border-top:1px solid var(--line)}
+.syn-sub-h .tlabel{flex:1;min-width:0;font-size:var(--fs-11);color:var(--ink3);font-weight:600;letter-spacing:.04em}
+.syn-sub-h .tmeta{font-size:var(--fs-11);color:var(--ink3);font-variant-numeric:tabular-nums}
+
+/* U-049：一眼 —— 天气行 / 昨晚汇报行。标签固定宽度，两行的值左对齐 */
+.tglance{display:flex;align-items:baseline;gap:9px;padding:5px 4px}
+.tglance-k{flex:0 0 auto;font-size:var(--fs-12);color:var(--ink3);font-weight:600;letter-spacing:.02em}
+.tglance-v{flex:1;min-width:0;font-size:var(--fs-13);color:var(--ink);line-height:1.45;overflow-wrap:anywhere}
+.tglance-tip{font-size:var(--fs-12);color:var(--ink3);line-height:1.45;padding:1px 4px 3px 4px}
 
 .tsyn-p{font-size:var(--fs-14);color:var(--ink);line-height:1.55;padding-left:12px;position:relative}
 
@@ -3648,9 +3672,11 @@ dialog.ev-dialog::backdrop{
 
 
 
-    <!-- P5-B 首页四问：打开这页只答四件事（我最近怎么样/它了解到什么/要我确认什么/什么值得关注）。
-
-         每行一句结论 + 点击跳到对应板块；模型/数据库/任务这类技术账不放主区域。 -->
+    <!-- 一眼（U-049）：今天页的信息中心。四层，每层一两行：
+           今天天气 → 昨晚系统干了什么 → 要我确认 / 值得关注 → 昨晚的整理。
+         Owner 原话：「综合信息中心，有今天的信息，比如今日的天气，有昨晚的信息，
+         比如榨干额度干了些什么工作」；「不仅要展示数据，还要展示成果，但是要简约」。
+         U-048 时这里叫「今天」，和页面名撞了，U-049 改成「一眼」。 -->
 
     <section class="tsec" id="tfourSec">
 
@@ -3658,33 +3684,54 @@ dialog.ev-dialog::backdrop{
 
         <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.6v.4M12 11v5"/></svg></span>
 
-        <span class="tlabel">四句话</span>
+        <span class="tlabel">一眼</span>
 
         <span class="tmeta" id="tfourMeta"></span>
 
       </div>
 
-      <div id="tfourList" class="tfour"></div>
+      <!-- 今日天气：外部接口，慢，异步填充；拿不到整行不显示，不编也不写「未知」 -->
+      <div class="tglance" id="tglanceWeather" hidden>
 
-    </section>
+        <span class="tglance-k">今天</span>
 
-
-
-    <section class="tsec" id="tsynSec" hidden>
-
-      <div class="tsec-h">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg></span>
-
-        <span class="tlabel">综合</span>
-
-        <span class="tmeta" id="tsynMeta"></span>
+        <span class="tglance-v" id="tglanceWeatherV"></span>
 
       </div>
 
-      <div class="tanalysis" id="tsynPoints" style="display:flex;flex-direction:column;gap:6px"></div>
+      <!-- 昨晚系统干了什么：成果 + 额度比例，第二行给一条建议 -->
+      <div class="tglance" id="tglanceNight" hidden>
+
+        <span class="tglance-k">昨晚</span>
+
+        <span class="tglance-v" id="tglanceNightV"></span>
+
+      </div>
+
+      <div class="tglance-tip" id="tglanceTip" hidden></div>
+
+      <div id="tfourList" class="tfour"></div>
+
+      <!-- U-048：多维综合并进信息中心，有内容才显示；保留原 id 供 home/four 锚点 -->
+      <div id="tsynSec" hidden>
+
+        <div class="syn-sub-h">
+
+          <span class="tlabel">昨晚的整理</span>
+
+          <span class="tmeta" id="tsynMeta"></span>
+
+        </div>
+
+        <div class="tanalysis" id="tsynPoints" style="display:flex;flex-direction:column;gap:6px"></div>
+
+      </div>
 
     </section>
+
+
+
+    <!-- U-048：原「整理」卡已解散——综合并进 tfourSec（今天 / 信息中心），简报拆回独立卡并挪到今天页最底 -->
 
 
 
@@ -3708,6 +3755,15 @@ dialog.ev-dialog::backdrop{
 
       <div class="tstate" id="tstate" hidden></div>
 
+      <!-- U-046：运动从独立卡并入健康卡，只留一行小注（昨天的量） -->
+      <div class="tsub" id="texerciseSec" hidden>
+
+        <span class="tsub-k">运动 · 昨天</span>
+
+        <span class="tstats" id="texercise"></span>
+
+      </div>
+
       <div class="ph-focus" id="hFocus" hidden></div>
 
       <button class="h-more-h" id="hMoreToggle" type="button" aria-expanded="false">日报详情与近 7 天<span aria-hidden="true">›</span></button>
@@ -3719,6 +3775,23 @@ dialog.ev-dialog::backdrop{
         <div id="hReport"></div>
 
       </div></div>
+
+      <!-- U-044：历程曲线从设置搬进健康卡，二级折叠、展开才加载；下钻仍留在本容器内 -->
+      <div class="fold" id="lifeCurveFold">
+
+        <button class="fold-h" type="button" aria-expanded="false"><span>历程曲线（钱与工作 · 关系亲疏）</span><span class="caret" aria-hidden="true"></span></button>
+
+        <div class="fold-body"><div class="fold-inner">
+
+          <div id="moneyCurve"><p class="quiet">展开时加载…</p></div>
+
+          <div id="relationCurve" style="margin-top:10px"><p class="quiet">展开时加载…</p></div>
+
+          <div id="curveDrill" style="margin-top:10px" hidden></div>
+
+        </div></div>
+
+      </div>
 
     </section>
 
@@ -3742,71 +3815,12 @@ dialog.ev-dialog::backdrop{
 
       <div class="tempty" id="trecEmpty" hidden>今天还没记。回到对话，说一句就开始了。</div>
 
-    </section>
+      <!-- U-046：妙想并入记录卡，作为底部小注，不再单占一张卡 -->
+      <div class="tsub" id="tideasSec" hidden>
 
+        <span class="tsub-k">妙想 · 最近 3 条</span>
 
-
-    <section class="tsec" id="texerciseSec">
-
-      <div class="tsec-h">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/></svg></span>
-
-        <span class="tlabel">运动</span>
-
-        <span class="tmeta">昨天</span>
-
-      </div>
-
-      <div class="tstats" id="texercise"></div>
-
-    </section>
-
-
-
-    <section class="tsec" id="ttodoSec">
-
-      <div class="tsec-h">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.4 12.4l2.4 2.4 4.8-5"/></svg></span>
-
-        <span class="tlabel">待办</span>
-
-        <span class="tbadge" id="ttodoBadge">0</span>
-
-      </div>
-
-      <div id="ttodoList"></div>
-
-      <div class="tempty" id="ttodoEmpty" hidden>今天没有待办，跟我说“提醒我…”</div>
-
-      <button class="tmore" id="ttodoMore" type="button" hidden></button>
-
-    </section>
-
-
-
-    <section class="tsec" id="tcardSec">
-
-      <button class="tsec-h" id="tcardToggle" type="button" aria-expanded="false">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.6 12.3l2.3 2.3 4.5-4.9"/></svg></span>
-
-        <span class="tlabel">确认</span>
-
-        <span class="tbadge" id="tcardBadge">0</span>
-
-        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
-
-      </button>
-
-      <div class="tsec-body">
-
-        <div id="tcardList"></div>
-
-        <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
-
-        <button class="tmore" id="tcardMore" type="button" hidden></button>
+        <div id="tideas"></div>
 
       </div>
 
@@ -3814,108 +3828,209 @@ dialog.ev-dialog::backdrop{
 
 
 
-    <section class="tsec" id="tintSec" hidden>
-
-      <button class="tsec-h" id="tintToggle" type="button" aria-expanded="false">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 1 1-3.2-6.4"/><path d="M12 8v4l2.5 2.5"/></svg></span>
-
-        <span class="tlabel">想问你一件事</span>
-
-        <span class="tmeta" id="tintMeta"></span>
-
-        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
-
-      </button>
-
-      <div class="tsec-body"><div id="tintList"></div></div>
-
-    </section>
+    <!-- U-046：运动并入健康卡（见 thealthSec 内 texerciseSec），不再单占一张卡 -->
 
 
 
-    <!-- P4 决策档案：今天页只出现两类——到复盘时间的、最近动的。
 
-         复盘表单六问来自 decisions/questions，判定四选一，AI 不代写。 -->
+    <!-- U-045：六块待处理合成一张卡；内部保留原 id 作为 home/four 锚点，动作端点不变 -->
+    <section class="tsec open" id="tpendingSec">
 
-    <section class="tsec" id="tdecSec" hidden>
+      <button class="tsec-h" id="tpendingToggle" type="button" aria-expanded="true">
 
-      <button class="tsec-h" id="tdecToggle" type="button" aria-expanded="false">
+        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.6v.4M12 11v5"/></svg></span>
 
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7 4v6.5c0 3.4-2.9 5.6-7 6.5-4.1-.9-7-3.1-7-6.5V7.5z"/><path d="M9.4 11.8l1.8 1.8 3.4-3.8"/></svg></span>
+        <span class="tlabel">等你处理</span>
 
-        <span class="tlabel">决策</span>
-
-        <span class="tmeta" id="tdecMeta"></span>
+        <span class="tbadge" id="tpendingN">0</span>
 
         <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
 
       </button>
 
-      <div class="tsec-body"><div id="tdecList"></div><div class="tempty" id="tdecEmpty" hidden>还没有决策记录。做过选择（换工作、搬家、大额支出）跟我说一声，就能开始复盘它。</div></div>
+      <div class="tsec-body tpending-wrap">
 
-    </section>
+        <div class="pend-label" id="pendLabelDecide">要拍板</div>
 
+        <div class="tsec pend-group" id="tcardSec">
 
+          <button class="tsec-h" id="tcardToggle" type="button" aria-expanded="false">
 
-    <section class="tsec" id="tgapSec" hidden>
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.6 12.3l2.3 2.3 4.5-4.9"/></svg></span>
 
-      <button class="tsec-h" id="tgapToggle" type="button" aria-expanded="false">
+            <span class="tlabel">确认</span>
 
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.7a2.3 2.3 0 1 1 3.1 2.1c-.7.3-1 .9-1 1.5"/><circle cx="12" cy="16.7" r=".8" fill="currentColor" stroke="none"/></svg></span>
+            <span class="tbadge" id="tcardBadge">0</span>
 
-        <span class="tlabel">几件事</span>
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
 
-        <span class="tmeta" id="tgapMeta"></span>
+          </button>
 
-        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+          <div class="tsec-body">
 
-      </button>
+            <div id="tcardList"></div>
 
-      <div class="tsec-body"><div id="tgapList"></div></div>
+            <div class="tempty" id="tcardEmpty" hidden>今天没有要确认的。</div>
 
-    </section>
+            <button class="tmore" id="tcardMore" type="button" hidden></button>
 
+          </div>
 
-
-    <section class="tsec" id="teventSec" hidden>
-
-      <button class="tsec-h" id="teventToggle" type="button" aria-expanded="false">
-
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></svg></span>
-
-        <span class="tlabel">确认事件</span>
-
-        <span class="tmeta" id="teventMeta"></span>
-
-        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
-
-      </button>
-
-      <div class="tsec-body"><div id="teventList"></div></div>
-
-    </section>
+        </div>
 
 
 
-    <section class="tsec" id="tideasSec" hidden>
+        <div class="tsec pend-group" id="teventSec" hidden>
 
-      <div class="tsec-h">
+          <button class="tsec-h" id="teventToggle" type="button" aria-expanded="false">
 
-        <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5l1.4 4.1 4.1 1.4-4.1 1.4L12 15.5l-1.4-4.1L6.5 10l4.1-1.4z"/><path d="M18.3 15.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z"/></svg></span>
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></svg></span>
 
-        <span class="tlabel">妙想</span>
+            <span class="tlabel">确认事件</span>
 
-        <span class="tmeta">最近 3 条</span>
+            <span class="tmeta" id="teventMeta"></span>
+
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+
+          </button>
+
+          <div class="tsec-body">
+            <!-- U-044：多维联动从设置搬进「确认事件」，仍是二级折叠、展开才加载，不把四块内容铺进列表 -->
+            <div class="fold" id="crossLinkFold">
+
+              <button class="fold-h" type="button" aria-expanded="false"><span>多维联动（人物 × 事件 × 微信 × 账单）</span><span class="caret" aria-hidden="true"></span></button>
+
+              <div class="fold-body"><div class="fold-inner">
+
+                <button id="crossBuildBtn" class="mini-btn" type="button">生成候选关系</button>
+
+                <div id="crossRel" style="margin-top:8px"><p class="quiet">展开时加载…</p></div>
+
+                <div id="epSection" style="margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
+
+                  <div id="epHealth" class="subtle">展开时加载…</div>
+
+                  <button id="epStartBtn" class="mini-btn" type="button">开始全量回填（分批后台跑）</button>
+
+                  <div id="epCands" style="margin-top:8px"></div>
+
+                </div>
+
+                <div id="crossHealth" style="margin-top:12px"></div>
+
+              </div></div>
+
+            </div>
+            <div id="teventList"></div>
+          </div>
+
+        </div>
+
+
+
+        <div class="tsec pend-group" id="tdecSec" hidden>
+
+          <button class="tsec-h" id="tdecToggle" type="button" aria-expanded="false">
+
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7 4v6.5c0 3.4-2.9 5.6-7 6.5-4.1-.9-7-3.1-7-6.5V7.5z"/><path d="M9.4 11.8l1.8 1.8 3.4-3.8"/></svg></span>
+
+            <span class="tlabel">决策</span>
+
+            <span class="tmeta" id="tdecMeta"></span>
+
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+
+          </button>
+
+          <div class="tsec-body"><div id="tdecList"></div><div class="tempty" id="tdecEmpty" hidden>还没有决策记录。做过选择（换工作、搬家、大额支出）跟我说一声，就能开始复盘它。</div></div>
+
+        </div>
+
+
+
+        <div class="pend-label" id="pendLabelAnswer">要回答</div>
+
+        <div class="tsec pend-group" id="tintSec" hidden>
+
+          <button class="tsec-h" id="tintToggle" type="button" aria-expanded="false">
+
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 1 1-3.2-6.4"/><path d="M12 8v4l2.5 2.5"/></svg></span>
+
+            <span class="tlabel">想问你一件事</span>
+
+            <span class="tmeta" id="tintMeta"></span>
+
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+
+          </button>
+
+          <div class="tsec-body"><div id="tintList"></div></div>
+
+        </div>
+
+
+
+        <div class="tsec pend-group" id="tgapSec" hidden>
+
+          <button class="tsec-h" id="tgapToggle" type="button" aria-expanded="false">
+
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.7a2.3 2.3 0 1 1 3.1 2.1c-.7.3-1 .9-1 1.5"/><circle cx="12" cy="16.7" r=".8" fill="currentColor" stroke="none"/></svg></span>
+
+            <span class="tlabel">几件事</span>
+
+            <span class="tmeta" id="tgapMeta"></span>
+
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+
+          </button>
+
+          <div class="tsec-body">
+            <!-- U-044：回忆录查漏入口从设置搬进「几件事」，板块因此不再因无缺口而隐藏 -->
+            <button class="set-entry" id="recallEntry" type="button" aria-haspopup="dialog">
+              <span>回忆录查漏补缺</span>
+              <span class="se-r"><span class="quota-badge" id="recallEntryN" hidden></span><span class="chev" aria-hidden="true"></span></span>
+            </button>
+            <div id="tgapList"></div>
+          </div>
+
+        </div>
+
+
+
+        <div class="pend-label" id="pendLabelDo">要做</div>
+
+        <div class="tsec pend-group" id="ttodoSec">
+
+          <div class="tsec-h">
+
+            <span class="tsec-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.4 12.4l2.4 2.4 4.8-5"/></svg></span>
+
+            <span class="tlabel">待办</span>
+
+            <span class="tbadge" id="ttodoBadge">0</span>
+
+          </div>
+
+          <div id="ttodoList"></div>
+
+          <div class="tempty" id="ttodoEmpty" hidden>今天没有待办，跟我说“提醒我…”</div>
+
+          <button class="tmore" id="ttodoMore" type="button" hidden></button>
+
+        </div>
 
       </div>
 
-      <div id="tideas"></div>
-
     </section>
 
 
 
+    <!-- U-046：妙想已并入 trecSec，不再有独立卡片 -->
+
+
+
+    <!-- U-048：简报拆回独立卡，放在今天页最底（系统健康之前）——它内容最多，
+         放中间会把「等你处理」推下去，得滑很久才看到今天要做什么 -->
     <section class="tsec" id="tdigestSec" hidden>
 
       <div class="tsec-h">
@@ -3954,13 +4069,18 @@ dialog.ev-dialog::backdrop{
 
       <div class="hm-metrics" id="tsysMetrics"></div>
 
-      <div class="tsec-body"><div id="tsysLines"></div><div id="tsysJobs" style="margin-top:6px"></div></div>
+      <div class="tsec-body"><div id="tsysLines"></div><div id="tsysJobs" style="margin-top:6px"></div>
+
+        <!-- U-046：后台跑批状态从页面最底部挪进系统健康，收起时不再占版面 -->
+        <div class="tstatus" id="tstatus"></div>
+
+      </div>
 
     </section>
 
 
 
-    <div class="tstatus" id="tstatus"></div>
+    <!-- U-046：页面底部不再单独挂状态行，后台状态已进系统健康卡 -->
 
   </div>
 
@@ -4614,57 +4734,6 @@ dialog.ev-dialog::backdrop{
     </button>
 
 
-
-    <!-- 2026-12-02：问题区挤在 300px 抽屉里太憋屈，改成进入型一行 + 独立弹窗 -->
-    <button class="set-entry" id="recallEntry" type="button" aria-haspopup="dialog">
-
-      <span>回忆录查漏补缺</span>
-
-      <span class="se-r"><span class="quota-badge" id="recallEntryN" hidden></span><span class="chev" aria-hidden="true"></span></span>
-
-    </button>
-
-    <div class="fold" id="lifeCurveFold">
-
-      <button class="fold-h" type="button" aria-expanded="false"><span>历程曲线（钱与工作 · 关系亲疏）</span><span class="caret" aria-hidden="true"></span></button>
-
-      <div class="fold-body"><div class="fold-inner">
-
-        <div id="moneyCurve"><p class="quiet">展开时加载…</p></div>
-
-        <div id="relationCurve" style="margin-top:10px"><p class="quiet">展开时加载…</p></div>
-
-        <div id="curveDrill" style="margin-top:10px" hidden></div>
-
-      </div></div>
-
-    </div>
-
-    <div class="fold" id="crossLinkFold">
-
-      <button class="fold-h" type="button" aria-expanded="false"><span>多维联动（人物 × 事件 × 微信 × 账单）</span><span class="caret" aria-hidden="true"></span></button>
-
-      <div class="fold-body"><div class="fold-inner">
-
-        <button id="crossBuildBtn" class="mini-btn" type="button">生成候选关系</button>
-
-        <div id="crossRel" style="margin-top:8px"><p class="quiet">展开时加载…</p></div>
-
-        <div id="epSection" style="margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
-
-          <div id="epHealth" class="subtle">展开时加载…</div>
-
-          <button id="epStartBtn" class="mini-btn" type="button">开始全量回填（分批后台跑）</button>
-
-          <div id="epCands" style="margin-top:8px"></div>
-
-        </div>
-
-        <div id="crossHealth" style="margin-top:12px"></div>
-
-      </div></div>
-
-    </div>
 
     <div class="fold" id="archiveFold">
 
@@ -11712,7 +11781,10 @@ dialog.ev-dialog::backdrop{
 
   };
 
-  Array.prototype.forEach.call(document.querySelectorAll('#setDrawer .fold'), function (fold) {
+  // U-044：折叠面板不只在设置抽屉里；今天页的健康卡 / 确认事件卡也各挂了一个，
+  // 统一走同一套「展开时才加载」绑定，避免把 timeline/relations 请求塞进 tLoad()。
+
+  function bindFold(fold) {
 
     var head = fold.querySelector('.fold-h');
 
@@ -11735,6 +11807,16 @@ dialog.ev-dialog::backdrop{
       if (open && loader) loader();
 
     });
+
+  }
+
+  ['#setDrawer', '#thealthSec', '#teventSec'].forEach(function (sel) {
+
+    var root = document.querySelector(sel);
+
+    if (!root) return;
+
+    Array.prototype.forEach.call(root.querySelectorAll('.fold'), bindFold);
 
   });
 
@@ -13824,9 +13906,10 @@ dialog.ev-dialog::backdrop{
 
   // 它们不是折叠块，所以不参与 .fold 的展开逻辑。密钥排在它们后面。
 
+  // U-044：查漏 / 曲线 / 多维联动已搬进今天页，不再占设置抽屉
   var SET_ORDER = ['guideEntry', 'logEntry', 'quotaEntry', 'keyFold',
 
-    'archiveFold', 'exportFold', 'recallEntry', 'lifeCurveFold', 'crossLinkFold', 'factFold'];
+    'archiveFold', 'exportFold', 'factFold'];
 
   function arrangeSettings() {
 
@@ -14950,6 +15033,45 @@ dialog.ev-dialog::backdrop{
 
   var tFourCache = null; // P5-B 首页四问缓存
 
+  // U-045：一张「等你处理」卡的总数徽标 = 六个分组各自待处理数之和
+  var tDecPendingN = 0;
+
+  function updatePendingBadge() {
+
+    var d = tSumCache || {};
+
+    var n = Number(d.todo_total || 0) + Number(d.card_total || 0) + Number(tDecPendingN || 0);
+
+    if (tintCache && tintCache.question) n += 1;
+
+    if (tGapCache && tGapCache.gaps) n += tGapCache.gaps.length;
+
+    if (tEventCache && tEventCache.events) n += tEventCache.events.length;
+
+    function hidden(id) { var g = $(id); return !g || g.hidden; }
+
+    var l1 = $('pendLabelDecide');
+
+    if (l1) l1.hidden = hidden('tcardSec') && hidden('teventSec') && hidden('tdecSec');
+
+    var l2 = $('pendLabelAnswer');
+
+    if (l2) l2.hidden = hidden('tintSec') && hidden('tgapSec');
+
+    var l3 = $('pendLabelDo');
+
+    if (l3) l3.hidden = hidden('ttodoSec');
+
+    var b = $('tpendingN');
+
+    if (b) { b.textContent = String(n); b.hidden = n === 0; }
+
+    var bd = btnToday && btnToday.querySelector('.dot-badge');
+
+    if (bd) bd.hidden = n === 0 && !(d.health && d.health.sleep_missing);
+
+  }
+
 
 
   function tFmtMin(m) {
@@ -15178,6 +15300,9 @@ dialog.ev-dialog::backdrop{
 
     tLoadSyn();
 
+    // U-049：一眼（天气 + 昨晚汇报）。独立接口、独立失败，不拖累主链路
+    tLoadGlance();
+
     tLoadFour();
 
     tLoadDec();
@@ -15242,6 +15367,19 @@ dialog.ev-dialog::backdrop{
 
         if (tog) tog.setAttribute('aria-expanded', 'true');
 
+        // U-045：分组在「等你处理」卡里，父卡被收起时先展开再滚
+        var pend = anchor.closest('#tpendingSec');
+
+        if (pend && !pend.classList.contains('open')) {
+
+          pend.classList.add('open');
+
+          var ptog = $('tpendingToggle');
+
+          if (ptog) ptog.setAttribute('aria-expanded', 'true');
+
+        }
+
         anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
       };
@@ -15301,6 +15439,11 @@ dialog.ev-dialog::backdrop{
       else if (list.length) metaBits.push(list.length + ' 条在跟');
 
       $('tdecMeta').textContent = metaBits.join(' · ');
+
+      // U-045：决策组只把「待拍板提议 + 到复盘」算进总数，在跟的不算待处理
+      tDecPendingN = props.length + due.length;
+
+      updatePendingBadge();
 
       var box = $('tdecList'); box.textContent = '';
 
@@ -15678,7 +15821,76 @@ dialog.ev-dialog::backdrop{
 
   if (hAnalyzeBtn) hAnalyzeBtn.addEventListener('click', function () { analyzeHealth(); });
 
-  // ---------- 今天页「综合」（2026-11-20）：读前一晚生成的多维综合，最多三条 ----------
+  // ---------- 一眼（U-049）：今日天气 + 昨晚系统干了什么 ----------
+
+  // 两块都是「有就说、没有就不显示」，绝不占位写「未知」。
+  // 天气走外部 API，接口侧限时 900ms，慢就整行不出现。
+  function tLoadGlance() {
+
+    var rowW = $('tglanceWeather'), rowN = $('tglanceNight'), tipEl = $('tglanceTip');
+
+    if (!rowW && !rowN) return;
+
+    api('/m/api/glance').then(function (d) {
+
+      if (!d || !d.ok) return;
+
+      // 今天：青岛 8~15℃ · 空气 30 良
+      var w = d.weather, wv = $('tglanceWeatherV');
+
+      if (w && wv && w.text) { wv.textContent = w.text; rowW.hidden = false; }
+
+      else if (rowW) rowW.hidden = true;
+
+      // 昨晚：第一行成果，第二行额度比例 + 一条建议
+      var n = d.night, nv = $('tglanceNightV');
+
+      if (!n || !nv) { if (rowN) rowN.hidden = true; return; }
+
+      var line1 = n.headline || '';
+
+      if (!line1 && n.quota && n.quota.used > 0) line1 = n.quotaText || '';
+
+      if (!line1) { rowN.hidden = true; if (tipEl) tipEl.hidden = true; return; }
+
+      nv.textContent = line1;
+
+      rowN.hidden = false;
+
+      var line2 = [];
+
+      if (n.headline && n.quota && n.quota.used > 0 && n.quotaText) line2.push(n.quotaText);
+
+      if (n.tip) line2.push(n.tip);
+
+      if (tipEl) {
+
+        if (line2.length) { tipEl.textContent = line2.join(' · '); tipEl.hidden = false; }
+
+        else tipEl.hidden = true;
+
+      }
+
+    }).catch(function () { /* 拉不到就整块不显示，不占位 */ });
+
+  }
+
+  // ---------- 今天页「信息中心」里的多维综合（2026-11-20 起叫「综合」，U-048 并进 tfourSec）----------
+
+  // U-048：综合不再单独立卡，它是「今天」卡里四句聚合之后的一段结论。
+  // 有结论才显示那一段；没有就连分隔线一起收起，不留半截空块。
+  // 简报已经拆成独立卡（tdigestSec，今天页最底），不参与这里的显隐。
+  var tSynHas = false;
+
+  function syncSynSec() {
+
+    var sec = document.getElementById('tsynSec');
+
+    if (!sec) return;
+
+    sec.hidden = !tSynHas;
+
+  }
 
   function tLoadSyn() {
 
@@ -15690,9 +15902,9 @@ dialog.ev-dialog::backdrop{
 
       var pts = (d && d.points) || [];
 
-      if (!d || !d.ok || !pts.length) { sec.hidden = true; return; }
+      if (!d || !d.ok || !pts.length) { tSynHas = false; syncSynSec(); return; }
 
-      sec.hidden = false;
+      tSynHas = true;
 
       var meta = document.getElementById('tsynMeta');
 
@@ -15706,9 +15918,12 @@ dialog.ev-dialog::backdrop{
 
       var box = document.getElementById('tsynPoints');
 
-      if (!box) return;
+      if (!box) { syncSynSec(); return; }
 
       box.textContent = '';
+
+      // 内联 style 是 display:flex，会盖掉 [hidden]，所以这里直接改 display
+      box.style.display = pts.length ? 'flex' : 'none';
 
       pts.slice(0, 3).forEach(function (t) {
 
@@ -15718,7 +15933,9 @@ dialog.ev-dialog::backdrop{
 
       });
 
-    }).catch(function () { sec.hidden = true; });
+      syncSynSec();
+
+    }).catch(function () { tSynHas = false; syncSynSec(); });
 
   }
 
@@ -15734,6 +15951,7 @@ dialog.ev-dialog::backdrop{
 
     var total = sections.reduce(function (n, s) { return n + ((s.items || []).length); }, 0);
 
+    // U-048：简报回到独立卡，显隐自己管，不再牵动信息中心里的综合
     sec.hidden = total === 0;
 
     if (empty) empty.hidden = total > 0;
@@ -15816,11 +16034,14 @@ dialog.ev-dialog::backdrop{
 
     box.textContent = '';
 
-    sec.hidden = gs.length === 0;
+    // U-044：板块里常驻「回忆录查漏补缺」入口，没缺口也不是空板块，不能再整段隐藏
+    sec.hidden = false;
 
     if (meta) meta.textContent = gs.length ? ('共 ' + gs.length + ' 件') : '';
 
     gs.slice(0, 6).forEach(function (g) { box.appendChild(buildGap(g)); });
+
+    updatePendingBadge();
 
   }
 
@@ -15846,7 +16067,7 @@ dialog.ev-dialog::backdrop{
 
     sec.hidden = !q;
 
-    if (!q) { if (meta) meta.textContent = ''; return; }
+    if (!q) { if (meta) meta.textContent = ''; updatePendingBadge(); return; }
 
     var SRC = { timeline: '时间线', event: '事件', relation: '人物关系', decision: '决策', cognition: '认知', goal: '目标' };
 
@@ -15948,6 +16169,8 @@ dialog.ev-dialog::backdrop{
 
     try { post('interview/shown', { id: q.id }).catch(function () {}); } catch {}
 
+    updatePendingBadge();
+
   }
 
   function tLoadInterview() {
@@ -15958,7 +16181,7 @@ dialog.ev-dialog::backdrop{
 
       if (d && d.question) { tintCache = d; tPaintInterview(d); }
 
-      else { tintCache = null; var sec = $('tintSec'); if (sec) sec.hidden = true; }
+      else { tintCache = null; var sec = $('tintSec'); if (sec) sec.hidden = true; updatePendingBadge(); }
 
     }).catch(function () { /* 访谈读不到不影响今天页 */ });
 
@@ -16064,11 +16287,14 @@ dialog.ev-dialog::backdrop{
 
     box.textContent = '';
 
-    sec.hidden = evs.length === 0;
+    // U-044：板块里常驻「多维联动」入口，没 draft 事件也不能把入口一起藏掉
+    sec.hidden = false;
 
     if (meta) meta.textContent = evs.length ? ('共 ' + evs.length + ' 条') : '';
 
     evs.slice(0, 6).forEach(function (e) { box.appendChild(buildEvent(e)); });
+
+    updatePendingBadge();
 
   }
 
@@ -16690,14 +16916,6 @@ dialog.ev-dialog::backdrop{
 
 
 
-    var need = total > 0 || cardTotal > 0 || !!h.sleep_missing;
-
-    var bd = btnToday.querySelector('.dot-badge');
-
-    if (bd) bd.hidden = !need;
-
-
-
     // 1-2 默认只显示有数据的板块（2026-11-21）：空板块自动收起，今天页不再是「摆满空盒子的柜子」。
 
     // 健康/今日一句永远显示（是底座）；记录/待办/确认/妙想按数据显隐。
@@ -16709,6 +16927,9 @@ dialog.ev-dialog::backdrop{
     showIf('tcardSec', cardTotal > 0);
 
     showIf('tideasSec', ideas.length > 0);
+
+    // U-045：分组显隐定下来之后再算总数，否则标签会慢一拍
+    updatePendingBadge();
 
     // 记录板块由 paintRec 异步填充，隐藏逻辑放在那里（见下）。
 
@@ -17221,6 +17442,8 @@ dialog.ev-dialog::backdrop{
     });
 
   }
+
+  tFold('tpendingSec', 'tpendingToggle');
 
   tFold('tcardSec', 'tcardToggle');
 

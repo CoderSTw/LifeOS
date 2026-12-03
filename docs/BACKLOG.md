@@ -31,6 +31,7 @@
 | R-001 | 2026-11-30 | 原「原图不上传」调整为「原图可不落盘地临时上云」 | Owner 拍板：本地识别自检不达标时走云端视觉（方案 C）。图片只在请求内存里走一程，用完即丢，不写 R2/KV/D1，不进档案库；库里仍然只保存 md |
 | R-002 | 2026-11-30 | 原图内存生命周期从「识别完即丢」延长到「确认完即丢」 | 为了让改分类成食物时能就地重新识别；不落盘、不入库、关页面自动消失，Owner 已同意 |
 | R-003 | 2026-11-30 | 照片识别从「本地 OCR + 自检 + 云端兜底」改为「所有照片统一云端识别」 | Owner 拍板：每天拍照三五张，统一云端更准、分支更少；原图仍只在内存里走一程，确认后清除，不落盘、不入库，库里只保存 md |
+| R-004 | 2026-12-02 | 拍照原图的临时出境范围从 Cloudflare 扩到硅基流动（国内云厂商 GPU 推理） | U-047 B方案：auto/text 模式原图过路 `api.siliconflow.cn` 做 OCR 推理；官方隐私政策「不存储业务输入输出、不用于训练、推理完成即销毁」；food 模式仍只走 Workers AI。不落盘、不入库、库里只有 md 的条款不变。Owner 2026-11-03 已表态「我的隐私没什么不能泄露的」，程序上按规矩记这条 |
 
 ### +功能（手机上传入口）
 
@@ -78,13 +79,26 @@
 | U-019 | 已完成 | 2026-11-30 | 查重不再挡住「删掉重拍」 | `createIntake` 查重排除 `discarded` 条目；同内容重传可重建条目 | 同 U-018 部署 |
 | U-021 | 已完成 | 2026-11-30 | 确认归档后同月再上传必炸（kit_error） | `appendBlockToDoc` 遇到整篇软删的连续 md 时直接 INSERT 同 path，撞 `documents.path` UNIQUE → 500。修复：先查软删空壳，复活复用同一 doc_id；负向验证测试有效。kit 兜底错误加人话 message + 服务端日志 | 构建号 `2026-11-30T09:36:01Z`；Worker `f8e0eb50-0b75-41d2-b336-c204839c4931` |
 | U-020 | 待做 | 2026-11-30 | 重复跳过的照片归为「跳过」而非「失败」 | 照片路径现在把「之前已上传过」按失败提示（计入失败数、可删除重拍）；若要区分「跳过」与「失败」两种计数，需改横幅与状态样式 | 低优先级；现状信息明确可用 |
-| U-047 | 待做 · B方案调研完成待拍板 | 2026-12-02 | +拍照识别换引擎：Xiaomi-OCR-0 融入调研 | Owner：「+按钮拍照后的 OCR 识别完全不可用」。调研结论（`docs/reports/2026-12-02-Xiaomi-OCR-0融入调研.md`）：现用 `@cf/meta/llama-3.2-11b-vision-instruct` 中文 OCR 底子差 + text 模式 max_tokens=2400 截断无检测，是能力错配不是链路坏；Xiaomi-OCR-0（0.8B，Apache-2.0，OmniDocBench v1.6 96.83 / 1B 以下第一）**无任何免费托管 API**（ModelScope SupportApiInference=False、HF 无推理映射、OpenRouter/Workers AI 均无），官方定位仅本地推理（MCP/Demo 硬性校验回环地址）。三方案：A 本机 GGUF（Q4_K_M，8GB 内存实测可行待验证）+ cloudflared 隧道 → 新 provider `xiaomi-ocr-local`；B 硅基流动托管 DeepSeek-OCR/PaddleOCR-VL（provider 与 Key 已就位，待探针验证 model id 与额度）；C Workers AI 换 `llama-4-scout-17b-16e` + 截断检测 + prompt 拆两步（半小时止血）。组合建议 C→B→A 按健康度回退 | **2026-12-02 补：Owner 倾向云端，B 可行性报告已出**（`docs/reports/2026-12-02-B方案云端OCR可行性.md`）：连通性生产实测 200/5.5s、Key 已在位、PaddleOCR-VL-1.5 免费档 94.5% SOTA；推荐主引擎 PaddleOCR-VL-1.5 + DeepSeek-OCR 对照 + food 留 Workers AI。下一步 Batch 1 探针（真 Key 打 OCR 模型），等 Owner 拍板开工 |
+| U-047 | 进行中 · Batch 1 完成已上线 | 2026-12-02 | +拍照识别换引擎：Xiaomi-OCR-0 融入调研 | Owner：「+按钮拍照后的 OCR 识别完全不可用」。调研结论（`docs/reports/2026-12-02-Xiaomi-OCR-0融入调研.md`）：现用 `@cf/meta/llama-3.2-11b-vision-instruct` 中文 OCR 底子差 + text 模式 max_tokens=2400 截断无检测，是能力错配不是链路坏；Xiaomi-OCR-0（0.8B，Apache-2.0，OmniDocBench v1.6 96.83 / 1B 以下第一）**无任何免费托管 API**（ModelScope SupportApiInference=False、HF 无推理映射、OpenRouter/Workers AI 均无），官方定位仅本地推理（MCP/Demo 硬性校验回环地址）。三方案：A 本机 GGUF（Q4_K_M，8GB 内存实测可行待验证）+ cloudflared 隧道 → 新 provider `xiaomi-ocr-local`；B 硅基流动托管 DeepSeek-OCR/PaddleOCR-VL（provider 与 Key 已就位，待探针验证 model id 与额度）；C Workers AI 换 `llama-4-scout-17b-16e` + 截断检测 + prompt 拆两步（半小时止血）。组合建议 C→B→A 按健康度回退 | **2026-12-02 补：Owner 倾向云端，B 可行性报告已出**（`docs/reports/2026-12-02-B方案云端OCR可行性.md`）：连通性生产实测 200/5.5s、Key 已在位、PaddleOCR-VL-1.5 免费档 94.5% SOTA；推荐主引擎 PaddleOCR-VL-1.5 + DeepSeek-OCR 对照 + food 留 Workers AI。下一步 Batch 1 探针（真 Key 打 OCR 模型），等 Owner 拍板开工 | **2026-12-02 Batch 1 完成并已上线**（版本 `48db5207`）：`src/vision-intake.js` 重写——auto/text 主链 ①PaddleOCR-VL-1.5 → ②DeepSeek-OCR → ③Workers AI 兜底，food 仍直连 binding（OCR 模型不能估热量）；截断用 `completion_tokens ≥ max_tokens` 近似标注；auto 模式摘要/关键词走「本地关键词命中（零调用）→ digest 免费链补一次」两步。新增 `intake/ocr-probe`（真 Key 点对点探针）与 `intake/ocr-config`（配置回读）两条 kit 路由 + `scripts/ocr_probe_live.mjs`。**生产实测（真实中文文字图）**：Paddle 275ms/正文准确（`体检报告/尿酸 420/参考区间 208-428/血糖 5.6`，公式化 `\(\mu\)mol/L`）、DeepSeek-OCR 572ms（grounding 标记剥离正确）、Workers AI 2261ms；表格图 Paddle 278ms 输出三行键值、DeepSeek 855ms 输出竖排；`analyze` 主链命中 Paddle、`fallback:false`。修掉一个真 bug：DeepSeek-OCR 正文在 `<\|ref\|>` 内、坐标在 `<\|det\|>` 内，第一版把 ref 整段删导致 248 字符剥成 0。**待 Batch 2**：iPhone 真机 5 类照片验收、food 档评估升 llama-4-scout、DeepSeek-OCR 数字串分歧提示（接 U-012）、风景照无 `kind:none` 判定（OCR 引擎无分类能力，已在测试里标注为已知行为） |
 
 ### 今天页信息架构（2026-12-02 新增）
 
 | 编号 | 状态 | 日期 | 点 | 下一步 | 备注 |
 |---|---|---|---|---|---|
-| U-046 | 待做 · 讨论中 | 2026-12-02 | 今天页信息展示层去重：运动→健康、妙想→记录、综合+简报→整理、tstatus→系统健康 | 诊断：14 个 `.tsec` 平铺，导航/状态/行动/诊断同权重；`tsynSec` 与 `tdigestSec` 都是系统整理，`texerciseSec` 只是一行运动，`tideasSec` 只有 3 条，`tstatus` 与 `tsysSec` 都是后台状态。建议保留 5 层：今日一句+四句话压缩条 / 今天的状态（健康含运动+综合摘要）/ 等你处理 / 记录与整理 / 系统（默认折叠） | 与 U-044 分两阶段做，先 U-044 上线验证；Owner 未拍板，本轮不动手 |
+| U-046 | 已完成 | 2026-12-02 | 今天页展示层去重：运动→健康、妙想→记录、综合+简报→整理、tstatus→系统健康 | 已上线：`texerciseSec` 降为 `#thealthSec` 内 `.tsub` 一行小注；`tideasSec` 降为 `#trecSec` 内 `.tsub`；`tsynSec` 改名「整理」并内嵌 `#tdigestSec`（`.digest-sub-h` 分隔线降级），显隐由 `syncSynSec()` 按「综合有点 或 简报有条」联合决定；`tstatus` 移入 `#tsysSec` 折叠体。原 id 全保留，`home/four` 锚点与脚本定位不受影响。今天页最终 6 张卡：四句话 / 整理 / 健康 / 记录 / 等你处理 / 系统健康 | 构建号 `2026-12-02T08:24:09Z`；Worker `5a4ae5da-c529-4495-adbd-878fe5c47913`；npm test 284 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
+
+| U-048 | 已完成 | 2026-12-02 | 「四句话」改名「今天」并成为信息中心（四句聚合 + 多维综合同卡）；原「整理」卡解散；简报拆回独立卡放今天页最底；综合加 2 天保质期与 2 条生成门槛；四句话第④问锚点从 tsynSec 改为 tdigestSec | Owner 原话：「这个综合不能和四句话这个板块融合吗」「四句话就是综合的信息中心板块」「简报一定要放在最后顺序，不然我要下滑很久」。落地：`tsynSec` 降为 `#tfourSec` 内 `.syn-sub-h` 子块，`tlabel` 四句话→今天；`#tdigestSec` 恢复独立 `<section>` 并移到 `#tsysSec` 之前；`synthesis.js` 新增 `SYNTHESIS_FRESH_DAYS=2` 与 `daysBetween()`，`latestSynthesis` 过期返回 `stale:true` 且 points 为空，`buildDailySynthesis` 门槛从「≥1 条记录」提到「记录+想法 ≥2 条」（`skipped:"too_thin"`）；`SYNTH_SYSTEM` 规则 1 去掉「至少 1 条」与规则 4 的矛盾。新增 `tests/synthesis-freshness.test.mjs` 6 项 | 构建号 `2026-12-02T08:46:18Z`；Worker `c2b90bf9-86b2-49bb-871e-fdcde199abf8`；npm test 285 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok；线上 6 卡顺序 tfourSec→thealthSec→trecSec→tpendingSec→tdigestSec→tsysSec |
+
+| U-049 | 已完成 | 2026-12-02 | 第一张卡改名「一眼」并定型为信息中心：今日天气 → 昨晚系统成果+额度比例+一条建议 → 要我确认/值得关注两句 → 昨晚的整理；四句砍到两句 | Owner 原话：「页面叫今天，第一个板块也叫今天，这好吗？叫综合吧，或者你起个名字」「我希望是个综合信息中心，有今天的信息，比如今日的天气，有昨晚的信息，比如榨干额度干了些什么工作」「不仅要展示数据，还要展示成果，但是要简约」「榨干额度最初我的目的就是，能让我直观的看到，做了些什么，有什么成果，额度被消耗的比例，有什么对免费ai使用提升的建议和空间」。落地：新建 `src/glance.js`（`nightReport` + `weatherToday` + `weatherText`/`airText`），新路由 `GET /m/api/glance`（天气限时 900ms，慢就整行不显示）；`homeFour` 删掉第①②句（我最近怎么样 / 它了解到什么），保留「要我确认什么」「值得关注」，函数名与 `home/four` 路由不变；前端 `#tfourSec` 加 `.tglance` 天气行与夜里行 + `tLoadGlance()`。成果口径：只算 `rows` 产出的任务，`modelscope_spend`（消耗）、`intent_hardening`/`proposal_audit`（自检）不算成果，避免「榨干额度 137 次」把成本当成绩；额度文案带剩余次数。新增 `tests/glance.test.mjs` 9 项 | 构建号 `2026-12-02T09:23:24Z`；Worker `fc3621a9-093d-4d7e-a5eb-e7163c037f4c`；npm test 299 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok；线上 `tlabel">一眼` + 天气行/夜里行均在 |
+
+**今天页的收尾状态（2026-12-03）**：U-044（入口归位 + 设置瘦身）、U-045（六块待处理合一）、U-046（展示层去重）、U-048（信息中心 + 简报归底 + 综合保质期）、U-049（第一张卡定型「一眼」+ 四句砍两句）全部上线。
+今天页最终 6 张卡：**一眼 / 健康 / 记录 / 等你处理 / 简报 / 系统健康**。
+~~四句话第②问「人物 N · 事件 N · 事实 N」是工程指标~~ —— U-049 已删除，本条作废。
+判定标准沿用 UI 设计规范 §IA：**读的时候是不是同一件事**（合并）、**每天要不要看**（排序）、**这句话会让用户做什么动作**（删句），不是数据来自哪张表。
+
+| 编号 | 状态 | 日期 | 点 | 下一步 | 备注 |
+|---|---|---|---|---|---|
+| U-050 | 待做 · 待讨论 | 2026-12-03 | 「一眼」板块内容调整：往这张卡里加什么、按什么顺序 | **交接文档 `docs/HANDOFF_2026-12-03_一眼板块内容调整.md` 是唯一开工依据**，新会话先读它。核心事实：今天这一层现在只有天气能填满，步数 / 睡眠 / 记录 / 日历今天全是空的（不是没写代码，是数据没到）；睡眠 `sleep_total_min` 12-02 是 null、12-01 才是 462 分钟；`health_daily` 最新只到 12-02。备选 A~G 见交接文档 §4，**Owner 尚未指定具体改什么，必须先谈再动手** | Owner 原话：「现在开始调整一眼板块的内容」。判据：命名要描述用户能拿它干什么、删句要能答出「这句话让用户做什么动作」、拿不到就整行不显示不编 |
 
 ### 设置界面 UI 调整
 
@@ -114,6 +128,9 @@
 
 | 编号 | 完成日期 | 内容 | 部署/版本 |
 |---|---|---|---|
+| U-049 | 2026-12-02 | 第一张卡「一眼」：天气 + 昨晚汇报（成果/额度比例/剩余/一条建议）+ 两句导航 + 昨晚的整理；四句砍两句；新建 `src/glance.js` 与 `/m/api/glance` | 构建号 `2026-12-02T09:23:24Z`；Worker `fc3621a9-093d-4d7e-a5eb-e7163c037f4c`；npm test 299 项全绿；/m/version 与 /health 回读通过 |
+| U-048 | 2026-12-02 | 「四句话」改名「今天」成为信息中心（四句聚合 + 多维综合同卡）；「整理」卡解散；简报独立成卡放今天页最底；综合加 2 天保质期 + 2 条生成门槛，不再把原话复述成结论；四句话第④问锚点改指简报卡；module-map / 测试 / 手册 / USER_GUIDE / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T08:46:18Z`；Worker `c2b90bf9-86b2-49bb-871e-fdcde199abf8`；npm test 285 项全绿；/m/version 与 /health 回读通过 |
+| U-046 | 2026-12-02 | 今天页展示层去重：运动→健康（`.tsub` 一行）、妙想→记录（`.tsub`）、综合改名「整理」并内嵌简报（`syncSynSec` 联合显隐）、`tstatus` 进系统健康折叠体；原 id 全保留；module-map / 测试 / 手册 / USER_GUIDE / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T08:24:09Z`；Worker `5a4ae5da-c529-4495-adbd-878fe5c47913`；npm test 284 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
 | U-045 | 2026-12-02 | 今天页六块待处理合成一张「等你处理」卡：内部要拍板（确认 / 确认事件 / 决策）、要回答（想问 / 几件事）、要做（待办）；保留原 id 作 home/four 锚点，分组空则收起；总数徽标只算待处理项；module-map / 测试 / 手册 / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T07:57:41Z`；Worker `9d12ee03-0f53-4bec-b80a-16ff249ba50d`；npm test 283 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
 | U-044 | 2026-12-02 | 信息架构调整：设置瘦到 7 项；历程曲线进健康卡二级折叠、回忆录查漏入口进几件事仍弹窗、多维联动进确认事件二级折叠；宿主板块常显保证入口可达；FOLD_LOADERS 扩展绑定今天页两处折叠；module-map / 测试 / 手册 / UI 规范 / CHANGELOG 同步 | 构建号 `2026-12-02T07:38:55Z`；Worker `8d342041-d635-4ea1-9231-7324369d2ebc`；npm test 282 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok |
 | U-000 | 2026-11-29 | +功能主体：相机/照片/文件三项菜单、本地 OCR、原图不保存、顶部全局横幅、手动细分确认、连续 md 归档、体检报告确认后抽指标、导出白名单 | Worker `b9dedaaf-3bd0-4628-bf62-74cccef11c08`；构建号 `2026-11-29T09:45:00Z`；迁移 0057 已应用 |

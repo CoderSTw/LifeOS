@@ -46,6 +46,7 @@ import {
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, healthTodaySummary, beijingDate } from "./health.js";
+import { nightReport, weatherToday } from "./glance.js";
 import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy, applyCorrection, recentLifeBlock, recordInsight } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
@@ -7683,6 +7684,24 @@ async function handleRequest(request, env, requestId) {
       if (path.startsWith("/m/api/kit/")) return handleKit(request, env, url);
       // 外部信息简报：今天页数据源（手机密钥鉴权，不占用 D1 Bearer）
       if (path === "/m/api/digest/today" && method === "GET") return json(await digestMobileToday(env));
+      // 一眼（U-049）：今天页第一张卡——夜里干了什么（成果 + 额度比例 + 一条建议）+ 今日天气。
+      // 天气走外部 API，限时 900ms：慢就整行不显示，不能拖着「夜里」那块一起等。
+      if (path === "/m/api/glance" && method === "GET") {
+        const night = await nightReport(env);
+        let w = { ok: false, weather: null };
+        try {
+          w = await Promise.race([
+            weatherToday(env),
+            new Promise((r) => setTimeout(() => r({ ok: false, weather: null }), 900))
+          ]);
+        } catch { /* 天气拿不到不影响汇报 */ }
+        return json({
+          ok: true,
+          day: night.day || beijingDate(Date.now()),
+          night: night.night || null,
+          weather: (w && w.weather) || null
+        });
+      }
       // 系统健康看板（2026-11-21）：只读、不调模型，把后台干了多少活用三句话说清。
       if (path === "/m/api/system-health" && method === "GET") {
         return json(await systemHealth(env, url.searchParams.get("day")));

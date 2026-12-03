@@ -5,11 +5,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MOBILE_HTML as html } from "../src/mobile-page.js";
 
-test("设置入口是进入型一行，不再是折叠块", () => {
-  assert.match(html, /id="recallEntry"/);
+test("U-044：查漏入口搬进今天页「几件事」，设置里不再有", () => {
+  const a = html.indexOf('id="tgapSec"');
+  const list = html.indexOf('id="tgapList"');
+  const entry = html.indexOf('id="recallEntry"');
+  assert.ok(a > 0 && entry > a && entry < list, "recallEntry 必须在 tgapSec 内且在列表前");
   assert.doesNotMatch(html, /id="recallFold"/, "旧折叠块必须删掉");
   assert.match(html, /id="recallEntryN"/, "未读问题数徽标");
-  assert.match(html, /'recallEntry', 'lifeCurveFold'/, "SET_ORDER 已换成进入型 id");
+  assert.doesNotMatch(html, /var SET_ORDER = \[[^\]]*'recallEntry'/, "设置顺序里不再有 recallEntry");
+  assert.match(html, /板块里常驻「回忆录查漏补缺」入口/);
 });
 
 test("独立弹窗存在，问题区排在矩阵前面", () => {

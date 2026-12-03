@@ -14,7 +14,7 @@ import { enqueueTask } from "./queue.js";
 import { ruleCategory, autoCategory, normalizeMetricKey, correctMetric, listMetrics } from "./health-metrics.js";
 // 2026-11-29：手机上传统一入口（相机/照片/文件 → OCR/文本 → md → 手动确认细分）
 import { createIntake, intakeStatus, intakeConfirm, intakeTypes, intakePreview, intakeReanalyze, intakeDiscard, saveUnifiedNote } from "./mobile-intake.js";
-import { analyzeVision, visionModelId } from "./vision-intake.js";
+import { analyzeVision, visionModelId, probeOcrEngines, ocrModelId, ocrEngineConfig } from "./vision-intake.js";
 import { triageProposals, bucketCounts, pickBatch, BUCKET_CN, BUCKET_ORDER } from "./triage.js";
 import {
   deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt
@@ -2589,17 +2589,17 @@ async function cachedRead(env, key, ttlSec, producer) {
 //   ① 我最近怎么样 ② LifeOS 了解到什么 ③ 有什么要我确认补充 ④ 有什么值得关注
 // 每问一句人话 + 跳转锚点（anchor 对应今天页已有 section id / 抽屉页）。
 // 全部只读、不调模型：数字来自现有台账聚合，失败项按"未知"降级不挂整块。
+//
+// U-049（2026-12-02）：从四句砍到两句。Owner 的判断是「四句话这名字不好听，第②句
+// 『人物 5 · 事件 8 · 事实 12』对我没用」。砍掉的两句：
+//   ① 我最近怎么样 —— 一眼卡里的天气行 + 健康卡的「今天记了」已经覆盖，重复；
+//   ② 它了解到什么 —— 纯工程指标，用户读不出意义。
+// 保留的两句是真正需要他动手/留意的：要我确认什么、值得关注。
+// 函数名和 home/four 路由保持不变（前端、测试、module-map 都按这个路径调用），只是返回两条。
 export async function homeFour(env) {
   const d = beijingDate(Date.now());
-  let health = { ok: false }, state = null, archive = null, cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null, decPropN = 0;
+  let cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null, decPropN = 0;
   await Promise.all([
-    healthTodaySummary(env).then((x) => { health = x; }).catch(() => {}),
-    latestObservation(env, d).then((x) => { state = x; }).catch(() => {}),
-    env.DB.prepare(
-      "SELECT (SELECT COUNT(*) FROM lifeos_person WHERE COALESCE(deleted_at,'')='') AS persons," +
-      "(SELECT COUNT(*) FROM lifeos_event WHERE COALESCE(deleted_at,'')='') AS events," +
-      "(SELECT COUNT(*) FROM pinned_facts WHERE active=1) AS facts"
-    ).first().then((x) => { archive = x; }).catch(() => {}),
     env.DB.prepare("SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report')").first().then((x) => { cardsN = Number(x && x.n); }).catch(() => {}),
     env.DB.prepare("SELECT COUNT(*) AS n FROM pinned_proposal WHERE status='pending'").first().then((x) => { propN = Number(x && x.n); }).catch(() => {}),
     env.DB.prepare("SELECT COUNT(*) AS n FROM lifeos_gap WHERE status='pending'").first().then((x) => { gapN = Number(x && x.n); }).catch(() => {}),
@@ -2610,24 +2610,8 @@ export async function homeFour(env) {
       .then((x) => { digestLine = String((x && x.title) || "").slice(0, 40); }).catch(() => {}),
     makeHealth(env).healthSummary().then((x) => { sys = x; }).catch(() => {})
   ]);
-  const num = (v) => (v == null || Number.isNaN(Number(v)) ? "—" : Number(v));
   const todo = (Number.isFinite(cardsN) ? cardsN : 0) + (Number.isFinite(propN) ? propN : 0);
   const out = [];
-  // ① 我最近怎么样——最新观察落在健康板块（tstate），锚点必须指渲染得住的那块
-  {
-    let line;
-    if (state && state.content) line = String(state.content).slice(0, 64);
-    else if (health && (health.analysis || health.label)) line = ("健康：" + (health.label || "") + " " + (health.analysis || "")).trim().slice(0, 64);
-    else line = "还没有今天的记录，跟我说一句就开始了";
-    out.push({ q: "我最近怎么样", a: line, anchor: "thealthSec" });
-  }
-  // ② LifeOS 了解到什么——档案规模一句话
-  out.push({
-    q: "它了解到什么",
-    a: "人物 " + num(archive && archive.persons) + " · 事件 " + num(archive && archive.events) +
-       " · 事实 " + num(archive && archive.facts) + "，都在等你拍板后才算数",
-    anchor: "tcardSec"
-  });
   // ③ 有什么要我确认补充——积压数 + 若访谈有题就点名。
   // Owner 2026-11-24「忘了怎么办」：决策提议不受访谈日锁影响，单独计入并有
   // 常显落点（tdecSec 提议区）——即使今天那道访谈题是别的，提议也提醒得到。
@@ -2641,15 +2625,16 @@ export async function homeFour(env) {
         : "暂时没有等你拍板的事"),
     anchor: decPropN > 0 ? "tdecSec" : (question ? "tintSec" : "tcardSec")
   });
-  // ④ 有什么值得关注——复盘到期 > 系统异常 > 最近整理的一句话
+  // ④ 有什么值得关注——复盘到期 > 系统异常 > 最新一条简报
+  // U-048：兜底那句来自 insight_cards（简报），锚点却一直指向综合块；简报拆成独立卡后改为指向 tdigestSec。
   {
     let line = "没有特别的事";
     if (dueN > 0) line = dueN + " 个决策到复盘时间了";
     else if (sys && Array.isArray(sys.alerts) && sys.alerts.some((a) => a.level === "warn")) {
       const w = sys.alerts.find((a) => a.level === "warn");
       line = "系统提醒：" + String(w.message).slice(0, 42);
-    } else if (digestLine) line = "最新整理：" + digestLine;
-    out.push({ q: "值得关注", a: line, anchor: dueN > 0 ? "tdecSec" : "tsynSec" });
+    } else if (digestLine) line = "最新简报：" + digestLine;
+    out.push({ q: "值得关注", a: line, anchor: dueN > 0 ? "tdecSec" : (digestLine ? "tdigestSec" : "tsysSec") });
   }
   return { ok: true, day: d, items: out };
 }
@@ -2931,6 +2916,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     // 云端视觉兜底：图片只在本次请求内存里走一程，识别完即丢，不落任何存储。
     if (action === "intake/analyze" && method === "POST") return ok(await analyzeVision(env, body));
     if (action === "intake/vision-model" && method === "GET") return ok({ ok: true, model: visionModelId() });
+    // U-047 B方案 Batch 1：OCR 引擎点对点探针——真 Key 直打两个硅基流动 OCR 模型的
+    // 放行/形态/耗时/免费状态只有这里能定论。probe:true 不写冷却、不落台账。
+    if (action === "intake/ocr-probe" && method === "POST") return ok(await probeOcrEngines(env, body));
+    if (action === "intake/ocr-config" && method === "GET") return ok({ ok: true, main_model: ocrModelId(), engines: ocrEngineConfig(env) });
     // 体检指标：一键改（直接生效、不进确认卡，保留原文片段）+ 列表（看板/核对用）
     if (action === "metrics/list" && method === "GET") return ok(await listMetrics(env, { year: q("year"), limit: q("limit") }));
     if (action === "metrics/correct" && method === "POST") return ok(await correctMetric(env, {

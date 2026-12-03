@@ -23,7 +23,7 @@ const SYNTH_SYSTEM = [
   '格式：{"points":[{"text":"一句结论","basis":"依据：引用原话片段或具体数字"}]}',
   "",
   "规则：",
-  "1. 最多 3 条、至少 1 条；每条都必须能在输入里找到依据，basis 必须带数字或原话。",
+  "1. 最多 3 条；每条都必须能在输入里找到依据，basis 必须带数字或原话。宁可少写，也不要把用户的原话原样复述一遍当结论。",
   "2. 只做「关联与复述」，不做医学诊断（不说病症、不说该吃什么药）。",
   "3. 不预测未来，不做性格评判，不做道德评价。",
   "4. 没有可说的关联就返回 {\"points\":[]}，不要凑。",
@@ -121,7 +121,12 @@ function fallbackPoints(g) {
 export async function buildDailySynthesis(env, { day, call, force } = {}) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const g = await gatherDay(env, day);
-  if (!g.records.length && !g.ideas.length) return { ok: true, skipped: "nothing_today", day: g.day };
+  // U-048：原来只要 1 条记录就生成，而「综合」的活是找**关联**——1 条凑不出关联，
+  // 模型只能把原话复述成「今天仍在持续戒烟」这种零信息量的句子（2026-11-20 那篇就是这样）。
+  // 门槛提到 2 条（记录 + 想法合计）：不够就跳过，宁可今天没有综合，也不摆一句废话。
+  if (g.records.length + g.ideas.length < 2) {
+    return { ok: true, skipped: "too_thin", day: g.day, records: g.records.length, ideas: g.ideas.length };
+  }
   const modelCall = typeof call === "function" ? call : (e, a) => callModel(e, a);
 
   const input = [
@@ -213,6 +218,19 @@ export async function buildDailySynthesis(env, { day, call, force } = {}) {
   };
 }
 
+// U-048：两个日期（YYYY-MM-DD）之间差几天；算不出来就当无穷远。
+function daysBetween(fromDay, toDay) {
+  const a = Date.parse(String(fromDay) + "T00:00:00Z");
+  const b = Date.parse(String(toDay) + "T00:00:00Z");
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Infinity;
+  return Math.round((b - a) / 86400000);
+}
+
+// 综合的保质期：只对「最近两天」有意义（今天 / 昨天）。
+// U-048 之前这里只取最新一篇、不看日期，结果 2026-11-20 那条
+// 「今天仍在持续戒烟」一直挂在今天页，被当成今天的结论显示了 12 天。
+export const SYNTHESIS_FRESH_DAYS = 2;
+
 // 最近一篇综合：给对话当背景，也给接口看。
 export async function latestSynthesis(env) {
   if (!env || !env.DB) return { ok: false, points: [] };
@@ -224,6 +242,10 @@ export async function latestSynthesis(env) {
     if (!row) return { ok: true, empty: true, points: [] };
     const content = String(row.content || "");
     const day = (content.match(/- 日期：(\d{4}-\d{2}-\d{2})/) || [])[1] || "";
+    const age = daysBetween(day, beijingDate(Date.now()));
+    if (!day || age > SYNTHESIS_FRESH_DAYS) {
+      return { ok: true, empty: true, stale: true, day, age, points: [] };
+    }
     const points = content.split("\n")
       .filter((l) => /^\d+\.\s/.test(l.trim()))
       .map((l) => l.trim().replace(/^\d+\.\s*/, "").slice(0, 200));

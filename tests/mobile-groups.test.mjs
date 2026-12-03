@@ -150,6 +150,44 @@ test("设置全部取消分组、平铺展示", () => {
   assert.doesNotMatch(MOBILE_HTML, /id="catSheet"/, "分类已全自动，不再有分类 sheet");
 });
 
+test("U-044：设置只留 7 项，曲线/查漏/联动已搬进今天页", () => {
+  const order = /var SET_ORDER = \[([\s\S]*?)\];/.exec(MOBILE_HTML);
+  assert.ok(order, "找不到 SET_ORDER");
+  const ids = Array.from(order[1].matchAll(/'([^']+)'/g), (m) => m[1]);
+  assert.deepEqual(ids, ["guideEntry", "logEntry", "quotaEntry", "keyFold", "archiveFold", "exportFold", "factFold"]);
+  assert.doesNotMatch(MOBILE_HTML, /var SET_ORDER = \[[\s\S]*?'(recallEntry|lifeCurveFold|crossLinkFold)'/);
+  const health = MOBILE_HTML.indexOf('id="thealthSec"');
+  const rec = MOBILE_HTML.indexOf('id="trecSec"');
+  const curve = MOBILE_HTML.indexOf('id="lifeCurveFold"');
+  assert.ok(health > 0 && curve > health && curve < rec, "曲线应在健康卡内");
+  const gap = MOBILE_HTML.indexOf('id="tgapSec"');
+  const gapList = MOBILE_HTML.indexOf('id="tgapList"');
+  const event = MOBILE_HTML.indexOf('id="teventSec"');
+  const recall = MOBILE_HTML.indexOf('id="recallEntry"');
+  const cross = MOBILE_HTML.indexOf('id="crossLinkFold"');
+  assert.ok(gap > 0 && recall > gap && recall < gapList, "查漏入口应在几件事内且在列表前");
+  assert.ok(event > 0 && cross > event, "多维联动应在确认事件内");
+});
+
+test("U-045：六块待处理收进一张「等你处理」卡，内部保留锚点", () => {
+  const wrap = MOBILE_HTML.indexOf('id="tpendingSec"');
+  // U-046 后 tpendingSec 之后紧邻的是系统健康卡（妙想已并入记录卡，不再是边界）
+  const next = MOBILE_HTML.indexOf('id="tsysSec"');
+  assert.ok(wrap > 0 && next > wrap, "找不到等你处理卡");
+  for (const id of ["tcardSec", "teventSec", "tdecSec", "tintSec", "tgapSec", "ttodoSec"]) {
+    const i = MOBILE_HTML.indexOf('id="' + id + '"');
+    assert.ok(i > wrap && i < next, id + " 应在等你处理卡内");
+  }
+  const order = ["tcardSec", "teventSec", "tdecSec", "tintSec", "tgapSec", "ttodoSec"]
+    .map((id) => MOBILE_HTML.indexOf('id="' + id + '"'));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), "顺序应为 要拍板 → 要回答 → 要做");
+  assert.match(MOBILE_HTML, /id="tpendingN"/, "总数徽标");
+  for (const id of ["pendLabelDecide", "pendLabelAnswer", "pendLabelDo"]) {
+    assert.match(MOBILE_HTML, new RegExp('id="' + id + '"'), "缺分组标签 " + id);
+  }
+  assert.match(MOBILE_HTML, /tFold\('tpendingSec', 'tpendingToggle'\)/);
+});
+
 test("「带走我的数据」改名为「导出数据」", () => {
   const html = drawerHtml();
   assert.match(html, /id="exportFold"/);
@@ -191,4 +229,67 @@ test("访问密钥：未连接是输入框+连接；已连接只留复制密钥/
 test("连接状态只写一处，不再有账号副标题", () => {
   assert.match(MOBILE_HTML, /function setConn\(text\) \{\s*\$\('conn'\)\.textContent = text;\s*\}/);
   assert.doesNotMatch(MOBILE_HTML, /setConnInline/);
+});
+
+test("U-046：展示层去重——运动/妙想内嵌，状态行进系统健康", () => {
+  const idx = (s) => MOBILE_HTML.indexOf(s);
+  // 运动不再是独立卡片：texerciseSec 是 thealthSec 内的 .tsub，且不再是 <section class="tsec">
+  assert.doesNotMatch(MOBILE_HTML, /<section class="tsec" id="texerciseSec"/, "运动应并入健康卡");
+  assert.match(MOBILE_HTML, /class="tsub" id="texerciseSec"/, "运动应是健康卡内的次级小注");
+  assert.ok(idx('id="thealthSec"') < idx('id="texerciseSec"') && idx('id="texerciseSec"') < idx('id="trecSec"'), "运动应在健康卡内");
+
+  // 妙想同理并入记录卡
+  assert.doesNotMatch(MOBILE_HTML, /<section class="tsec" id="tideasSec"/, "妙想应并入记录卡");
+  assert.match(MOBILE_HTML, /class="tsub" id="tideasSec"/, "妙想应是记录卡内的次级小注");
+  assert.ok(idx('id="trecSec"') < idx('id="tideasSec"') && idx('id="tideasSec"') < idx('id="tpendingSec"'), "妙想应在记录卡内");
+
+  // 后台状态行并入系统健康卡的折叠体
+  assert.ok(idx('id="tsysSec"') < idx('id="tstatus"'), "状态行应在系统健康卡内");
+  assert.doesNotMatch(MOBILE_HTML, /<\/section>\s*<div class="tstatus"/, "状态行不应挂在页面最底部");
+});
+
+test("U-049：「一眼」信息中心——天气 + 昨晚汇报，四句砍到两句", () => {
+  const idx = (s) => MOBILE_HTML.indexOf(s);
+
+  // ① 标题：页面叫「今天」，板块不能重名，叫「一眼」
+  assert.match(MOBILE_HTML, /<span class="tlabel">一眼<\/span>/, "信息中心标题应为「一眼」");
+  assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">四句话<\/span>/, "「四句话」这个名字要消失");
+  assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">整理<\/span>/, "「整理」卡已解散");
+
+  // ② 今日天气行 + 昨晚汇报行都在卡内，且在四句之前
+  assert.match(MOBILE_HTML, /class="tglance" id="tglanceWeather"/, "缺天气行");
+  assert.match(MOBILE_HTML, /class="tglance" id="tglanceNight"/, "缺昨晚汇报行");
+  assert.match(MOBILE_HTML, /id="tglanceTip"/, "缺建议行");
+  assert.ok(idx('id="tglanceWeather"') < idx('id="tfourList"'), "天气应在四句之前");
+  assert.ok(idx('id="tglanceNight"') < idx('id="tfourList"'), "昨晚汇报应在四句之前");
+  assert.match(MOBILE_HTML, /\.tglance\{/, "缺 tglance 样式");
+  assert.match(MOBILE_HTML, /function tLoadGlance\(\)/, "缺 tLoadGlance");
+  assert.match(MOBILE_HTML, /api\('\/m\/api\/glance'\)/, "应拉 /m/api/glance");
+
+  // ③ 四句砍到两句在 home-four.test.mjs 里测（那段代码在 lifeos-kit.js，不在这份 HTML）
+});
+
+test("U-048：综合并进信息中心，简报独立放最底", () => {
+  const idx = (s) => MOBILE_HTML.indexOf(s);
+
+  // ② 综合并进 tfourSec：tsynSec 是卡内子块，不再是独立 section
+  assert.doesNotMatch(MOBILE_HTML, /<section class="tsec" id="tsynSec"/, "综合不应再单独成卡");
+  assert.ok(idx('id="tfourSec"') < idx('id="tsynSec"') && idx('id="tsynSec"') < idx('id="thealthSec"'), "综合应在「一眼」卡内");
+  assert.match(MOBILE_HTML, /class="syn-sub-h"/, "综合子块要有分隔线小标题");
+  assert.match(MOBILE_HTML, /\.syn-sub-h\{/, "缺 syn-sub-h 样式");
+
+  // ③ 简报回到独立卡，且是今天页最后一张内容卡（系统健康之前）
+  assert.match(MOBILE_HTML, /<section class="tsec" id="tdigestSec" hidden>/, "简报应是独立卡");
+  assert.ok(idx('id="tpendingSec"') < idx('id="tdigestSec"'), "简报应在等你处理之后");
+  assert.ok(idx('id="tdigestSec"') < idx('id="tsysSec"'), "简报应排在系统健康之前（内容最后一张）");
+  assert.equal(MOBILE_HTML.split('id="tdigestSec"').length - 1, 1, "简报块只能有一处");
+
+  // ④ 显隐各自管：综合只看自己，简报不再牵动它
+  assert.match(MOBILE_HTML, /sec\.hidden = !tSynHas;/, "综合子块只按自己有无内容显隐");
+  assert.doesNotMatch(MOBILE_HTML, /tDigestHas/, "简报不再参与综合的联合显隐");
+
+  // 今天页仍是 6 张卡：一眼 / 健康 / 记录 / 等你处理 / 简报 / 系统健康
+  const cards = (MOBILE_HTML.match(/<section class="tsec[^"]*" id="(t\w+Sec)"/g) || [])
+    .map((s) => (s.match(/id="(\w+)"/) || [])[1]);
+  assert.deepEqual(cards, ["tfourSec", "thealthSec", "trecSec", "tpendingSec", "tdigestSec", "tsysSec"]);
 });

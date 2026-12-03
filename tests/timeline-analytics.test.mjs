@@ -58,7 +58,7 @@ test("云端契约：moneyCurve/relationCurve 走 documents 正文只读聚合",
   assert.match(rel.note, /代理指标/);
 });
 
-test("手机端：历程曲线板块存在且绑定 timeline/money + timeline/relation", async () => {
+test("手机端：历程曲线在健康卡内二级折叠，且绑定 timeline/money + timeline/relation", async () => {
   const fs = await import("node:fs");
   const html = fs.readFileSync("src/mobile-page.js", "utf8");
   assert.match(html, /lifeCurveFold/);
@@ -66,6 +66,11 @@ test("手机端：历程曲线板块存在且绑定 timeline/money + timeline/re
   assert.match(html, /timeline\/relation/);
   assert.match(html, /互动量代理指标/);
   assert.match(html, /lifeCurveFold:\s*function/);
+  const a = html.indexOf('id="thealthSec"');
+  const b = html.indexOf('id="trecSec"');
+  const fold = html.indexOf('id="lifeCurveFold"');
+  assert.ok(a > 0 && fold > a && fold < b, "lifeCurveFold 必须在健康卡内");
+  assert.match(html, /\['#setDrawer', '#thealthSec', '#teventSec'\]\.forEach/);
 });
 
 test("P3 下钻：按月过滤账单/微信行，与曲线口径一致", () => {

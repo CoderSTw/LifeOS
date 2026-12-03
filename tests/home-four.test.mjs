@@ -32,27 +32,35 @@ function envAll(rowsByTable, mode = "ok") {
   };
 }
 
-t("四问结构：恒为 4 条，每条有 q/a/anchor", async () => {
+// U-049（2026-12-02）：从四句砍到两句。
+// 砍掉的：「我最近怎么样」（一眼卡的天气行 + 健康卡的「今天记了」已覆盖，重复）、
+//         「它了解到什么」（人物/事件/事实计数是工程指标，Owner 说对他没用）。
+// 留下的是真需要他动手/留意的两句。
+t("一眼两句：恒为 2 条，每条有 q/a/anchor", async () => {
   const r = await homeFour(envAll({}));
   assert.equal(r.ok, true);
-  assert.equal(r.items.length, 4);
+  assert.equal(r.items.length, 2, "只留两句");
   for (const it of r.items) {
     assert.ok(it.q && typeof it.a === "string" && it.anchor, JSON.stringify(it));
   }
-  assert.deepEqual(r.items.map((x) => x.q), ["我最近怎么样", "它了解到什么", "要我确认什么", "值得关注"]);
-  // 锚点回归：第①问的观察文本渲染在健康板块（tstate 在 thealthSec），
-  // 不能指 hidden 的 tsynSec——点了跳空是体验 bug
-  assert.equal(r.items[0].anchor, "thealthSec");
+  assert.deepEqual(r.items.map((x) => x.q), ["要我确认什么", "值得关注"]);
+  // 砍掉的两句不能再回来
+  assert.ok(!r.items.some((x) => x.q === "我最近怎么样"));
+  assert.ok(!r.items.some((x) => x.q === "它了解到什么"));
+  // 锚点必须指今天页真实存在的 id
+  for (const it of r.items) {
+    assert.ok(["tcardSec", "tdecSec", "tintSec", "tdigestSec", "tsysSec"].includes(it.anchor), "锚点异常：" + it.anchor);
+  }
 });
 
-t("表全缺（老库）：不抛异常，四问照样出（数字为—）", async () => {
+t("表全缺（老库）：不抛异常，两句照样出", async () => {
   const r = await homeFour(envAll({}, "throw"));
   assert.equal(r.ok, true);
-  assert.equal(r.items.length, 4);
-  assert.match(r.items[1].a, /人物 —/);
+  assert.equal(r.items.length, 2);
+  for (const it of r.items) assert.ok(it.q && typeof it.a === "string" && it.anchor);
 });
 
-t("有积压数据：待确认数进第③问、复盘到期进第④问", async () => {
+t("有积压数据：待确认数进第①句、复盘到期进第②句", async () => {
   const env = envAll({
     "FROM lifeos_person WHERE": [{ persons: 5, events: 8, facts: 12 }],
     "confirm_cards WHERE status='pending'": [{ n: 3 }],
@@ -70,13 +78,12 @@ t("有积压数据：待确认数进第③问、复盘到期进第④问", async
   env.DB._ = true;
   const r = await homeFour(env);
   assert.equal(r.ok, true);
-  assert.match(r.items[1].a, /人物 5 · 事件 8 · 事实 12/);
-  assert.match(r.items[2].a, /93 条待确认|有 93 条等确认/, "第③问要报积压数: " + r.items[2].a);
-  assert.equal(r.items[2].anchor, "tcardSec", "无访谈题时第③问锚点须指常驻的确认板块");
-  assert.match(r.items[3].a, /1 个决策到复盘时间/, "第④问优先报复盘到期: " + r.items[3].a);
+  assert.match(r.items[0].a, /93 条待确认|有 93 条等确认/, "要报积压数: " + r.items[0].a);
+  assert.equal(r.items[0].anchor, "tcardSec", "无访谈题时锚点须指常驻的确认板块");
+  assert.match(r.items[1].a, /1 个决策到复盘时间/, "第②句优先报复盘到期: " + r.items[1].a);
 });
 
-t("有 AI 决策提议待拍板：第③问点名提议数、锚点指常显的决策板块", async () => {
+t("有 AI 决策提议待拍板：第①句点名提议数、锚点指常显的决策板块", async () => {
   const env = envAll({
     "FROM lifeos_person WHERE": [{ persons: 5, events: 8, facts: 12 }],
     "confirm_cards WHERE status='pending'": [{ n: 1 }],
@@ -91,8 +98,8 @@ t("有 AI 决策提议待拍板：第③问点名提议数、锚点指常显的�
     "FROM documents": [{ approx_bytes: 1000 }], "lifeos_shadow_run": []
   });
   const r = await homeFour(env);
-  assert.match(r.items[2].a, /1 条决策提议等你拍板/, "第③问须点名提议数: " + r.items[2].a);
-  assert.equal(r.items[2].anchor, "tdecSec", "有提议时锚点必须指决策板块（常显，跳了不空）");
+  assert.match(r.items[0].a, /1 条决策提议等你拍板/, "须点名提议数: " + r.items[0].a);
+  assert.equal(r.items[0].anchor, "tdecSec", "有提议时锚点必须指决策板块（常显，跳了不空）");
 });
 
 setTimeout(() => {

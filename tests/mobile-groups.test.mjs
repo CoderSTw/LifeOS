@@ -36,9 +36,10 @@ test("「每日额度」入口已移出设置，容器都在弹窗里", () => {
   assert.doesNotMatch(html, /id="quotaList"|id="costBox"/);
   const modal = quotaModalHtml();
   ["dailyJobs", "dailyDrainStages", "dqDoneN", "dqPendingN", "dailyModels", "dailyIntent", "dailyInsights", "dailyRun",
-    "dailyDrainOrder", "dailyFindings", "dailyDrain", "quotaClose", "dqCappedList", "dqUncappedList"]
+    "dailyDrainOrder", "dailyFindings", "quotaClose", "dqCappedList", "dqUncappedList"]
     .forEach((id) => assert.ok(modal.includes('id="' + id + '"'), "弹窗缺少容器 " + id));
   assert.doesNotMatch(modal, /id="dailyDuty"/, "U-054：岗位牌已删，别复活");
+  assert.doesNotMatch(modal, /id="dailyDrain"/, "U-059：额度进度块与额度页重复，已删，别复活");
 });
 
 test("U-054 / U-056：页签置顶；两张清单收进明细页；额度页逐模型", () => {
@@ -200,6 +201,29 @@ test("四个隐藏死面板已删除，云端编排死代码一并清掉", () =>
   });
   assert.doesNotMatch(MOBILE_HTML, /PANEL_DEFS|applyPanels|loadUiConfig|ui-config\/pending/);
   assert.doesNotMatch(MOBILE_HTML, /insightFold:|timelineFold:|moduleFold:|uiFold:/);
+});
+
+test("U-059：触屏可展开说明、魔搭写余额、新窗口态、未动用收起、昨天对比、数据截至", () => {
+  const src = MOBILE_HTML;
+  // ① hover 失明：说明行点击展开，跨整行 grid
+  assert.match(src, /hintNode\(hint, tag\)/, "共池标必须能点开说明（触屏没有 hover）");
+  assert.match(src, /hintNode\(hint, leftCell\)/, "剩余数必须能点开说明");
+  assert.match(src, /\.dq-limit-hint\{grid-column:1\/-1/, "说明行要跨整行，不能挤进最后一列");
+  // ② 魔搭是官方余额（含长期魔粒、滚动 24h），不许写「剩余」误导成 250-已用
+  assert.match(src, /return '余额 ' \+ fmt\(official\)/, "魔搭行应写「余额」不写「剩余」");
+  assert.match(src, /if \(m\.key === 'modelscope-free'\) return '余额 '/, "魔搭必须在通用兜底之前分支出去");
+  // ③ 新窗口（已用 0）没有平均消耗，直说「新窗口」而不是跳回 neurons
+  assert.match(src, /新窗口 · 尚无消耗/, "池子窗口刚开始必须写「新窗口 · 尚无消耗」");
+  // ④ 0 调用的限流模型收成一句
+  assert.match(src, /其余 ' \+ idleUncapped\.length \+ ' 个未动用/, "未动用模型必须收成一句");
+  assert.match(src, /收起未动用模型/, "点开后要能收起");
+  // ⑥ 顶部：删「今天 · 北京时间」，加昨天对比与数据截至
+  assert.doesNotMatch(src, /次调用（今天 · 北京时间）/, "这句没信息量，删了别回来");
+  assert.match(src, /id="dqYday"/, "缺昨天对比位");
+  assert.match(src, /'昨天 ' \+ y/, "昨天有数才显示，0 不写");
+  assert.match(src, /数据截至 ' \+ d\.as_of/, "缺数据截至标注");
+  assert.match(src, /model_calls_yesterday/, "后端必须带昨日总数");
+  assert.match(src, /as_of/, "后端必须带快照时刻");
 });
 
 test("硬编码账号条删除，折叠图标语义统一为 caret", () => {

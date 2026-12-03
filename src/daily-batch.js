@@ -1477,6 +1477,10 @@ export async function dailyOverview(env, opts = {}) {
     intent,
     // U-052：今天逐模型调用次数（北京 0 点起）+ 总数，一眼卡与弹窗共用
     today_calls_by_model: await todayCallsByModel(env, day),
-    totals: { ...totals, providers_at_cap: at_cap, model_calls_today: await todayModelCalls(env, day) }
+    totals: { ...totals, providers_at_cap: at_cap, model_calls_today: await todayModelCalls(env, day) },
+    // U-059：昨天（北京日）总调用数做对比；as_of 是本次快照的北京时间 HH:MM，
+    // 免得跑批后数字没动被当成 bug。
+    model_calls_yesterday: await todayModelCalls(env, beijingDate(Date.parse(day + "T00:00:00Z") - 8 * 3600 * 1000 - 3600 * 1000)),
+    as_of: new Date(now + 8 * 3600 * 1000).toISOString().slice(11, 16)
   };
 }

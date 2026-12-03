@@ -36,7 +36,7 @@ export const MODULE_MAP = [
   { id: "logEntry", label: "升级记录", place: "settings", topic: "changelog", primary: true, sources: ["changelog"],
     note: "进入型条目；原来只藏在「使用说明」弹窗标题栏里，U-032 独立成设置第一屏的一行，未读红点走 meta 最新日期、不联网" },
   { id: "quotaModal", label: "每日额度弹窗", place: "today", topic: "quota", primary: true, sources: ["quota", "cost"],
-    note: "U-052 / U-054 / U-056 / U-057 / U-058：入口从设置 quotaEntry 移到一眼卡「额度」行（整行可点弹窗）；弹窗先看今天总调用数与补缺口提醒再看页签，只留额度（默认，逐模型行：单品牌logo+「品牌-模型」名+三列对齐；共享池并回成员行共显池子剩余，neurons 折算「约N次」）/ 明细（今天已执行、榨干额度待执行、等你处理、诊断）两页，调试开关收进「高级」折叠区" },
+    note: "U-052 / U-054 / U-056 / U-057 / U-058 / U-059：入口从设置 quotaEntry 移到一眼卡「额度」行（整行可点弹窗）；弹窗先看今天总调用数（+昨天对比/数据截至）与补缺口提醒再看页签；额度页逐模型行：单品牌logo+「品牌-模型」名+三列对齐，共享池并回成员行共显「约N次/余额」，说明行点共池标或剩余数展开（手机无hover），0调用未动用收起；明细页（今天已执行、待执行、产出、诊断，额度进度块已删），调试开关收进「高级」折叠区" },
   { id: "archiveFold", label: "档案库", place: "settings", topic: "archive", primary: true, sources: ["tree"] },
   { id: "fileInput", label: "文件", place: "composer", topic: "ingest", primary: true, sources: ["intake/create"], note: "＋菜单三项之一：只收 md/txt/csv/json/log，输入样式可选但最终统一转 md；规则先判分类，判不出立即调免费模型；先落手机上传/待确认，手动确认细分后才进对应 md。原设置板块 uploadFold 已退役" },
   { id: "cameraInput", label: "相机", place: "composer", topic: "camera", primary: true, sources: ["intake/analyze", "intake/create"], note: "＋菜单三项之一：capture=environment，一次一张；照片统一走云端视觉识别文字或饭菜热量，原图只在浏览器内存里暂存到确认归档后清除，不写 D1/KV/R2" },

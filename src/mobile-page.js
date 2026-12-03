@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T06:06:36Z";
+export const MOBILE_BUILD = "2026-12-03T06:34:44Z";
 
 
 
@@ -1682,6 +1682,10 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 .dq-cap{font-size:var(--fs-12);color:var(--ink3)}
 
+.dq-yday{margin-left:auto;font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
+
+.dq-asof{margin-top:2px;font-size:var(--fs-11);color:var(--ink3)}
+
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
 
@@ -1700,6 +1704,12 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 .dq-limit-num{text-align:right;color:var(--ink2)}
 .dq-limit-sep{text-align:center;color:var(--ink3)}
 .dq-limit-left{text-align:right;color:var(--ink3)}
+/* U-059：说明行跨整行（grid 四列下第 5 个子元素必须显式占满）；点共池标/剩余数展开 */
+.dq-limit-hint{grid-column:1/-1;padding:4px 8px 2px;border-radius:var(--r-8);background:var(--st-ask-bg);font-size:var(--fs-11);color:var(--ink2);line-height:1.55}
+.dq-limit-share,.dq-limit-left{cursor:default}
+.dq-limit-left:not(:empty),.dq-limit-share{cursor:pointer}
+/* U-059：未动用模型收成一句，点开才展开 */
+.dq-limit-fold{padding:7px 2px;font-size:var(--fs-12);color:var(--ink3);cursor:pointer;user-select:none}
 
 /* U-054：调试开关收进默认收起的高级折叠区，避免误触「跑一轮」 */
 .dq-advanced{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
@@ -4561,7 +4571,9 @@ dialog.ev-dialog::backdrop{
     <div class="modal-body">
 
       <!-- U-057：先给结论——今天总调用次数 + 补缺口提醒，再给「额度 / 明细」两个页签 -->
-      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用（今天 · 北京时间）</span></div>
+      <!-- U-059：大数字文案去掉「今天 · 北京时间」——弹窗整个都是今天的，这半句没信息量。
+           「昨天 N」由 loadDaily 填；对比是结论的一部分，放在同一行。 -->
+      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用</span><span class="dq-cap dq-yday" id="dqYday"></span></div>
 
       <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
       <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
@@ -4606,9 +4618,9 @@ dialog.ev-dialog::backdrop{
 
         <div class="dq-block"><div class="dq-h">夜间产出</div><div id="dailyFindings"></div></div>
 
-        <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"></div></div>
-
-        <div class="dq-block"><div class="dq-h">额度进度</div><div id="dailyDrain" class="subtle"></div></div>
+        <!-- U-059：删掉「额度进度」块——它按池子画的进度与额度页逐模型行是同一件事，
+           违反 U-054「同一份数据不许说两遍」。 -->
+      <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"></div></div>
 
         <div class="dq-block"><div class="dq-h">意图复核</div><div id="dailyIntent"></div></div>
 
@@ -12202,11 +12214,12 @@ dialog.ev-dialog::backdrop{
 
 
 
-  // ---------- U-058：逐模型额度明细 ----------
+  // ---------- U-059：逐模型额度明细 ----------
   // 一行按「品牌 logo + 品牌-模型名 + 已调用 + · + 剩余」排（模型 logo 撤了，双 logo 乱）。
-  // 共享池不另起一行：成员各报自己的已调用（北京 0 点起），剩余共读官方池子。
-  // neurons 用户看不懂——行内按「本窗口平均每次烧多少 neurons」折算成「约 N 次」，
-  // 真实池子数（上限/已用/剩余 neurons、UTC 重置）写进悬浮说明，两个口径都能对上。
+  // 触屏没有 hover——池子口径/折算依据做成可展开的说明行，点「共池」标或剩余数切换。
+  // 术语口径：官方「余额」（魔搭，含长期魔粒）与「剩余」（今天 250 减已用）必须分开写，
+  // 魔搭那行写「余额」不写「剩余」，不然 250-164≠137 会被当成算错。
+  // 新池子窗口（已用 0）没有平均消耗可折算，显示「新窗口 · 尚无消耗」而不是来回跳格式。
   function renderQuotaLimits(d) {
 
     var cappedEl = $('dqCappedList'), freeEl = $('dqUncappedList');
@@ -12273,6 +12286,16 @@ dialog.ev-dialog::backdrop{
       return { n: Math.floor(Number(pool.remaining) / avg), avg: avg };
     }
 
+    // U-059：触屏读不到 title——说明行可展开，点「共池」标 / 剩余数切换
+    function hintNode(text, anchor) {
+      var rowBox = anchor && anchor.closest ? anchor.closest('.dq-limit-row') : null;
+      if (!rowBox) return;
+      var existed = rowBox.querySelector('.dq-limit-hint');
+      if (existed) { existed.remove(); return; }
+      var line = el('div', 'dq-limit-hint', text);
+      rowBox.appendChild(line);
+    }
+
     function poolHint(m, pool) {
       if (!pool) return m.used_source_text || '';
       var parts = [
@@ -12291,6 +12314,8 @@ dialog.ev-dialog::backdrop{
       if (pool && pool.remaining != null) {
         var pc = poolCalls(pool);
         if (pc) return '剩余约 ' + pc.n + ' 次';
+        // U-059：窗口刚开始没有消耗，平均值算不出来，直说「新窗口」
+        if (Number(pool.used) <= 0) return '新窗口 · 尚无消耗';
         var u = String(pool.unit || m.limit_unit || '次');
         return '剩余 ' + fmt(pool.remaining) + ' ' + (/USD\s*等值/i.test(u) ? '$' : u);
       }
@@ -12301,7 +12326,11 @@ dialog.ev-dialog::backdrop{
 
       if (official == null) return '';
       var mu = String(m.limit_unit || '次');
-      return '剩余 ' + fmt(official) + ' ' + (/USD\s*等值/i.test(mu) ? '$' : mu);
+      if (/USD\s*等值/i.test(mu)) return '剩余 ' + fmt(official) + ' $';
+      // 魔搭官方余额含 90 天长期魔粒、按滚动 24h 池子发放，不是「250 - 已用」，
+      // 写「余额」不写「剩余」，免得 164 + 137 ≠ 250 被当成算错。
+      if (m.key === 'modelscope-free') return '余额 ' + fmt(official);
+      return '剩余 ' + fmt(official) + ' ' + mu;
     }
 
     function row(m, calls, left, hint) {
@@ -12327,7 +12356,10 @@ dialog.ev-dialog::backdrop{
       if (m.shared_group) {
         var tag = el('span', 'dq-limit-share ' + m.shared_group, '共池');
 
-        if (hint) tag.title = hint;
+        if (hint) {
+          tag.title = hint;
+          tag.addEventListener('click', function (ev) { ev.stopPropagation(); hintNode(hint, tag); });
+        }
 
         name.appendChild(tag);
       }
@@ -12342,7 +12374,10 @@ dialog.ev-dialog::backdrop{
 
       var leftCell = el('span', 'dq-limit-left', left);
 
-      if (hint) leftCell.title = hint;
+      if (hint) {
+        leftCell.title = hint;
+        leftCell.addEventListener('click', function (ev) { ev.stopPropagation(); hintNode(hint, leftCell); });
+      }
 
       box.appendChild(leftCell);
 
@@ -12361,13 +12396,46 @@ dialog.ev-dialog::backdrop{
       cappedEl.appendChild(row(m, callsOf(m), remainingOf(m, pool), poolHint(m, pool)));
     });
 
-    uncapped.forEach(function (m) {
+    // U-059：今天 0 调用的限流模型收成一句「其余 N 个未动用」，点开展开；
+    // 有调用的照常一行——把「谁在干活」顶在明面上。
+    var usedUncapped = uncapped.filter(function (m) { return callsOf(m) > 0; });
+
+    var idleUncapped = uncapped.filter(function (m) { return callsOf(m) === 0; });
+
+    usedUncapped.forEach(function (m) {
       freeEl.appendChild(row(m, callsOf(m), '', m.used_source_text || ''));
     });
 
+    if (idleUncapped.length) {
+      var fold = el('div', 'dq-limit-fold', '其余 ' + idleUncapped.length + ' 个未动用 ▾');
+
+      var foldOpen = false;
+
+      var foldRows = null;
+
+      fold.addEventListener('click', function () {
+        foldOpen = !foldOpen;
+        fold.textContent = foldOpen
+          ? '收起未动用模型 ▴'
+          : '其余 ' + idleUncapped.length + ' 个未动用 ▾';
+        if (foldOpen) {
+          if (foldRows) return;
+          foldRows = el('div');
+          idleUncapped.forEach(function (m) {
+            foldRows.appendChild(row(m, 0, '', m.used_source_text || ''));
+          });
+          freeEl.appendChild(foldRows);
+        } else if (foldRows) {
+          foldRows.remove();
+        }
+      });
+
+      freeEl.appendChild(fold);
+    }
+
     if (!capped.length) cappedEl.appendChild(el('p', 'quiet', '今天没有计日额度的模型。'));
 
-    if (!uncapped.length) freeEl.appendChild(el('p', 'quiet', '今天没有按限流使用的模型。'));
+    if (!usedUncapped.length && !idleUncapped.length) freeEl.appendChild(el('p', 'quiet', '今天没有按限流使用的模型。'));
 
   }
 
@@ -12392,7 +12460,33 @@ dialog.ev-dialog::backdrop{
 
       if (big) big.textContent = String(calls);
 
-      if (cap) cap.textContent = '次调用（今天 · 北京时间）';
+      // U-059：文案删掉「（今天 · 北京时间）」——弹窗整个都是今天的，这半句没信息量。
+      if (cap) cap.textContent = '次调用';
+
+      // U-059：昨天对比 + 数据截至。昨天没数据（首日/查询失败）就不显示，不写「昨天 0」骗人。
+      var yEl = $('dqYday');
+
+      var y = Number(d.model_calls_yesterday || 0);
+
+      if (yEl) yEl.textContent = y > 0 ? ('昨天 ' + y) : '';
+
+      var hero = cap && cap.parentNode ? cap.parentNode : null;
+
+      if (hero && d.as_of && !$('dqAsOf')) {
+
+        var asOf = el('div', 'dq-asof', '数据截至 ' + d.as_of);
+
+        asOf.id = 'dqAsOf';
+
+        hero.parentNode.insertBefore(asOf, hero.nextSibling);
+
+      } else if (hero && d.as_of) {
+
+        var ao = $('dqAsOf');
+
+        if (ao) ao.textContent = '数据截至 ' + d.as_of;
+
+      }
 
       // U-037：任务清单是第一屏主角，只写任务名 + 数字 + 状态，不写解释句。
 
@@ -12614,57 +12708,8 @@ dialog.ev-dialog::backdrop{
 
       }
 
-      // 榨干进度：单位分组，一条进度只代表一种单位的一个池子；共享池上限只算一次。
-
-      var dr = d.drain || {};
-
-      var groups = dr.groups || [];
-
-      var db = $('dailyDrain');
-
-      if (db) {
-
-        db.textContent = '';
-
-        if (!groups.length) db.appendChild(el('p', 'quiet', '今天没有带日限额的池子。'));
-
-        groups.forEach(function (g) {
-
-          var bar = el('div', 'drain-bar');
-
-          var i = el('i');
-
-          i.style.width = g.pct + '%';
-
-          bar.appendChild(i);
-
-          db.appendChild(bar);
-
-          db.appendChild(el('p', 'subtle', g.unit + ' ' + g.used + '/' + g.limit + '（' + g.pct + '%）· 剩 ' + g.remaining));
-
-          (g.pools || []).forEach(function (p) {
-
-            var r = el('div', 'krow');
-
-            r.appendChild(el('span', 'dot ' + (p.remaining <= 0 ? 'bad' : p.remaining <= p.limit * 0.1 ? 'ok' : 'warn')));
-
-            r.appendChild(el('span', 'kmain', p.display));
-
-            var est = p.estimated_calls ? (' · 估算 ' + p.estimated_calls) : '';
-
-            var fail = p.failed_not_counted ? (' · 失败 ' + p.failed_not_counted) : '';
-
-            var off = p.official_remaining != null ? (' · 官方 ' + p.official_remaining) : '';
-
-            r.appendChild(el('span', 'knum', p.used + '/' + p.limit + ' ' + g.unit + est + fail + off + (p.reset ? ' · ' + p.reset : '')));
-
-            db.appendChild(r);
-
-          });
-
-        });
-
-      }
+      // U-059：原「榨干进度」（dailyDrain）整段删除——与额度页逐模型行是同一份数据，
+      // 违反 U-054「同一份数据不许说两遍」。池子明细现在只在额度页的展开说明行里。
 
       var pb = $('dailyPending');
 

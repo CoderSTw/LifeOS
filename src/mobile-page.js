@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T03:14:44Z";
+export const MOBILE_BUILD = "2026-12-03T03:32:45Z";
 
 
 
@@ -1685,13 +1685,20 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
 
-/* U-052：逐模型额度行——名字左、数字右，共享池单独一行加浅底 */
-.dq-limit-row{display:flex;align-items:baseline;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+/* U-056：逐模型额度行——网站/模型双图标 + 已调用 / · / 剩余三列固定对齐 */
+.dq-limit-row{display:grid;grid-template-columns:minmax(0,1fr) 11.5ch .8ch 16ch;align-items:center;column-gap:6px;padding:8px 0;border-bottom:1px solid var(--line)}
 .dq-limit-row:last-child{border-bottom:0}
-.dq-limit-name{flex:1;min-width:0;font-size:var(--fs-13);color:var(--ink);line-height:1.45}
-.dq-limit-num{flex:0 0 auto;font-size:var(--fs-12);color:var(--ink2);font-variant-numeric:tabular-nums;text-align:right}
-.dq-limit-pool{display:flex;align-items:baseline;gap:8px;margin:4px 0 6px;padding:7px 10px;border-radius:var(--r-12);background:var(--group)}
-.dq-limit-pool .dq-limit-name{font-weight:600}
+.dq-limit-name{display:flex;align-items:center;gap:7px;min-width:0;font-size:var(--fs-13);color:var(--ink);line-height:1.45}
+.dq-limit-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dq-limit-marks{display:inline-flex;flex:0 0 auto;align-items:center;gap:3px}
+.dq-mark{width:18px;height:18px;display:inline-flex;flex:0 0 18px;align-items:center;justify-content:center;border-radius:var(--r-6);background:var(--group);font-size:var(--fs-11);font-weight:600;line-height:1}
+.dq-mark svg{width:12px;height:12px;display:block;fill:currentColor}
+.dq-mark.model{border-radius:var(--r-pill);background:var(--soft)}
+.dq-limit-share{flex:0 0 auto;padding:1px 5px;border-radius:var(--r-pill);background:var(--st-ask-bg);color:var(--ink2);font-size:var(--fs-11)}
+.dq-limit-num,.dq-limit-sep,.dq-limit-left{font-size:var(--fs-12);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dq-limit-num{text-align:right;color:var(--ink2)}
+.dq-limit-sep{text-align:center;color:var(--ink3)}
+.dq-limit-left{text-align:right;color:var(--ink3)}
 
 /* U-054：调试开关收进默认收起的高级折叠区，避免误触「跑一轮」 */
 .dq-advanced{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
@@ -1760,7 +1767,8 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 .quota-modal .modal-card{max-height:85vh}
 
-.dq-tabs{display:flex;gap:6px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+/* U-056：页签提到弹窗顶部，打开就能切；不再夹在两张任务清单下面 */
+.dq-tabs{display:flex;gap:6px;margin-top:2px}
 
 .dq-tab{flex:1;padding:7px 0;border:1px solid var(--btn-quiet-line);border-radius:var(--r-10);background:transparent;color:var(--ink3);font-size:var(--fs-13);font-family:inherit;cursor:pointer}
 
@@ -4535,7 +4543,7 @@ dialog.ev-dialog::backdrop{
 
 
 
-<!-- U-038：每日额度独立弹窗。顶部一眼看完（大数字 + 两张清单），诊断按「任务/模型/额度」分页签 -->
+<!-- U-038 / U-056：每日额度独立弹窗。页签置顶；额度页看逐模型调用，明细页看执行与诊断 -->
 
 <div id="quotaModal" class="modal quota-modal" aria-hidden="true">
 
@@ -4551,37 +4559,7 @@ dialog.ev-dialog::backdrop{
 
     <div class="modal-body">
 
-      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用（今天 · 北京时间）</span></div>
-
-      <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
-      <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
-
-      <div class="dq-task-sec">
-
-        <div class="dq-sec-h">今天已执行 <span class="dq-sec-n" id="dqDoneN"></span></div>
-
-        <div id="dailyJobs"></div>
-
-      </div>
-
-
-
-      <div class="dq-task-sec">
-
-        <div class="dq-sec-h">榨干额度待执行 <span class="dq-sec-n" id="dqPendingN"></span></div>
-
-        <div id="dailyDrainStages"></div>
-
-      </div>
-
-
-
-      <div id="dailyPending"></div>
-
-
-
-      <!-- U-054：四个页签合并成两个——「额度」看各模型剩多少（默认），「明细」看任务和诊断。
-           原「模型」页的调试开关搬进明细页底部的「高级」折叠区。 -->
+      <!-- U-056：页签提到最上方，打开弹窗第一眼就能切「额度 / 明细」 -->
       <div class="dq-tabs" role="tablist">
 
         <button class="dq-tab on" type="button" role="tab" aria-selected="true" data-tab="limits">额度</button>
@@ -4590,19 +4568,40 @@ dialog.ev-dialog::backdrop{
 
       </div>
 
+      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用（今天 · 北京时间）</span></div>
 
+      <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
+      <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
 
-      <!-- U-054：默认页「额度」——逐模型额度，每个模型一行；共享池单独一行 -->
+      <!-- U-054 / U-056：默认页「额度」——逐模型额度；分类改名，共享池并回各自模型行 -->
       <div class="dq-pane" data-pane="limits">
 
-        <div class="dq-block"><div class="dq-h">有日额度</div><div id="dqCappedList"></div></div>
+        <div class="dq-block"><div class="dq-h">计日有数</div><div id="dqCappedList"></div></div>
 
-        <div class="dq-block"><div class="dq-h">不限额 / 无公开日额度</div><div id="dqUncappedList"></div></div>
+        <div class="dq-block"><div class="dq-h">限流无额</div><div id="dqUncappedList"></div></div>
 
       </div>
 
-      <!-- U-054：「明细」页——任务产出 + 诊断；调试开关压进底部「高级」折叠区 -->
+      <!-- U-054 / U-056：「明细」页——今天执行 / 待执行 + 任务产出 + 诊断；调试开关压进「高级」折叠区 -->
       <div class="dq-pane" data-pane="detail" hidden>
+
+        <div class="dq-task-sec">
+
+          <div class="dq-sec-h">今天已执行 <span class="dq-sec-n" id="dqDoneN"></span></div>
+
+          <div id="dailyJobs"></div>
+
+        </div>
+
+        <div class="dq-task-sec">
+
+          <div class="dq-sec-h">榨干额度待执行 <span class="dq-sec-n" id="dqPendingN"></span></div>
+
+          <div id="dailyDrainStages"></div>
+
+        </div>
+
+        <div id="dailyPending"></div>
 
         <div class="dq-block"><div class="dq-h">夜间产出</div><div id="dailyFindings"></div></div>
 
@@ -11921,6 +11920,11 @@ dialog.ev-dialog::backdrop{
 
   var ICON_DEEPSEEK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45"/></svg>';
 
+  // Qwen / Cloudflare Workers AI：simple-icons 原路径，去掉 fill 让 CSS 统一上色
+  var ICON_QWEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z"/></svg>';
+
+  var ICON_CLOUDFLARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/></svg>';
+
   // AMD Radeon Cloud：用芯片轮廓，不伪造厂商字标
 
   var ICON_RADEON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H6Zm3 4h6v6H9V9Z"/></svg>';
@@ -11950,6 +11954,41 @@ dialog.ev-dialog::backdrop{
   ];
 
 
+
+  // U-056：额度行用「网站 + 模型」双图标。官方 logo 复用老配置；没有官方图形的统一用单字母徽标，
+  // 不伪造厂商字标。统一 18px 圆角底、12px 图形，颜色只做品牌识别，不承载状态含义。
+  var QUOTA_SITE_ICONS = {
+
+    workbuddy: { mono: 'W', color: '#4D6BFE', title: 'WorkBuddy 网关' },
+    qwen_gw: { svg: ICON_QWEN, color: '#6950EF', title: '千问办公' },
+    zhipu: { svg: ICON_ZHIPU, color: '#2D2D2D', title: '智谱' },
+    siliconflow: { svg: ICON_SILICONFLOW, color: '#6E29F6', title: '硅基流动' },
+    modelscope: { svg: ICON_MODELSCOPE, color: '#624AFF', title: '魔搭' },
+    openrouter: { svg: ICON_OPENROUTER, color: '#94A3B8', title: 'OpenRouter' },
+    tencent: { svg: ICON_TENCENT, color: '#0052D9', title: '腾讯' },
+    radeon: { svg: ICON_RADEON, color: '#ED1C24', title: 'AMD Radeon Cloud' },
+    radeon_qwen: { svg: ICON_RADEON, color: '#ED1C24', title: 'AMD Radeon Cloud' },
+    workersai: { svg: ICON_CLOUDFLARE, color: '#F38020', title: 'Cloudflare Workers AI' }
+
+  };
+
+  var QUOTA_MODEL_ICONS = {
+
+    'workbuddy-flash': { mono: 'H', color: '#4D6BFE', title: 'hy4flash' },
+    'workbuddy-free': { mono: 'H', color: '#4D6BFE', title: 'hy4flash-free' },
+    'qwen-gw-auto': { svg: ICON_QWEN, color: '#6950EF', title: 'Qwen' },
+    'zhipu-free': { mono: 'G', color: '#2D2D2D', title: 'GLM-4-Flash' },
+    'siliconflow-free': { svg: ICON_QWEN, color: '#6950EF', title: 'Qwen3-8B' },
+    'modelscope-free': { svg: ICON_QWEN, color: '#6950EF', title: 'Qwen3.8-Flash-Next' },
+    'openrouter-free': { mono: 'F', color: '#94A3B8', title: 'OpenRouter free' },
+    'tencent-mimo-free': { mono: 'M', color: '#0052D9', title: 'MiMo v2.6 Flash' },
+    'radeon-deepseek': { svg: ICON_DEEPSEEK, color: '#5786FE', title: 'DeepSeek-V4-Flash' },
+    'radeon-qwen': { svg: ICON_QWEN, color: '#6950EF', title: 'Qwen3.8-27B' },
+    'workersai-glm': { mono: 'G', color: '#2D2D2D', title: 'GLM-4.7-Flash' },
+    'workersai-qwen': { svg: ICON_QWEN, color: '#6950EF', title: 'Qwen3-30B-A3B' },
+    'workersai-llama': { mono: 'L', color: '#6941C6', title: 'Llama-3.1-8B-fast' }
+
+  };
 
   var QUOTA_STORE = 'lifeos_quota_p_v1';
 
@@ -12159,10 +12198,10 @@ dialog.ev-dialog::backdrop{
 
 
 
-  // ---------- U-052：逐模型额度明细 ----------
+  // ---------- U-056：逐模型额度明细 ----------
   // 每个模型一行「已调用 N 次」；有日额度的再报剩余（官方余额优先，否则 limit - 已用）。
-  // 共享池（Workers AI 三个 / Radeon 两个）各模型只报自己的调用次数，
-  // 池子已用/剩余单独一行——因为那是整组共用的，挂到单个模型上就是假的。
+  // 共享池（Workers AI 三个 / Radeon 两个）不另起一行：每个成员报自己的调用次数，
+  // 但「剩余」都读同一个池子的剩余，并用「共池」小标说明它不是这个模型独占的。
   function renderQuotaLimits(d) {
 
     var cappedEl = $('dqCappedList'), freeEl = $('dqUncappedList');
@@ -12186,24 +12225,88 @@ dialog.ev-dialog::backdrop{
       return n;
     }
 
-    function row(name, num, cls) {
-      var box = el('div', cls || 'dq-limit-row');
-
-      box.appendChild(el('span', 'dq-limit-name', name));
-
-      box.appendChild(el('span', 'dq-limit-num', num));
-
-      return box;
+    function fmt(n) {
+      var v = Number(n);
+      return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '—';
     }
 
-    // 共享池：按 unit#group 分组，从 drain.groups 取整组已用/剩余
+    function mark(cfg, cls) {
+      var s = el('span', 'dq-mark ' + cls);
+
+      cfg = cfg || {};
+
+      if (cfg.title) s.title = cfg.title;
+
+      if (cfg.color) s.style.color = cfg.color;
+
+      if (cfg.svg) s.innerHTML = cfg.svg;
+      else s.textContent = cfg.mono || '·';
+
+      return s;
+    }
+
+    // 共享池：按 unit#group 分组，从 drain.groups 取整组剩余
     var groups = (d.drain && d.drain.groups) || [];
 
     var poolByKey = {};
 
     groups.forEach(function (g) { if (g.shared) poolByKey[g.group_id] = g; });
 
-    var shownPools = {};
+    function poolOf(m) {
+      if (!m.shared_group) return null;
+      return poolByKey[(m.limit_unit || '次') + '#' + m.shared_group] || null;
+    }
+
+    function remainingOf(m) {
+      var pool = poolOf(m);
+
+      if (pool && pool.remaining != null) {
+        return '剩余 ' + fmt(pool.remaining) + ' ' + (pool.unit || m.limit_unit || '次');
+      }
+
+      var official = (m.key === 'modelscope-free' && m.official_remaining != null)
+        ? m.official_remaining
+        : (m.remaining != null ? m.remaining : null);
+
+      return official != null ? ('剩余 ' + fmt(official) + ' ' + (m.limit_unit || '次')) : '';
+    }
+
+    function row(m, calls, left) {
+      var box = el('div', 'dq-limit-row');
+
+      var name = el('span', 'dq-limit-name');
+
+      var marks = el('span', 'dq-limit-marks');
+
+      var site = QUOTA_SITE_ICONS[m.provider]
+        || { mono: String(m.provider || '?').slice(0, 1).toUpperCase(), color: '#94A3B8', title: m.provider };
+
+      var model = QUOTA_MODEL_ICONS[m.key]
+        || { mono: String(m.model || m.key || '?').slice(0, 1).toUpperCase(), color: '#94A3B8', title: m.model };
+
+      marks.appendChild(mark(site, 'site'));
+
+      marks.appendChild(mark(model, 'model'));
+
+      name.appendChild(marks);
+
+      name.appendChild(el('span', 'dq-limit-text', m.display || m.key));
+
+      if (m.shared_group) name.appendChild(el('span', 'dq-limit-share', '共池'));
+
+      box.appendChild(name);
+
+      box.appendChild(el('span', 'dq-limit-num', '已调用 ' + calls + ' 次'));
+
+      box.appendChild(el('span', 'dq-limit-sep', left ? '·' : ''));
+
+      box.appendChild(el('span', 'dq-limit-left', left));
+
+      if (m.shared_group) box.title = '与同组模型共享剩余';
+      else if (m.used_source_text) box.title = m.used_source_text;
+
+      return box;
+    }
 
     var capped = [], uncapped = [];
 
@@ -12212,47 +12315,16 @@ dialog.ev-dialog::backdrop{
     });
 
     capped.forEach(function (m) {
-      var calls = callsOf(m);
-
-      var left = '';
-
-      var official = (m.key === 'modelscope-free' && m.official_remaining != null)
-        ? Number(m.official_remaining)
-        : (Number.isFinite(Number(m.remaining)) ? Number(m.remaining) : null);
-
-      if (official != null) {
-        left = '剩余 ' + Math.round(official * 100) / 100 + ' ' + (m.limit_unit || '次');
-      }
-
-      cappedEl.appendChild(row(m.display || m.key, '已调用 ' + calls + ' 次' + (left ? ' · ' + left : '')));
-
-      // 共享池：这个池子的第一行模型出现时把池子状态插进去，后面同池的不再重复
-      if (m.shared_group) {
-        var gid = (m.limit_unit || '次') + '#' + m.shared_group;
-
-        if (poolByKey[gid] && !shownPools[gid]) {
-          shownPools[gid] = true;
-
-          var g = poolByKey[gid];
-
-          var box = el('div', 'dq-limit-pool');
-
-          box.appendChild(el('span', 'dq-limit-name', (m.shared_group === 'workersai' ? 'Workers AI 共享池' : 'Radeon 共享池') + '（' + g.pools.length + ' 个模型共用）'));
-
-          box.appendChild(el('span', 'dq-limit-num', '已调用 ' + g.used + ' ' + g.unit + ' · 剩余 ' + Math.round(g.remaining * 100) / 100 + '/' + g.limit));
-
-          cappedEl.appendChild(box);
-        }
-      }
+      cappedEl.appendChild(row(m, callsOf(m), remainingOf(m)));
     });
 
     uncapped.forEach(function (m) {
-      freeEl.appendChild(row(m.display || m.key, '已调用 ' + callsOf(m) + ' 次'));
+      freeEl.appendChild(row(m, callsOf(m), ''));
     });
 
-    if (!capped.length) cappedEl.appendChild(el('p', 'quiet', '没有配置日额度的模型。'));
+    if (!capped.length) cappedEl.appendChild(el('p', 'quiet', '今天没有计日额度的模型。'));
 
-    if (!uncapped.length) freeEl.appendChild(el('p', 'quiet', '没有不限额的模型。'));
+    if (!uncapped.length) freeEl.appendChild(el('p', 'quiet', '今天没有按限流使用的模型。'));
 
   }
 

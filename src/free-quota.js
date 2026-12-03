@@ -575,6 +575,9 @@ export function computeQuotaPlan(nowMs, usageRows) {
       display: q.display,
       provider: q.provider,
       model: q.model,
+      // U-056：历史台账里 Llama 用的是长模型名，逐模型「已调用」要靠前缀认领，
+      // 这个字段以前只在目录里、没带进 plan.models，前端永远匹配不到。
+      model_prefix: q.model_prefix || null,
       channel: q.channel,
       archive: q.archive,
       roles: q.roles.map(roleLabel),

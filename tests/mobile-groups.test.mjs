@@ -41,19 +41,31 @@ test("「每日额度」入口已移出设置，容器都在弹窗里", () => {
   assert.doesNotMatch(modal, /id="dailyDuty"/, "U-054：岗位牌已删，别复活");
 });
 
-test("U-038 / U-054：额度弹窗第一屏是两张清单，诊断按两页签分组", () => {
+test("U-054 / U-056：页签置顶；两张清单收进明细页；额度页逐模型", () => {
   const modal = quotaModalHtml();
   assert.match(MOBILE_HTML, /\.quota-modal \.modal-card\{max-height:85vh\}/, "弹窗高度要够，不能挤在 70vh");
   assert.match(MOBILE_HTML, /#quotaModal \.krow\{/, "U-036 的排版修正必须跟着容器搬进弹窗");
   assert.doesNotMatch(MOBILE_HTML, /#quotaFold/, "旧容器作用域要清干净，否则排版修复失效");
-  const a = modal.indexOf('class="dq-hero"');
+
   const tabs = modal.indexOf('class="dq-tabs"');
-  assert.ok(a > 0 && tabs > a, "找不到大数字与页签分界");
-  const first = modal.slice(a, tabs);
-  assert.match(first, /今天已执行/);
-  assert.match(first, /榨干额度待执行/);
-  assert.ok(first.indexOf('id="dailyJobs"') < first.indexOf('id="dailyDrainStages"'), "先已执行再待执行");
-  assert.ok(!first.includes("调度细节"), "大数字和页签之间不该再有折叠块");
+  const hero = modal.indexOf('class="dq-hero"');
+  const limits = modal.indexOf('data-pane="limits"');
+  const detail = modal.indexOf('data-pane="detail"');
+  assert.ok(tabs > 0 && hero > tabs && limits > hero && detail > limits, "页签必须在顶部，顺序：页签→大数字→额度→明细");
+
+  // U-056：两张清单和 dailyPending 全部搬进明细页，第一屏不再被任务占满
+  const detailHtml = modal.slice(detail);
+  assert.match(detailHtml, /今天已执行/);
+  assert.match(detailHtml, /榨干额度待执行/);
+  assert.ok(detailHtml.indexOf('id="dailyJobs"') < detailHtml.indexOf('id="dailyDrainStages"'), "先已执行再待执行");
+  assert.ok(detailHtml.indexOf('id="dailyDrainStages"') < detailHtml.indexOf('id="dailyPending"'), "待执行后接等你处理");
+
+  // U-056：额度页分类改名，对仗且不说「有日额度」
+  const limitsHtml = modal.slice(limits, detail);
+  assert.match(limitsHtml, /计日有数/, "有日额度组应改名「计日有数」");
+  assert.match(limitsHtml, /限流无额/, "不限额组应改名「限流无额」");
+  assert.doesNotMatch(limitsHtml, /有日额度|不限额 \/ 无公开日额度/, "旧分类名不该残留");
+
   // U-054：四个页签砍到两个——额度（默认）+ 明细
   for (const pane of ["limits", "detail"]) {
     assert.match(modal, new RegExp('data-pane="' + pane + '"'), "缺少页签面板 " + pane);
@@ -72,6 +84,29 @@ test("U-038 / U-054：额度弹窗第一屏是两张清单，诊断按两页签�
   for (const s of ["dqHeroNote", "dailySummary", "走的都是免费额度", "都检查过了，没有新活", "等你确认才转正"]) {
     assert.ok(!modal.includes(s), "解释性文字仍残留：" + s);
   }
+});
+
+test("U-056：逐模型行双图标 + 已调用 / · / 剩余三列对齐，共享池不再单独一行", () => {
+  const src = MOBILE_HTML;
+  // 图标：网站 + 模型双徽标，统一 18px / 12px
+  assert.match(src, /QUOTA_SITE_ICONS = \{/, "缺网站图标映射");
+  assert.match(src, /QUOTA_MODEL_ICONS = \{/, "缺模型图标映射");
+  assert.match(src, /ICON_QWEN = '<svg viewBox="0 0 24 24"/, "千问模型 logo 应复用 simple-icons 路径");
+  assert.match(src, /'modelscope-free': \{ svg: ICON_QWEN/, "魔搭行要显示 魔搭 + Qwen 双图标");
+  assert.match(src, /\.dq-mark\{width:18px;height:18px/, "图标尺寸必须统一");
+  assert.match(src, /\.dq-mark svg\{width:12px;height:12px/, "图形尺寸必须统一");
+  assert.match(src, /marks\.appendChild\(mark\(site, 'site'\)\)/, "网站图标应出现在模型图标前");
+  assert.match(src, /marks\.appendChild\(mark\(model, 'model'\)\)/, "模型图标应在网站图标后");
+  // 三列对齐：文字列 + 已调用 + 间隔点 + 剩余，四列 grid
+  assert.match(src, /\.dq-limit-row\{display:grid;grid-template-columns:minmax\(0,1fr\) 11\.5ch \.8ch 16ch/, "行内列宽必须固定，已调用/·/剩余才会对齐");
+  assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-num', '已调用 ' \+ calls \+ ' 次'\)\)/, "已调用单独一列");
+  assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-sep', left \? '·' : ''\)\)/, "间隔点单独一列");
+  assert.match(src, /box\.appendChild\(el\('span', 'dq-limit-left', left\)\)/, "剩余单独一列");
+  // 共享池：成员行共用池子剩余，不再插池子行
+  assert.doesNotMatch(src, /dq-limit-pool/, "单独共享池行必须删掉");
+  assert.match(src, /return poolByKey\[\(m\.limit_unit \|\| '次'\) \+ '#' \+ m\.shared_group\] \|\| null/, "共享模型应能取到同组池子");
+  assert.match(src, /return '剩余 ' \+ fmt\(pool\.remaining\) \+ ' ' \+ \(pool\.unit \|\| m\.limit_unit \|\| '次'\)/, "共享池成员应显示池子剩余");
+  assert.match(src, /el\('span', 'dq-limit-share', '共池'\)/, "共享行应有「共池」小标，说明剩余不是独占");
 });
 
 test("U-053：所有弹窗纯白实色卡片 + 背景模糊不缩放", () => {

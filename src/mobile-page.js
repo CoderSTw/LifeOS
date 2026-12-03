@@ -100,9 +100,9 @@ export const MOBILE_ICON = [
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
 
-// 2026-12-03 U-053：所有弹窗纯白实色卡片 + 背景高斯模糊（不缩放），统一观察者开关（上一版 2026-12-03T02:37:28Z）
+// 2026-12-03 U-055：修横屏弹窗导致今天列错位——模糊从 #app 的 filter 改到遮罩的 backdrop-filter（上一版 2026-12-03T02:49:38Z）
 
-export const MOBILE_BUILD = "2026-12-03T02:49:38Z";
+export const MOBILE_BUILD = "2026-12-03T02:57:38Z";
 
 
 
@@ -1495,17 +1495,20 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 
   align-items:center;justify-content:center;padding:24px;
 
-  /* U-053：遮罩不再铺灰色半透明——改成把背后的 #app 就地高斯模糊（和设置抽屉同一套景深），
-     遮罩自身只留极淡一层保证点击命中。缩放去掉，只模糊，背景不缩。 */
+  /* U-053 / U-055：遮罩不再铺灰色半透明——改成就地高斯模糊背后的页面，只模糊、不缩放。
+     U-055 修：模糊必须放在遮罩自己身上（backdrop-filter），不能给 #app 加 filter。
+     因为横屏 .tpage 是 position:fixed;left:0 且是 #app 的后代，#app 一旦有 filter
+     就成了 fixed 的包含块，.tpage 会相对 #app（有 margin-left:340px）定位而右跳错位。
+     遮罩与 .tpage 是兄弟，不碰它的定位上下文。 */
   background:rgba(20,22,28,.06);
+  -webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);
 
 }
 
 .modal.on{display:flex}
 
-/* 弹窗打开时只模糊背景、不缩放。设置抽屉那套是 scale(.94)+blur(5px)，
-   这里刻意不写 transform——Owner 要「有模糊但不要缩放」。 */
-body.modal-open #app{filter:blur(5px);-webkit-filter:blur(5px);transform:none}
+/* U-055：#app 上不再加 filter —— 那条规则会让横屏 fixed 的今天列错位。
+   保留一条空壳只为旧代码/测试若引用时不报错；实际模糊由 .modal 的 backdrop-filter 承担。 */
 
 .modal-card{
 

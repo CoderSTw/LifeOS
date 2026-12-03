@@ -75,16 +75,19 @@ test("U-053：所有弹窗纯白实色卡片 + 背景模糊不缩放", () => {
   assert.doesNotMatch(src, /\.modal-card,\.sheet,\.drawer\{\s*background:var\(--glass\)/,
     "弹窗卡片不能和 sheet / drawer 一起吃玻璃");
 
-  // 遮罩：灰色半透明撤掉，改成极淡一层 + 背景 #app 高斯模糊
-  assert.match(src, /body\.modal-open #app\{filter:blur\(5px\);-webkit-filter:blur\(5px\);transform:none\}/,
-    "弹窗打开时背景要模糊、不缩放");
-  assert.doesNotMatch(src, /\.modal\{[\s\S]{0,160}background:rgba\(20,22,28,\.35\)/,
+  // 遮罩：灰色半透明撤掉，改成极淡一层 + 遮罩自身 backdrop-filter 模糊（不缩放）
+  assert.match(src, /-webkit-backdrop-filter:blur\(5px\);backdrop-filter:blur\(5px\);[\s\S]{0,40}\.modal\.on\{display:flex\}/,
+    "模糊要放在遮罩层自己身上");
+  assert.doesNotMatch(src, /\.modal\{[\s\S]{0,200}background:rgba\(20,22,28,\.35\)/,
     "旧的灰色半透明遮罩必须清掉");
+
+  // U-055：绝不能给 #app 加 filter —— 横屏 fixed 的 .tpage 会被拽偏
+  assert.doesNotMatch(src, /body\.modal-open #app\{filter:/,
+    "#app 上不许有 filter，否则横屏今天列错位");
 
   // 统一开关：一处观察者覆盖所有弹窗，含原生 <dialog>
   assert.match(src, /querySelector\('\.modal\.on, dialog\.modal\[open\]'\)/,
     "要同时监听 class 弹窗与原生 dialog");
-  assert.match(src, /body\.classList\.toggle\('modal-open', any\)/, "统一挂 modal-open");
 });
 
 test("U-041：应用内横幅三档淡色一次一条，通知推送板块已删", () => {

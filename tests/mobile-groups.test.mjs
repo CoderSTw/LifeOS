@@ -62,6 +62,31 @@ test("U-038：额度弹窗第一屏是两张清单，诊断按三页签分组", 
   }
 });
 
+test("U-053：所有弹窗纯白实色卡片 + 背景模糊不缩放", () => {
+  const src = MOBILE_HTML;
+
+  // 卡片：纯白实色，不许再走玻璃（半透明叠灰遮罩会发灰）
+  const card = /\.modal-card\{\s*background:var\(--card\);\s*-webkit-backdrop-filter:none;backdrop-filter:none;/.exec(src);
+  assert.ok(card, "弹窗卡片应是 --card 实色且关掉 backdrop-filter");
+
+  // 玻璃只留给 sheet / drawer，不许再把 .modal-card 拖回去
+  const glass = /\.sheet,\.drawer\{\s*background:var\(--glass\);/.exec(src);
+  assert.ok(glass, "sheet / drawer 保留玻璃，别误伤");
+  assert.doesNotMatch(src, /\.modal-card,\.sheet,\.drawer\{\s*background:var\(--glass\)/,
+    "弹窗卡片不能和 sheet / drawer 一起吃玻璃");
+
+  // 遮罩：灰色半透明撤掉，改成极淡一层 + 背景 #app 高斯模糊
+  assert.match(src, /body\.modal-open #app\{filter:blur\(5px\);-webkit-filter:blur\(5px\);transform:none\}/,
+    "弹窗打开时背景要模糊、不缩放");
+  assert.doesNotMatch(src, /\.modal\{[\s\S]{0,160}background:rgba\(20,22,28,\.35\)/,
+    "旧的灰色半透明遮罩必须清掉");
+
+  // 统一开关：一处观察者覆盖所有弹窗，含原生 <dialog>
+  assert.match(src, /querySelector\('\.modal\.on, dialog\.modal\[open\]'\)/,
+    "要同时监听 class 弹窗与原生 dialog");
+  assert.match(src, /body\.classList\.toggle\('modal-open', any\)/, "统一挂 modal-open");
+});
+
 test("U-041：应用内横幅三档淡色一次一条，通知推送板块已删", () => {
   const src = MOBILE_HTML;
   // 设置里不再有通知推送

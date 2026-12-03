@@ -98,6 +98,7 @@
 
 | 编号 | 状态 | 日期 | 点 | 下一步 | 备注 |
 |---|---|---|---|---|---|
+| U-054 | 待做 | 2026-12-03 | 弹窗内容还没调完（Owner 说「先弄好看再调内容」） | U-053 只改了好看（纯白卡片 + 背景模糊不缩放）。「每日额度」弹窗的内容/顺序/文案还没按 Owner 新想法调整，下次接着谈 | 从 U-052 的「顺带改每日额度板块」拆出：Owner 明确先解决颜值再谈内容 |
 | U-051 | 待做 · 待讨论 | 2026-12-03 | 「一眼」卡里「今天」这一层还是只有天气能填满 | 步数 / 睡眠 / 记录 / 日历今天全空（数据没到，不是没写代码）：`health_daily` 最新只到 12-02、睡眠 12-02 是 null 而 12-01 是 462 分钟；记录最近一条 11-22；日历/提醒 0 条。要加就按「最近一次同步 + 标日期」口径，或改语义成「已 N 天没记」；备选 A~G 见 `docs/HANDOFF_2026-12-03_一眼板块内容调整.md` §4 | 从 U-050 拆出：U-050 只做「昨晚 + 额度」合并，今天这一层留到下一次跟 Owner 谈。Owner 判据：命名描述用户能干什么、删句答得出「让用户做什么动作」、拿不到就整行不显示不编 |
 
 ### 设置界面 UI 调整
@@ -128,6 +129,7 @@
 
 | 编号 | 完成日期 | 内容 | 部署/版本 |
 |---|---|---|---|
+| U-053 | 2026-12-03 | 所有弹窗颜值统一：卡片从玻璃半透明改纯白实色（`--card`、关掉 `backdrop-filter`），遮罩从灰色半透明 `rgba(20,22,28,.35)` 改成极淡 `.06` + 背景 `#app` 高斯模糊（`blur(5px)`、**不缩放**），和首页左滑设置同一套景深但去掉 scale。用一处 MutationObserver 监听 `.modal.on` 与原生 `dialog[open]`，统一挂 `body.modal-open`，覆盖全部 20+ 弹窗开关点；sheet / drawer 的玻璃效果保留不动 | 构建号 `2026-12-03T02:49:38Z`；Worker `d2ff9260-ad6c-409e-92db-b99b7bbb7463`；npm test 326 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version 与 /health 回读通过（首次撞 CDN 缓存，加 cache-buster 复查一致）；线上 HTML 抽查纯白卡片 / 模糊不缩放 / 极淡遮罩三条都在 |
 | U-052 | 2026-12-03 | U-050 的额度口径重做——Owner 质疑「54% 准不准」，查证发现：分子 135 来自 `lifeos_daily_job`（只算夜间台账），分母 250 是写死常量且官方余额含长期魔粒（今天起点 333），「还剩 115 次」是 `250−135` 硬减出来的——踩了 `free-quota.js` 自己写的「别拿 250-已用 去校验剩余」。**结论：各家额度单位不通约（次 / neurons / USD 点），凑一个百分比是假账**，砍掉百分比与圆环。一眼卡改「今天已调用 N 次 + 产出」（N 来自 `lifeos_ai_usage` 北京 0 点起，与弹窗顶部同源，新增 `todayModelCalls()`）；弹窗新增「模型额度」页签：每模型一行「已调用 N 次」，有日额度的报剩余（魔搭官方余额 / OpenRouter 官方 / 其余 limit−used），Workers AI 三个与 Radeon 两个共享池单独一行报整组已用/剩余（`d.drain.groups`），不限额组只写已调用不写剩余；设置 `quotaEntry` 删除（SET_ORDER 7→6，唯一入口＝一眼卡点击）；module-map 改 `quotaModal` | 构建号 `2026-12-03T02:37:28Z`；Worker `c37f7e79-7007-4993-82db-765ff998e024`；npm test 325 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok；线上抽查 `quotaEntry` 已消失、`data-tab="limits"` 与 `dqCappedList` 在 |
 | U-050 | 2026-12-03 | 「一眼」卡「昨晚 + 额度」合并叫「额度」：先总量榨干百分比、再产出内容；整行可点，一步到位开现有每日额度弹窗（U-038）；那条「N 天没产出」的建议从卡面搬进弹窗顶部（拿不到就整块收起）。删除 `tglanceNight`/`tglanceNightV`/`tglanceTip`，新增 `tglanceQuota`/`tglanceQuotaPct`/`tglanceQuotaOut`/`dqGlanceTipBox`；U-044~U-049 改动已由 Owner 确认提交 `ec6d64a`（21 文件，含 `src/glance.js`） | 构建号 `2026-12-03T01:47:34Z`；Worker `c5a4af1a-b3dd-45e5-a797-d71ca5feb79c`；npm test 325 项全绿；check-module-duplicates / check-inline-js exit=0；/m/version build 回读一致；/health 200 ok；线上 HTML 抽查 `tglanceQuota` / `dqGlanceTipBox` 均在 |
 | U-049 | 2026-12-02 | 第一张卡「一眼」：天气 + 昨晚汇报（成果/额度比例/剩余/一条建议）+ 两句导航 + 昨晚的整理；四句砍两句；新建 `src/glance.js` 与 `/m/api/glance` | 构建号 `2026-12-02T09:23:24Z`；Worker `fc3621a9-093d-4d7e-a5eb-e7163c037f4c`；npm test 299 项全绿；/m/version 与 /health 回读通过 |

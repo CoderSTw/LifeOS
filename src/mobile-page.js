@@ -100,9 +100,9 @@ export const MOBILE_ICON = [
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
 
-// 2026-12-03 U-052：一眼卡改「今天已调用 N 次」，弹窗逐模型额度（共享池单独行），设置入口移除（上一版 2026-12-03T01:47:34Z）
+// 2026-12-03 U-053：所有弹窗纯白实色卡片 + 背景高斯模糊（不缩放），统一观察者开关（上一版 2026-12-03T02:37:28Z）
 
-export const MOBILE_BUILD = "2026-12-03T02:37:28Z";
+export const MOBILE_BUILD = "2026-12-03T02:49:38Z";
 
 
 
@@ -1495,11 +1495,17 @@ body.posture-wide .main-col{max-width:760px;margin:0 auto}
 
   align-items:center;justify-content:center;padding:24px;
 
-  background:rgba(20,22,28,.35);
+  /* U-053：遮罩不再铺灰色半透明——改成把背后的 #app 就地高斯模糊（和设置抽屉同一套景深），
+     遮罩自身只留极淡一层保证点击命中。缩放去掉，只模糊，背景不缩。 */
+  background:rgba(20,22,28,.06);
 
 }
 
 .modal.on{display:flex}
+
+/* 弹窗打开时只模糊背景、不缩放。设置抽屉那套是 scale(.94)+blur(5px)，
+   这里刻意不写 transform——Owner 要「有模糊但不要缩放」。 */
+body.modal-open #app{filter:blur(5px);-webkit-filter:blur(5px);transform:none}
 
 .modal-card{
 
@@ -2482,7 +2488,7 @@ body{background:var(--bg)}
 
 .drawer{background:var(--bg)}
 
-.modal-card{background:var(--float)}
+.modal-card{background:var(--card)}
 
 /* 2) 输入框聚焦禁描边，改用加深双环（首页输入框 #input 除外：Owner 2026-11-17 定稿，
 
@@ -3201,7 +3207,10 @@ html{interpolate-size:allow-keywords}
 
    --glass-* 四值（含暗色映射）已在顶部 :root 与暗色档统一定义，此处不再重复。 */
 
-.modal-card,.sheet,.drawer{
+/* U-053：弹窗卡片改纯白实色（--card 在亮色档就是 #FFFFFF），
+   去掉 backdrop-filter 和玻璃内缘——半透明叠在模糊背景上会发灰。
+   sheet / drawer 保留原玻璃效果，这次只改弹窗。 */
+.sheet,.drawer{
 
   background:var(--glass);
 
@@ -3210,6 +3219,16 @@ html{interpolate-size:allow-keywords}
   backdrop-filter:saturate(180%) blur(22px);
 
   box-shadow:inset 0 1px 0 var(--glass-hi),inset 0 -.5px 0 var(--glass-lo),var(--glass-sh);
+
+}
+
+.modal-card{
+
+  background:var(--card);
+
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+
+  box-shadow:0 12px 40px rgba(20,24,36,.18);
 
 }
 
@@ -17585,6 +17604,22 @@ dialog.ev-dialog::backdrop{
 
 
 
+  // ---------- U-053：所有弹窗统一背景模糊 ----------
+  // 弹窗散落在 20 多处 classList.add('on')，逐个改必漏。这里统一监听 .modal 的 class 变化：
+  // 只要页面上还有任一个 .modal.on，就给 body 挂 modal-open（CSS 里只模糊 #app、不缩放）。
+  // 弹窗都在 #app 之外，所以模糊不会糊到弹窗自己。
+  function syncModalBackdrop() {
+    // .modal.on 是绝大多数；eventModal 走原生 <dialog>，取 open 属性那条路
+    var any = !!document.querySelector('.modal.on, dialog.modal[open]');
+    document.body.classList.toggle('modal-open', any);
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(syncModalBackdrop).observe(document.body, {
+      subtree: true, attributes: true, attributeFilter: ['class', 'open']
+    });
+  }
+
   // ---------- 启动 ----------
 
   if (activeKey) {
@@ -17595,7 +17630,7 @@ dialog.ev-dialog::backdrop{
 
     tLoad();
 
-    loadDaily();   // 预先取一次，设置「每日额度」那行才有待处理红数（弹窗还没打开也要有）
+    loadDaily();   // 预先取一次，一眼卡「额度」行与弹窗打开时都有数据
 
     // 启动即空白新会话：pullSession 已从启动流程移除（2026-11-22），旧对话走「对话记录」。
 

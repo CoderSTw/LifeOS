@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T07:05:12Z";
+export const MOBILE_BUILD = "2026-12-03T07:38:26Z";
 
 
 
@@ -1682,11 +1682,9 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 .dq-cap{font-size:var(--fs-12);color:var(--ink3)}
 
-/* U-061：昨天对比 + 数据截至同处一行，尾部右对齐；两者都可能是空串，
-   空 span 宽 0，靠 margin-left:auto 兜住右对齐，缺一个也不会错位。 */
-.dq-yday{font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
-
-.dq-asof{margin-left:auto;font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
+/* U-062：昨天对比 + 数据截至合成一个右对齐 meta span——hero 有 gap，拆两个 span
+   会让「·」两侧间距不均；一段缺了另一段也不会错位。 */
+.dq-meta{margin-left:auto;font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
 
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
@@ -1754,7 +1752,7 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 #dailyRunStatus{display:block;margin-top:8px}
 
-#dailyPending .quiet{padding:8px 0;text-align:left}
+#dailyRunNote{margin-top:6px;line-height:1.45}
 
 /* U-037：任务清单——一眼看清「做了什么 / 还要做什么」，只留数字和状态，不写解释句 */
 
@@ -4575,7 +4573,7 @@ dialog.ev-dialog::backdrop{
       <!-- U-057：先给结论——今天总调用次数 + 补缺口提醒，再给「额度 / 明细」两个页签 -->
       <!-- U-059：大数字文案去掉「今天 · 北京时间」——弹窗整个都是今天的，这半句没信息量。
            「昨天 N」由 loadDaily 填；对比是结论的一部分，放在同一行。 -->
-      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用</span><span class="dq-cap dq-asof" id="dqAsOf"></span><span class="dq-cap dq-yday" id="dqYday"></span></div>
+      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用</span><span class="dq-cap dq-meta" id="dqMeta"></span></div>
 
       <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
       <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
@@ -4616,7 +4614,8 @@ dialog.ev-dialog::backdrop{
 
         </div>
 
-        <div id="dailyPending"></div>
+        <!-- U-062③：原「等你处理」块（dailyPending）删除——与今天页「等你处理」卡同一份
+           数据说两遍（U-054），且这个弹窗不是处理入口。 -->
 
         <div class="dq-block"><div class="dq-h">夜间产出</div><div id="dailyFindings"></div></div>
 
@@ -4624,19 +4623,21 @@ dialog.ev-dialog::backdrop{
            违反 U-054「同一份数据不许说两遍」。 -->
       <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"></div></div>
 
-        <div class="dq-block"><div class="dq-h">意图复核</div><div id="dailyIntent"></div></div>
+        <div class="dq-block"><div class="dq-h">意图自检</div><div id="dailyIntent"></div></div>
 
         <details class="dq-advanced">
 
           <summary class="dq-adv-h">高级 · 调模型顺序与手动跑批</summary>
 
-          <div class="dq-block"><div class="dq-h">回答时的模型顺序</div><div id="dailyModels"></div></div>
+          <div class="dq-block"><div class="dq-h">回答时的模型顺序</div><div id="dailyModels"></div><div id="dqOrderStatus" class="subtle"></div></div>
 
           <div class="dq-block"><div class="dq-h">后台批量顺序</div><div id="dailyDrainOrder"></div></div>
 
           <div class="dq-block">
 
-            <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮</button>
+            <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮（≤20 次调用）</button>
+
+            <div id="dailyRunNote" class="subtle"></div>
 
             <span id="dailyRunStatus" class="subtle"></span>
 
@@ -12447,11 +12448,63 @@ dialog.ev-dialog::backdrop{
 
     if (!activeKey) return;
 
+    // U-062⑨：读取中给个可见状态，慢的时候不让旧数字无声挂着。
+    var ddn = $('dqDoneN'); if (ddn) ddn.textContent = '读取中…';
+
     api('/m/api/daily/status').then(function (d) {
 
       d = d || {};
 
       var totals = d.totals || {};
+
+      // U-062④：明细里的模型用量按额度页同一口径讲人话——neurons 池折「约 N 次」、
+      // USD 等值写 $、官方余额写「余额」。池子数据和额度页同源（d.drain.groups）。
+      var dGroups = (d.drain && d.drain.groups) || [];
+
+      var dPoolByKey = {};
+
+      dGroups.forEach(function (g) { if (g.shared) dPoolByKey[g.group_id] = g; });
+
+      function dPoolOf(m) {
+        if (!m.shared_group) return null;
+        return dPoolByKey[(m.limit_unit || '次') + '#' + m.shared_group] || null;
+      }
+
+      function dNum(n) {
+        var v = Number(n);
+        return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '—';
+      }
+
+      // 「已调用/额度」段：统一不带空格，如 135/250次、5400/10$
+      function dUsedLabel(m) {
+        if (m.limit == null) return '';
+        var u = String(m.limit_unit || '次');
+        if (/USD\s*等值/i.test(u)) u = '$';
+        return dNum(m.used || 0) + '/' + dNum(m.limit) + u;
+      }
+
+      // 剩余/余额段：共享池报「共池剩余」，魔搭报「余额」，其余报「剩N次」
+      function dRemainLabel(m) {
+        var pool = dPoolOf(m);
+        if (pool && pool.remaining != null) {
+          var pu = String(pool.unit || '次');
+          var avg = null;
+          if (pu.toLowerCase() === 'neurons') {
+            var puUsed = Number(pool.used) || 0, puCalls = Number(pool.calls) || 0;
+            if (puUsed > 0 && puCalls > 0) avg = puUsed / puCalls;
+          }
+          if (avg) return '共池剩约' + Math.floor(Number(pool.remaining) / avg) + '次';
+          if (Number(pool.used) <= 0) return '共池·新窗口';
+          if (/USD\s*等值/i.test(pu)) pu = '$';
+          return '共池剩' + dNum(pool.remaining) + pu;
+        }
+        if (m.official_remaining != null) {
+          if (m.key === 'modelscope-free') return '余额' + dNum(m.official_remaining) + '·官方';
+          return '剩' + dNum(m.official_remaining) + (/USD\s*等值/i.test(String(m.limit_unit || '')) ? '$' : '次');
+        }
+        if (m.limit != null) return '剩' + dNum(Math.max(0, Number(m.limit) - (Number(m.used) || 0))) + (/USD\s*等值/i.test(String(m.limit_unit || '')) ? '$' : '次');
+        return '';
+      }
 
       // U-052：主指标＝今天所有模型调用总次数（北京 0 点起），与一眼卡「额度」行同源。
       // 以前用 totals.calls（lifeos_daily_job 的魔粒消耗），和一眼卡对不上，已弃用。
@@ -12465,17 +12518,19 @@ dialog.ev-dialog::backdrop{
       // U-059：文案删掉「（今天 · 北京时间）」——弹窗整个都是今天的，这半句没信息量。
       if (cap) cap.textContent = '次调用';
 
-      // U-059：昨天对比 + 数据截至。昨天没数据（首日/查询失败）就不显示，不写「昨天 0」骗人。
-      var yEl = $('dqYday');
+      // U-062：Owner 定的格式「数据截至15:18 · 昨天调用258」——合成一个右对齐 meta span，
+      // 免得 hero 的 gap 把两段撑开、点号两侧间距不均。昨天没数据只留前段，不留孤悬的点。
+      var meta = $('dqMeta');
 
       var y = Number(d.model_calls_yesterday || 0);
 
-      if (yEl) yEl.textContent = y > 0 ? ('昨天 ' + y) : '';
+      var metaTxt = [];
 
-      // U-061：数据截至不再单独占一行，改成 hero 内联、放在「昨天 N」前面同一行。
-      var ao = $('dqAsOf');
+      if (d.as_of) metaTxt.push('数据截至' + d.as_of);
 
-      if (ao) ao.textContent = d.as_of ? ('数据截至 ' + d.as_of) : '';
+      if (y > 0) metaTxt.push('昨天调用' + y);
+
+      if (meta) meta.textContent = metaTxt.join(' · ');
 
       // U-037：任务清单是第一屏主角，只写任务名 + 数字 + 状态，不写解释句。
 
@@ -12495,13 +12550,22 @@ dialog.ev-dialog::backdrop{
 
       // 调度细节里的模型调用顺序（编号 + 状态 + 名称 + 额度剩余）。
 
+      var orderBusy = false;
+
       function moveModel(key, dir) {
+
+        // U-062⑧：↑↓ 连点会发一串请求互相打架，请求期间整组按钮禁用，结果就地给反馈。
+        if (orderBusy) return;
+
+        orderBusy = true;
+
+        setOrderStatus('调整中…');
 
         api('/m/api/daily/order', { method: 'POST', body: JSON.stringify({ key: key, dir: dir }) })
 
-          .then(function () { loadDaily(); })
+          .then(function () { orderBusy = false; setOrderStatus('已调整'); loadDaily(); })
 
-          .catch(function (e) { setConn('顺序没改动：' + ((e && e.message) || e)); });
+          .catch(function (e) { orderBusy = false; setOrderStatus('顺序没改动：' + ((e && e.message) || e)); });
 
       }
 
@@ -12510,6 +12574,8 @@ dialog.ev-dialog::backdrop{
       if (mb) {
 
         mb.textContent = '';
+
+        function setOrderStatus(t) { var s2 = $('dqOrderStatus'); if (s2) s2.textContent = t; }
 
         var models = d.model_order && d.model_order.length ? d.model_order : (d.models || []);
 
@@ -12527,9 +12593,17 @@ dialog.ev-dialog::backdrop{
 
           r.appendChild(el('span', 'dot ' + (cooling ? 'warn' : m.state === 'exhausted' ? 'bad' : m.state === 'unconfigured' ? 'pending' : m.state === 'limited' ? 'warn' : 'ok')));
 
-          var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '：' + (m.state_text || (m.configured === false ? '未配置' : '可用')));
+          var lab;
 
-          if (m.official_remaining != null) lab += ' · 官方 ' + m.official_remaining;
+          // U-062④：口径与额度页统一——共享池只报「共池剩约N次」（neurons 裸数不在这里露），
+          // 魔搭报「余额」，USD 报 $，不再出现「135 / 250 次 · 官方 164」这种和额度页打架的写法。
+          if (dPoolOf(m)) {
+            lab = m.display + '：' + (dRemainLabel(m) || '共池');
+          } else if (m.limit != null && !/neurons/i.test(String(m.limit_unit || ''))) {
+            lab = m.display + '：' + dUsedLabel(m) + (dRemainLabel(m) ? ' · ' + dRemainLabel(m) : '');
+          } else {
+            lab = m.display + '：' + (m.state_text || (m.configured === false ? '未配置' : '可用'));
+          }
 
           r.appendChild(el('span', 'kmain', lab));
 
@@ -12577,11 +12651,16 @@ dialog.ev-dialog::backdrop{
 
           clr.onclick = function () {
 
+            // U-062⑧：同样防连点——清冷却是全量写，重复点没有意义。
+            if (orderBusy) return;
+
+            orderBusy = true; clr.disabled = true; setOrderStatus('清冷却中…');
+
             api('/m/api/daily/order', { method: 'POST', body: JSON.stringify({ action: 'clear_cooldowns' }) })
 
-              .then(function () { loadDaily(); })
+              .then(function () { orderBusy = false; setOrderStatus('冷却记录已清'); loadDaily(); })
 
-              .catch(function (e) { setConn('没清掉：' + ((e && e.message) || e)); });
+              .catch(function (e) { orderBusy = false; clr.disabled = false; setOrderStatus('没清掉：' + ((e && e.message) || e)); });
 
           };
 
@@ -12613,11 +12692,13 @@ dialog.ev-dialog::backdrop{
 
           r.appendChild(el('span', 'dot ' + (m.configured === false ? 'pending' : cool ? 'warn' : 'ok')));
 
-          var lab = m.display + (m.limit != null ? ('：' + (m.used || 0) + ' / ' + m.limit + ' ' + (m.limit_unit || '次')) : '');
+          // U-062④：与「回答顺序」同样式——先说它现在能不能用，剩多少用额度页口径。
+          var lab = m.display + '：' + (cool ? '冷却' : m.configured === false ? '未接入' : '可用')
+            + (dUsedLabel(m) || dRemainLabel(m) ? (' · ' + (dRemainLabel(m) || dUsedLabel(m))) : '');
 
           r.appendChild(el('span', 'kmain', lab));
 
-          r.appendChild(el('span', 'knum', cool ? ('冷却中 · ' + (m.state_text || '')) : (m.state_text || '')));
+          r.appendChild(el('span', 'knum', cool ? '等恢复·到点自动回队' : (m.state_text || '')));
 
           dob.appendChild(r);
 
@@ -12643,7 +12724,7 @@ dialog.ev-dialog::backdrop{
 
         // 用全天汇总（job_summary），而不是最近 40 行明细——后者大多是 skipped，看不出战绩。
 
-        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', synthesis:'当天综合', today_line:'今日一句话', modelscope_checkin:'魔粒签到', modelscope_spend:'魔粒花完' };
+        var jobNames = { insights:'规则洞察', proposals:'小抄候选抽取', proposal_audit:'候选预检', gaps:'时间线/追问缺口', followups:'开放回路', weekly_recap:'本周回顾', record_extract:'事实二次抽取', intent_hardening:'意图复核', doc_digest:'档案摘要', synthesis:'当天综合', today_line:'今日一句话', modelscope_checkin:'魔粒签到', modelscope_spend:'魔粒花完', name_equiv:'人名等价检查', interview_refresh:'访谈题更新' };
 
         var js = d.job_summary || [];
 
@@ -12651,21 +12732,42 @@ dialog.ev-dialog::backdrop{
 
         if (!js.length) jb.appendChild(el('p', 'quiet', '今天没有任务记录。'));
 
-        var doneN = 0;
+        // U-062⑤：干成了活的排前面（按产出行数、再按调用数），只跑了没产出的收进
+        // 「无新活 N 件」一句，点得开——清单第一屏要回答的是「它替我干成了什么」。
+        var produced = js.filter(function (j) { return Number(j.rows || 0) > 0 || Number(j.calls || 0) > 0; });
 
-        js.forEach(function (j) {
+        var quiet = js.filter(function (j) { return Number(j.rows || 0) <= 0 && Number(j.calls || 0) <= 0; });
 
-          var did = Number(j.calls || 0) + Number(j.rows || 0);
+        produced.sort(function (a, b) { return (Number(b.rows || 0) - Number(a.rows || 0)) || (Number(b.calls || 0) - Number(a.calls || 0)); });
 
-          if (did > 0) doneN++;
+        produced.forEach(function (j) {
 
-          taskRow(jb, did > 0 ? 'ok' : 'pending', jobNames[j.job] || j.job,
+          var hasRows = Number(j.rows || 0) > 0;
 
-            did > 0 ? ('调用 ' + (j.calls || 0) + ' · 产出 ' + (j.rows || 0)) : '无新活');
+          taskRow(jb, 'ok', jobNames[j.job] || j.job,
+
+            hasRows ? ('产出 ' + j.rows + ' 条 · 调用 ' + (j.calls || 0) + ' 次') : ('调用 ' + j.calls + ' 次 · 无新产出'));
 
         });
 
+        if (quiet.length) {
+
+          var qt = el('div', 'dq-limit-fold', '其余 ' + quiet.length + ' 件今天没派上新活 ▾');
+
+          var qb = el('div'); qb.hidden = true;
+
+          quiet.forEach(function (j) { taskRow(qb, 'pending', jobNames[j.job] || j.job, '无新活'); });
+
+          qt.addEventListener('click', function () { qb.hidden = !qb.hidden; qt.textContent = (qb.hidden ? '其余 ' : '收起 ▴（') + quiet.length + (qb.hidden ? ' 件今天没派上新活 ▾' : ' 件）'); });
+
+          jb.appendChild(qt); jb.appendChild(qb);
+
+        }
+
+        var doneN = produced.length;
+
         var dn = $('dqDoneN'); if (dn) dn.textContent = doneN + ' 件';
+
 
       }
 
@@ -12699,22 +12801,8 @@ dialog.ev-dialog::backdrop{
 
       // U-059：原「榨干进度」（dailyDrain）整段删除——与额度页逐模型行是同一份数据，
       // 违反 U-054「同一份数据不许说两遍」。池子明细现在只在额度页的展开说明行里。
-
-      var pb = $('dailyPending');
-
-      if (pb) {
-
-        pb.textContent = '';
-
-        var pn = Number(d.pending_proposals || 0), gn = Number(d.pending_gaps || 0);
-
-        if (!pn && !gn) pb.appendChild(el('p', 'quiet', '没有等你处理的。'));
-
-        if (pn) taskRow(pb, 'warn', '小抄候选', pn + ' 条');
-
-        if (gn) taskRow(pb, 'warn', '想问你', gn + ' 件');
-
-      }
+      // U-062③：原「等你处理」（dailyPending）整段删除——今天页那张卡已承载同一份
+      // 待处理数据，弹窗不是处理入口。
 
       var ib = $('dailyIntent');
 
@@ -12722,29 +12810,55 @@ dialog.ev-dialog::backdrop{
 
         ib.textContent = '';
 
-        if (d.intent && typeof d.intent.accuracy === 'number') {
+        // U-062①：后端 KV 键以前只写 acc，前端读 accuracy，复核跑通也显示「今天未跑」；
+        // 后端已改为两个键都写，这里对旧缓存做 acc 兜底。
+        var it = d.intent || {};
+
+        var itAcc = (typeof it.accuracy === 'number') ? it.accuracy : (typeof it.acc === 'number' ? it.acc : null);
+
+        var ims = (d.drain_findings && d.drain_findings.intent_ms) || null;
+
+        var imsAcc = ims && typeof ims.acc === 'number' ? ims.acc : null;
+
+        if (itAcc != null) {
 
           var rr = el('div', 'krow');
 
-          rr.appendChild(el('span', 'dot ' + (d.intent.complete === false ? 'warn' : d.intent.accuracy >= 85 ? 'ok' : 'warn')));
+          rr.appendChild(el('span', 'dot ' + (it.complete === false ? 'warn' : itAcc >= 85 ? 'ok' : 'warn')));
 
-          rr.appendChild(el('span', 'kmain', d.intent.hit + '/' + d.intent.n));
+          rr.appendChild(el('span', 'kmain', '线上判定链 ' + it.hit + '/' + it.n + (it.complete === false ? '（跑了一半）' : '')));
 
-          rr.appendChild(el('span', 'knum', d.intent.accuracy + '%'));
+          rr.appendChild(el('span', 'knum', itAcc + '% 判对'));
 
           ib.appendChild(rr);
 
-          (d.intent.miss || []).slice(0, 3).forEach(function (x) {
+          (it.miss || []).slice(0, 3).forEach(function (x) {
 
-            ib.appendChild(el('p', 'subtle', '「' + x.t + '」' + x.want + '→' + x.got));
+            ib.appendChild(el('p', 'subtle', '看错：「' + x.t + '」该判' + x.want + '，判成' + x.got));
 
           });
 
-        } else {
+        }
 
-          ib.appendChild(el('p', 'quiet', '今天未跑。'));
+        // U-062②：魔搭通道的同题独立重测并入本块、写明口径，不再散在「夜间产出」里
+        // 叫个几乎一样的名字报另一个百分比。
+        if (imsAcc != null) {
+
+          var mr = el('div', 'krow');
+
+          mr.appendChild(el('span', 'dot ' + (ims.complete === false ? 'warn' : imsAcc >= 85 ? 'ok' : 'warn')));
+
+          mr.appendChild(el('span', 'kmain', '魔搭重测 ' + (ims.hit || 0) + '/' + (ims.n || 0) + (ims.complete === false ? '（跑了一半）' : '')));
+
+          mr.appendChild(el('span', 'knum', imsAcc + '% 判对'));
+
+          ib.appendChild(mr);
 
         }
+
+        if (itAcc == null && imsAcc == null) ib.appendChild(el('p', 'quiet', '今天未跑。'));
+
+        else ib.appendChild(el('p', 'subtle', '两行是同一套样本、两条通道各测一遍，判对率本就该接近；差得多说明那条通道有问题。'));
 
       }
 
@@ -12798,13 +12912,7 @@ dialog.ev-dialog::backdrop{
 
           }
 
-          var im2 = f.intent_ms;
-
-          if (im2 && typeof im2.acc === 'number') {
-
-            db2.appendChild(el('p', 'subtle', '意图对照 ' + im2.hit + '/' + im2.n + ' ' + im2.acc + '%'));
-
-          }
+          // U-062②：原「意图对照」行挪进「意图复核」块统一说口径，不再两处各报一个百分比。
 
         }
 
@@ -12835,9 +12943,47 @@ dialog.ev-dialog::backdrop{
       // 的池子状态从 d.drain.groups 取，单独成行，不挂到单个模型上——否则每行都写「剩余 8800」是假的。
       renderQuotaLimits(d);
 
+      // U-062⑦：跑一轮前说清「这轮最多 20 次调用、现在哪个池还有余量」，
+      // 按下去之前就知道大概会烧什么，不用先猜。
+      var note = $('dailyRunNote');
+
+      if (note) {
+
+        var spare = [];
+
+        var POOL_NAMES = { workersai: 'CF池', radeon: 'Radeon池' };
+
+        ((d.drain && d.drain.groups) || []).forEach(function (g) {
+
+          if (!g.shared || !Number.isFinite(Number(g.remaining)) || Number(g.remaining) <= 0) return;
+
+          var gid = String(g.group_id || '').split('#')[1] || g.group_id;
+
+          var txt;
+
+          var avg = (Number(g.used) > 0 && Number(g.calls) > 0) ? (Number(g.used) / Number(g.calls)) : 0;
+
+          if (String(g.unit || '').toLowerCase() === 'neurons' && avg > 0) txt = '剩约' + Math.floor(Number(g.remaining) / avg) + '次';
+          else if (/USD\s*等值|points/i.test(String(g.unit || ''))) txt = '剩' + dNum(g.remaining) + '$';
+          else txt = '剩' + dNum(g.remaining) + '次';
+
+          spare.push((POOL_NAMES[gid] || gid) + txt);
+
+        });
+
+        var msModel = (d.models || []).filter(function (m) { return m.key === 'modelscope-free'; })[0];
+
+        if (msModel && msModel.official_remaining != null) spare.unshift('魔搭余额' + dNum(msModel.official_remaining));
+
+        note.textContent = spare.length ? ('这轮最多 20 次调用，从队首可用的池子里烧：' + spare.join('、') + '。') : '这轮最多 20 次调用。各池余量读不到时按队首依次尝试。';
+
+      }
+
     }).catch(function (e) {
 
       var b = $('dqBig'); if (b) b.textContent = '!';
+
+      var dn0 = $('dqDoneN'); if (dn0) dn0.textContent = '';
 
       var j = $('dailyJobs'); if (j) j.textContent = '读取失败：' + ((e && e.message) || '未知错误');
 
@@ -12849,9 +12995,9 @@ dialog.ev-dialog::backdrop{
 
     if (!activeKey) return;
 
-    var st = $('dailyRunStatus'); if (st) st.textContent = '跑批中…';
+    var st = $('dailyRunStatus'); if (st) st.textContent = '跑批中…（最长约一分钟，别关页面）';
 
-    var btn = $('dailyRun'); if (btn) btn.disabled = true;
+    var btn = $('dailyRun'); if (btn) { btn.disabled = true; btn.textContent = '跑批中…'; }
 
     var payload = { jobs: ['insights', 'proposals', 'proposal_audit', 'gaps', 'followups', 'weekly_recap', 'record_extract', 'intent_hardening', 'doc_digest'], budget: 20 };
 
@@ -12859,19 +13005,19 @@ dialog.ev-dialog::backdrop{
 
       .then(function (r) {
 
-        if (btn) btn.disabled = false;
+        if (btn) { btn.disabled = false; btn.textContent = '用免费额度跑一轮（≤20 次调用）'; }
 
         var calls = ((r && r.calls) || 0);
 
         var left = Number((r && r.jobs_skipped) || 0);
 
-        var msg = '完成 · ' + calls + ' 次';
+        var msg = '完成 · 烧了 ' + calls + ' 次调用';
 
         if (r && r.halted === 'subrequest_budget') {
 
           msg = '本轮 ' + ((r.results && r.results.length) || 0) + ' 件 · ' + calls + ' 次'
 
-            + (left ? (' · 剩 ' + left + ' 件') : '');
+            + (left ? (' · 还有 ' + left + ' 件没排上，可再跑一轮') : '');
 
         }
 
@@ -12881,7 +13027,7 @@ dialog.ev-dialog::backdrop{
 
       })
 
-      .catch(function (e) { if (btn) btn.disabled = false; if (st) st.textContent = '失败：' + ((e && e.message) || ''); });
+      .catch(function (e) { if (btn) { btn.disabled = false; btn.textContent = '用免费额度跑一轮（≤20 次调用）'; } if (st) st.textContent = '失败：' + ((e && e.message) || ''); });
 
   }
 

@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+const readFileSync = fs.readFileSync;
 import { MOBILE_HTML } from "../src/mobile-page.js";
 
 function drawerHtml() {
@@ -56,12 +57,12 @@ test("U-054 / U-056：页签置顶；两张清单收进明细页；额度页逐�
   assert.ok(hero > 0 && tip > hero && tabs > tip && limits > tabs && detail > limits,
     "顺序必须是：大数字→补缺口提醒→页签→额度→明细（U-057）");
 
-  // U-056：两张清单和 dailyPending 全部搬进明细页，第一屏不再被任务占满
+  // U-056：两张清单搬进明细页；U-062③：明细里的「等你处理」块已删（与今天页卡重复）
   const detailHtml = modal.slice(detail);
   assert.match(detailHtml, /今天已执行/);
   assert.match(detailHtml, /榨干额度待执行/);
   assert.ok(detailHtml.indexOf('id="dailyJobs"') < detailHtml.indexOf('id="dailyDrainStages"'), "先已执行再待执行");
-  assert.ok(detailHtml.indexOf('id="dailyDrainStages"') < detailHtml.indexOf('id="dailyPending"'), "待执行后接等你处理");
+  assert.doesNotMatch(modal, /id="dailyPending"/, "U-062③：明细里的等你处理块已删，别复活");
 
   // U-056：额度页分类改名，对仗且不说「有日额度」
   const limitsHtml = modal.slice(limits, detail);
@@ -217,21 +218,46 @@ test("U-059：触屏可展开说明、魔搭写余额、新窗口态、未动用
   // ④ 0 调用的限流模型收成一句
   assert.match(src, /其余 ' \+ idleUncapped\.length \+ ' 个未动用/, "未动用模型必须收成一句");
   assert.match(src, /收起未动用模型/, "点开后要能收起");
-  // ⑥ 顶部：删「今天 · 北京时间」，加昨天对比与数据截至
+  // ⑥ 顶部：删「今天 · 北京时间」；U-062：Owner 定格式「数据截至15:18 · 昨天调用258」
   assert.doesNotMatch(src, /次调用（今天 · 北京时间）/, "这句没信息量，删了别回来");
-  assert.match(src, /id="dqYday"/, "缺昨天对比位");
-  assert.match(src, /'昨天 ' \+ y/, "昨天有数才显示，0 不写");
-  assert.match(src, /数据截至 ' \+ d\.as_of/, "缺数据截至标注");
-  // U-061：数据截至改成 hero 内联 span，位于「昨天 N」之前，同一行
-  const hero2 = src.indexOf('class="dq-hero"');
-  const asOf2 = src.indexOf('id="dqAsOf"');
-  const yday2 = src.indexOf('id="dqYday"');
-  assert.ok(hero2 > 0 && asOf2 > hero2 && yday2 > asOf2, "hero 行内顺序必须是：大数字→截至→昨天");
-  assert.match(src, /<span class="dq-cap dq-asof" id="dqAsOf"><\/span>/, "数据截至必须是 hero 内联 span，不再单独占一行");
-  assert.match(src, /U-061：数据截至不再单独占一行/, "loadDaily 里不能再动态插入 dq-asof div");
-  assert.doesNotMatch(src, /hero\.parentNode\.insertBefore\(asOf/, "旧的动态插入写法要删干净");
+  assert.match(src, /id="dqMeta"/, "U-062：hero 行尾 meta 位（截至+昨天合成一个 span）");
+  assert.match(src, /'数据截至' \+ d\.as_of/, "U-062：数据截至无空格");
+  assert.match(src, /'昨天调用' \+ y/, "U-062：昨天有数才显示，0 不写，格式「昨天调用N」");
+  assert.match(src, /metaTxt\.push\('昨天调用' \+ y\)/, "U-062：昨天 0 不显示");
+  assert.match(src, /metaTxt\.join\(' · '\)/, "U-062：两段用中间点相连，单独一段不带点");
+  assert.doesNotMatch(src, /id="dqAsOf"|id="dqYday"/, "旧的双 span 写法（dqAsOf/dqYday）要删干净");
   assert.match(src, /model_calls_yesterday/, "后端必须带昨日总数");
   assert.match(src, /as_of/, "后端必须带快照时刻");
+});
+
+test("U-062：明细页九项修复（intent字段/口径统一/删重复/防连点/无新活折叠）", () => {
+  const src = MOBILE_HTML;
+  const batchSrc = readFileSync(new URL('../src/daily-batch.js', import.meta.url), 'utf8');
+  // ① 后端 KV 补写 accuracy，前端兜底读 acc——字段错位曾让意图复核永远「今天未跑」
+  assert.match(batchSrc, /acc, accuracy: acc/, "daily-batch 必须两个键名都写");
+  assert.match(src, /typeof it\.acc === 'number' \? it\.acc : null/, "前端要对旧缓存做 acc 兜底");
+  // ② 魔搭重测并入意图块并写明口径，夜间产出不再单报「意图对照」
+  assert.match(src, /魔搭重测 /, "意图块要含魔搭重测行");
+  assert.match(src, /两条通道各测一遍/, "必须说清两个百分比为什么各测各的");
+  assert.doesNotMatch(src, /'意图对照 ' \+ im2\.hit/, "夜间产出里的旧意图对照行要删");
+  // ④ 明细模型行按额度页口径：共池剩约N次 / 余额 / $，不再裸 neurons
+  assert.match(src, /return '共池剩约' \+ Math\.floor/, "共享池剩余要折算次数");
+  assert.match(src, /return '余额' \+ dNum\(m\.official_remaining\) \+ '·官方'/, "魔搭写余额·官方");
+  assert.doesNotMatch(src, /'：' \+ \(m\.used \|\| 0\) \+ ' \/ ' \+ m\.limit/, "旧的 135 / 250 次 裸写法要清干净");
+  assert.doesNotMatch(src, /· 官方 ' \+ m\.official_remaining/, "旧的「· 官方 164」裸写法要清干净");
+  // ⑤ 无新活折叠 + 有产出排前
+  assert.match(src, /其余 ' \+ quiet\.length \+ ' 件今天没派上新活/, "无新活要收成一句可点开");
+  assert.match(src, /produced\.sort/, "有产出的要按产出排序");
+  // ⑥ 补译名
+  assert.match(src, /name_equiv:'人名等价检查', interview_refresh:'访谈题更新'/, "批量顺序不许再露裸 key");
+  // ⑦ 跑一轮预算提示
+  assert.match(src, /用免费额度跑一轮（≤20 次调用）/, "按钮上要写预算");
+  assert.match(src, /id="dailyRunNote"/, "缺池子余量提示行");
+  // ⑧ 防连点
+  assert.match(src, /var orderBusy = false;/, "调序/清冷却共用的忙碌闸");
+  assert.match(src, /if \(orderBusy\) return;/, "请求期间按钮点击必须被吞掉");
+  // ⑨ 读取中状态
+  assert.match(src, /'读取中…'/, "打开明细先标读取中");
 });
 
 test("硬编码账号条删除，折叠图标语义统一为 caret", () => {

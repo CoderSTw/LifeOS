@@ -397,7 +397,9 @@ async function jobIntentHardening(env, ctx) {
   const acc = tested ? Math.round((hit / tested) * 100) : 0;
   try {
     await env.KV.put(guardKey, JSON.stringify({ done: tested, hit, miss, at: nowIso(), complete }), { expirationTtl: 90000 });
-    await env.KV.put("dq:intent:" + ctx.day, JSON.stringify({ acc, n: tested, hit, miss: miss.slice(0, 10), total, complete }));
+    // U-062①：前端约定读 `accuracy`（intent.accuracy），以前只写 `acc`，两边对不上——
+    // 复核真跑通了界面也永远显示「今天未跑」。两个键都写，谁读都不落空。
+    await env.KV.put("dq:intent:" + ctx.day, JSON.stringify({ acc, accuracy: acc, n: tested, hit, miss: miss.slice(0, 10), total, complete }));
   } catch {}
   return { status: complete ? (acc >= 85 ? "ok" : "partial") : (tested ? "partial" : "skipped"),
     calls: ctx.state.calls, rows: 0,
@@ -1331,9 +1333,8 @@ export async function dailyOverview(env, opts = {}) {
         // 岗位（TASK_ROUTES 反查）：面板"准备干什么"一栏的数据源
         tasks_planned: tasksForModel(x.key),
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
-        // 已用量从哪来：OpenRouter 读的是官方接口，其余是本机台账。面板要能说出来，
-        // 免得两个数对不上时（官方按"发出请求数"、台账按"成功次数"）让人以为哪里算错了。
-        used_source: q.used_source || "ledger",
+        // U-062④：明细「回答顺序」行也要按额度页口径报剩余（共池/余额/$），带上单位与池归属。
+        used_unit: q.used_unit || "次", shared_group: q.shared_group || null,
         used_source_text: q.used_source_text || "",
         official_remaining: q.official_remaining ?? null,
         state: q.state || (x.configured ? "ok" : "unconfigured"),
@@ -1353,6 +1354,8 @@ export async function dailyOverview(env, opts = {}) {
         display: x.label || key,
         configured: !!x.configured,
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
+        // U-062④：明细行要按额度页口径讲人话（次 / neurons 折算 / $），得拿到单位。
+        used_unit: q.used_unit || "次", quota_kind: q.quota_kind || "", window_calls: q.window_calls ?? null,
         official_remaining: q.official_remaining ?? null,
         used_source: q.used_source || "ledger",
         state_text: isLocal ? "末位" : (q.state_text || "")

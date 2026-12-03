@@ -317,6 +317,9 @@ t("真实额度目录分组后单位依然干净", () => {
   assert.equal(neurons.length, 1);
   assert.equal(neurons[0].limit, 10000);
   assert.equal(neurons[0].pools.length, 3, "Workers AI 三个模型应挂在同一组下");
+  // U-058：池子要带窗口内调用次数，前端靠它把 neurons 折算成「约 N 次」
+  assert.ok("calls" in neurons[0], "共享池分组必须带 calls（窗口内调用次数）");
+  assert.ok(plan.models.every((m) => "window_calls" in m), "每个通道要带 window_calls");
 });
 
 t("缺失的睡眠/心率不能冒充 0", () => {

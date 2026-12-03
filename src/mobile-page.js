@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T05:44:10Z";
+export const MOBILE_BUILD = "2026-12-03T06:06:36Z";
 
 
 
@@ -1685,16 +1685,14 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
 
-/* U-057：逐模型额度行——网站 logo + 网站名 + 模型 logo + 模型名 + 已调用 / · / 剩余。
-   图标只留图形本身，不套灰底/阴影；数字列压窄，把宽度让给模型名。 */
-.dq-limit-row{display:grid;grid-template-columns:minmax(0,1fr) 68px 6px 88px;align-items:center;column-gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
+/* U-058：逐模型额度行——品牌 logo +「品牌-模型」+ 已调用 / · / 剩余。
+   模型 logo 撤掉（双 logo 乱），行内不再区分网站名/模型名两个 span。 */
+.dq-limit-row{display:grid;grid-template-columns:minmax(0,1fr) 74px 6px 96px;align-items:center;column-gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
 .dq-limit-row:last-child{border-bottom:0}
-.dq-limit-name{display:flex;align-items:center;gap:4px;min-width:0;font-size:var(--fs-12);color:var(--ink);line-height:1.45}
-.dq-limit-marks{display:inline-flex;flex:0 0 auto;align-items:center;gap:2px}
-.dq-mark{width:14px;height:14px;display:inline-flex;flex:0 0 14px;align-items:center;justify-content:center;background:transparent;border-radius:0;font-size:var(--fs-11);font-weight:600;line-height:1}
+.dq-limit-name{display:flex;align-items:center;gap:5px;min-width:0;font-size:var(--fs-12);color:var(--ink);line-height:1.45}
+.dq-mark{width:14px;height:14px;flex:0 0 14px;display:inline-flex;align-items:center;justify-content:center;background:transparent;font-size:var(--fs-11);font-weight:600;line-height:1}
 .dq-mark svg{width:14px;height:14px;display:block;fill:currentColor}
-.dq-limit-site{flex:0 0 auto;color:var(--ink2)}
-.dq-limit-model{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dq-limit-model{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dq-limit-share{flex:0 0 auto;padding:0 4px;border-radius:var(--r-pill);font-size:var(--fs-11);line-height:1.6}
 .dq-limit-share.radeon{background:rgba(237,28,36,.12);color:#C4181F}
 .dq-limit-share.workersai{background:rgba(243,128,32,.16);color:#A9540A}
@@ -11958,9 +11956,9 @@ dialog.ev-dialog::backdrop{
 
 
 
-  // U-057：额度行用「网站 logo + 网站名 + 模型 logo + 模型名」。官方 logo 复用老配置；
-  // 没有官方图形的统一用品牌色单字母，不伪造厂商字标。图标只留图形，不套灰底/阴影；
-  // short 是行内短名，title 仍是全称（hover 可见），避免长名字把数字列挤没。
+  // U-058：额度行只留**品牌 logo**，名称写成「品牌-模型」；模型 logo 撤了——双 logo 太乱。
+  // short 是行内短名，title 是悬停全名；颜色只做品牌识别，不承载状态含义。
+  // 模型短名表同时给「品牌-模型」拼接用（no 图标）。
   var QUOTA_SITE_ICONS = {
 
     workbuddy: { mono: 'W', color: '#4D6BFE', short: 'WorkBuddy', title: 'WorkBuddy 网关' },
@@ -11968,29 +11966,31 @@ dialog.ev-dialog::backdrop{
     zhipu: { svg: ICON_ZHIPU, color: '#2D2D2D', short: '智谱', title: '智谱' },
     siliconflow: { svg: ICON_SILICONFLOW, color: '#6E29F6', short: '硅基', title: '硅基流动' },
     modelscope: { svg: ICON_MODELSCOPE, color: '#624AFF', short: '魔搭', title: '魔搭' },
-    openrouter: { svg: ICON_OPENROUTER, color: '#94A3B8', short: 'OR', title: 'OpenRouter' },
+    openrouter: { svg: ICON_OPENROUTER, color: '#94A3B8', short: 'OpenRouter', title: 'OpenRouter' },
     tencent: { svg: ICON_TENCENT, color: '#0052D9', short: '腾讯', title: '腾讯' },
     radeon: { svg: ICON_RADEON, color: '#ED1C24', short: 'Radeon', title: 'AMD Radeon Cloud' },
     radeon_qwen: { svg: ICON_RADEON, color: '#ED1C24', short: 'Radeon', title: 'AMD Radeon Cloud' },
-    workersai: { svg: ICON_CLOUDFLARE, color: '#F38020', short: 'CF AI', title: 'Cloudflare Workers AI' }
+    workersai: { svg: ICON_CLOUDFLARE, color: '#F38020', short: 'CF', title: 'Cloudflare Workers AI' }
 
   };
 
-  var QUOTA_MODEL_ICONS = {
+  // 品牌-模型 里的「模型」短名。openrouter 的 openrouter/free 不是某个模型，
+  // 是官方免费路由器（每次自动挑当前可用的 $0 模型），行里就写「自动路由」别说 free。
+  var QUOTA_MODEL_NAMES = {
 
-    'workbuddy-flash': { mono: 'H', color: '#4D6BFE', short: 'hy4flash', title: 'hy4flash' },
-    'workbuddy-free': { mono: 'H', color: '#4D6BFE', short: 'hy4flash-free', title: 'hy4flash-free' },
-    'qwen-gw-auto': { svg: ICON_QWEN, color: '#6950EF', short: 'Qwen', title: 'Qwen' },
-    'zhipu-free': { mono: 'G', color: '#2D2D2D', short: 'GLM-4-Flash', title: 'GLM-4-Flash' },
-    'siliconflow-free': { svg: ICON_QWEN, color: '#6950EF', short: 'Qwen3-8B', title: 'Qwen3-8B' },
-    'modelscope-free': { svg: ICON_QWEN, color: '#6950EF', short: 'Qwen3.8', title: 'Qwen3.8-Flash-Next' },
-    'openrouter-free': { mono: 'F', color: '#94A3B8', short: 'Free', title: 'OpenRouter free' },
-    'tencent-mimo-free': { mono: 'M', color: '#0052D9', short: 'MiMo', title: 'MiMo v2.6 Flash' },
-    'radeon-deepseek': { svg: ICON_DEEPSEEK, color: '#5786FE', short: 'DeepSeek-V4', title: 'DeepSeek-V4-Flash' },
-    'radeon-qwen': { svg: ICON_QWEN, color: '#6950EF', short: 'Qwen3.8-27B', title: 'Qwen3.8-27B' },
-    'workersai-glm': { mono: 'G', color: '#2D2D2D', short: 'GLM-4.7', title: 'GLM-4.7-Flash' },
-    'workersai-qwen': { svg: ICON_QWEN, color: '#6950EF', short: 'Qwen3-30B', title: 'Qwen3-30B-A3B' },
-    'workersai-llama': { mono: 'L', color: '#6941C6', short: 'Llama-3.1', title: 'Llama-3.1-8B-fast' }
+    'workbuddy-flash': { short: 'hy4flash', title: 'hy4flash' },
+    'workbuddy-free': { short: 'hy4flash-free', title: 'hy4flash-free' },
+    'qwen-gw-auto': { short: '自动', title: '客户端自动选模' },
+    'zhipu-free': { short: 'GLM-4-Flash', title: 'GLM-4-Flash' },
+    'siliconflow-free': { short: 'Qwen3-8B', title: 'Qwen3-8B' },
+    'modelscope-free': { short: 'Qwen3.8', title: 'Qwen3.8-Flash-Next' },
+    'openrouter-free': { short: '自动路由', title: 'openrouter/free：每次自动路由到当前可用的 $0 模型' },
+    'tencent-mimo-free': { short: 'MiMo', title: 'MiMo v2.6 Flash' },
+    'radeon-deepseek': { short: 'DeepSeek-V4', title: 'DeepSeek-V4-Flash' },
+    'radeon-qwen': { short: 'Qwen3.8-27B', title: 'Qwen3.8-27B' },
+    'workersai-glm': { short: 'GLM-4.7', title: 'GLM-4.7-Flash' },
+    'workersai-qwen': { short: 'Qwen3-30B', title: 'Qwen3-30B-A3B' },
+    'workersai-llama': { short: 'Llama-3.1', title: 'Llama-3.1-8B-fast' }
 
   };
 
@@ -12202,11 +12202,11 @@ dialog.ev-dialog::backdrop{
 
 
 
-  // ---------- U-057：逐模型额度明细 ----------
-  // 一行按「网站 logo + 网站名 + 模型 logo + 模型名 + 已调用 + · + 剩余」排。
+  // ---------- U-058：逐模型额度明细 ----------
+  // 一行按「品牌 logo + 品牌-模型名 + 已调用 + · + 剩余」排（模型 logo 撤了，双 logo 乱）。
   // 共享池不另起一行：成员各报自己的已调用（北京 0 点起），剩余共读官方池子。
-  // 两个口径不同——Workers AI 按官方 UTC 日重置，31 次调用对应 25 neurons，
-  // 10000-25=9975 neurons；把上限/已用/重置窗口写进悬浮说明，别让人以为是算错。
+  // neurons 用户看不懂——行内按「本窗口平均每次烧多少 neurons」折算成「约 N 次」，
+  // 真实池子数（上限/已用/剩余 neurons、UTC 重置）写进悬浮说明，两个口径都能对上。
   function renderQuotaLimits(d) {
 
     var cappedEl = $('dqCappedList'), freeEl = $('dqUncappedList');
@@ -12233,11 +12233,6 @@ dialog.ev-dialog::backdrop{
     function fmt(n) {
       var v = Number(n);
       return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '—';
-    }
-
-    // 「USD 等值」在行里太长，写成 $；悬浮说明里仍写全称
-    function unitText(u) {
-      return String(u || '次').replace(/USD\s*等值/i, '$');
     }
 
     function mark(cfg, cls) {
@@ -12267,27 +12262,46 @@ dialog.ev-dialog::backdrop{
       return poolByKey[(m.limit_unit || '次') + '#' + m.shared_group] || null;
     }
 
+    // neurons 池 → 「约 N 次」：用本窗口 已用neurons / 调用次数 得平均单次消耗
+    function poolCalls(pool) {
+      if (!pool || !Number.isFinite(Number(pool.remaining))) return null;
+      if (String(pool.unit || '').toLowerCase() !== 'neurons') return null;
+      var used = Number(pool.used) || 0, calls = Number(pool.calls) || 0;
+      if (calls <= 0 || used <= 0) return null;
+      var avg = used / calls;
+      if (!Number.isFinite(avg) || avg <= 0) return null;
+      return { n: Math.floor(Number(pool.remaining) / avg), avg: avg };
+    }
+
     function poolHint(m, pool) {
       if (!pool) return m.used_source_text || '';
-      return [
-        '共享池上限 ' + fmt(pool.limit) + ' ' + unitText(pool.unit),
-        '池子已用 ' + fmt(pool.used) + ' ' + unitText(pool.unit),
-        '池子剩余 ' + fmt(pool.remaining) + ' ' + unitText(pool.unit),
-        '池子按官方 UTC 日重置（北京 08:00）',
-        '本行「已调用」按北京时间 0 点起统计'
-      ].join('；');
+      var parts = [
+        '共享池上限 ' + fmt(pool.limit) + ' ' + (pool.unit || '次'),
+        '池子已用 ' + fmt(pool.used) + ' ' + (pool.unit || '次'),
+        '池子剩余 ' + fmt(pool.remaining) + ' ' + (pool.unit || '次')
+      ];
+      var pc = poolCalls(pool);
+      if (pc) parts.push('剩余按本窗口平均每次 ' + fmt(pc.avg) + ' neurons 折算，约 ' + pc.n + ' 次');
+      parts.push('池子按官方 UTC 日重置（北京 08:00）');
+      parts.push('本行「已调用」按北京时间 0 点起统计');
+      return parts.join('；');
     }
 
     function remainingOf(m, pool) {
       if (pool && pool.remaining != null) {
-        return '剩余 ' + fmt(pool.remaining) + ' ' + unitText(pool.unit || m.limit_unit || '次');
+        var pc = poolCalls(pool);
+        if (pc) return '剩余约 ' + pc.n + ' 次';
+        var u = String(pool.unit || m.limit_unit || '次');
+        return '剩余 ' + fmt(pool.remaining) + ' ' + (/USD\s*等值/i.test(u) ? '$' : u);
       }
 
       var official = (m.key === 'modelscope-free' && m.official_remaining != null)
         ? m.official_remaining
         : (m.remaining != null ? m.remaining : null);
 
-      return official != null ? ('剩余 ' + fmt(official) + ' ' + unitText(m.limit_unit || '次')) : '';
+      if (official == null) return '';
+      var mu = String(m.limit_unit || '次');
+      return '剩余 ' + fmt(official) + ' ' + (/USD\s*等值/i.test(mu) ? '$' : mu);
     }
 
     function row(m, calls, left, hint) {
@@ -12298,22 +12312,17 @@ dialog.ev-dialog::backdrop{
       var site = QUOTA_SITE_ICONS[m.provider]
         || { mono: String(m.provider || '?').slice(0, 1).toUpperCase(), color: '#94A3B8', short: String(m.provider || '?'), title: m.provider };
 
-      var model = QUOTA_MODEL_ICONS[m.key]
-        || { mono: String(m.model || m.key || '?').slice(0, 1).toUpperCase(), color: '#94A3B8',
-             short: String(m.model || m.key || '?').slice(0, 10), title: m.model || m.key };
+      var model = QUOTA_MODEL_NAMES[m.key]
+        || { short: String(m.model || m.key || '?').slice(0, 12), title: m.model || m.key };
 
-      // 顺序：网站 logo → 网站名 → 模型 logo → 模型名
+      // 品牌 logo + 「品牌-模型」
       name.appendChild(mark(site, 'site'));
 
-      name.appendChild(el('span', 'dq-limit-site', site.short || site.title || '?'));
+      var label = el('span', 'dq-limit-model', (site.short || '?') + '-' + model.short);
 
-      name.appendChild(mark(model, 'model'));
+      label.title = model.title || m.display || '';
 
-      var modelText = el('span', 'dq-limit-model', model.short || model.title || '?');
-
-      modelText.title = model.title || m.display || '';
-
-      name.appendChild(modelText);
+      name.appendChild(label);
 
       if (m.shared_group) {
         var tag = el('span', 'dq-limit-share ' + m.shared_group, '共池');

@@ -451,9 +451,12 @@ export function groupQuotaPools(models) {
   for (const m of rows) {
     const unit = m.limit_unit || m.used_unit || "次";
     const gid = m.shared_group ? (unit + "#" + m.shared_group) : (unit + "#" + m.key);
-    const b = map.get(gid) || { group_id: gid, unit, shared: !!m.shared_group, used: 0, limit: 0, pools: [] };
+    const b = map.get(gid) || { group_id: gid, unit, shared: !!m.shared_group, used: 0, limit: 0, calls: 0, pools: [] };
     b.limit = Math.max(b.limit, Number(m.limit) || 0);
     b.used += Number(m.used) || 0;
+    // U-058：池子窗口内的调用次数。前端用它算「平均每次烧多少 neurons」，
+    // 把剩余从 neurons 换算成用户看得懂的「约 N 次」。
+    b.calls += Number(m.window_calls) || 0;
     b.pools.push({
       key: m.key,
       display: m.display,
@@ -584,6 +587,9 @@ export function computeQuotaPlan(nowMs, usageRows) {
       quota_kind: q.quota_kind,
       shared_group: q.shared_group || null,
       used: Math.round(used * 100) / 100,
+      // U-058：本通道在「池子重置窗口」内的成功调用次数（不是北京日口径）。
+      // neurons / points 池的剩余要换算成「约 N 次」时用它做分母。
+      window_calls: sums.calls,
       used_unit: q.quota_kind === "calls" ? "次" : (q.quota_kind === "neurons" ? "neurons" : (q.quota_kind === "usage" ? "points" : "次")),
       // 「这个已用数里有多少是估的」：按 token 计的池子（neurons / points）必须能说清这一点。
       // 失败行不算消耗，单独给个数，面板上"没用几次却红了"就能一眼看出是失败撑起来的。

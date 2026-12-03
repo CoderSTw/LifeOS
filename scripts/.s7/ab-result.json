@@ -1,0 +1,650 @@
+{
+  "version": "retrieval-eval-v2-20261121",
+  "summary": {
+    "base": "https://lifeos.wangleidejia.asia",
+    "n": 45,
+    "errors": 0,
+    "A": {
+      "recall_at_3": 1,
+      "mrr_at_5": 0.8555555555555555
+    },
+    "B": {
+      "recall_at_3": 0.9111111111111111,
+      "mrr_at_5": 0.8348148148148149
+    },
+    "mrr_delta": -0.020740740740740615,
+    "recall_delta": -0.0888888888888889
+  },
+  "rows": [
+    {
+      "id": "F01",
+      "category": "fact",
+      "q": "我父亲叫什么名字？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F02",
+      "category": "fact",
+      "q": "我母亲叫什么名字？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F03",
+      "category": "fact",
+      "q": "我哪一年出生？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F04",
+      "category": "fact",
+      "q": "我身份证上的出生日期是哪天？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F05",
+      "category": "fact",
+      "q": "我什么时候参加考编？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F06",
+      "category": "fact",
+      "q": "我在武汉买的房子叫什么？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "F07",
+      "category": "fact",
+      "q": "我哪一年入职青岛市工人文化宫？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "F08",
+      "category": "fact",
+      "q": "我在哪所大学读书？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": false,
+        "mrr": 0.25
+      },
+      "n": 5
+    },
+    {
+      "id": "N01",
+      "category": "narrative",
+      "q": "我小时候学竹笛的经历？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": false,
+        "mrr": 0.2
+      },
+      "n": 5
+    },
+    {
+      "id": "N02",
+      "category": "narrative",
+      "q": "我初三到高中阶段发生过什么？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N03",
+      "category": "narrative",
+      "q": "我考公期间最难忘的事？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N04",
+      "category": "narrative",
+      "q": "我和庄一起经历过哪些重要的事？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": false,
+        "mrr": 0.25
+      },
+      "n": 5
+    },
+    {
+      "id": "N05",
+      "category": "narrative",
+      "q": "我和团团的关系是怎么变化的？",
+      "A": {
+        "at3": true,
+        "mrr": 0.3333333333333333
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N06",
+      "category": "narrative",
+      "q": "我 2024 年工作上的变化？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N07",
+      "category": "narrative",
+      "q": "我对青岛生活的感受？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N08",
+      "category": "narrative",
+      "q": "我当主唱或唱歌的经历？",
+      "A": {
+        "at3": true,
+        "mrr": 0.3333333333333333
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "R01",
+      "category": "relationship",
+      "q": "庄谨瑜是谁？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "R02",
+      "category": "relationship",
+      "q": "团团是谁？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "R03",
+      "category": "relationship",
+      "q": "我和赵鑫认识多久了？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 3
+    },
+    {
+      "id": "R04",
+      "category": "relationship",
+      "q": "我母亲和庄认识吗？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "R05",
+      "category": "relationship",
+      "q": "我父亲喜欢什么乐器？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.3333333333333333
+      },
+      "n": 5
+    },
+    {
+      "id": "R06",
+      "category": "relationship",
+      "q": "大春是谁？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "R07",
+      "category": "relationship",
+      "q": "我和庄是什么关系？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "R08",
+      "category": "relationship",
+      "q": "我有没有同父异母的哥哥姐姐？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S01",
+      "category": "statistics",
+      "q": "我 2024 年吃饭花了多少钱？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "S02",
+      "category": "statistics",
+      "q": "我微信支付一共多少笔？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S03",
+      "category": "statistics",
+      "q": "我去过哪些城市？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S04",
+      "category": "statistics",
+      "q": "我 2025 年体检过吗？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S05",
+      "category": "statistics",
+      "q": "我读过哪些书？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "S06",
+      "category": "statistics",
+      "q": "我手机里有多少张照片？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S07",
+      "category": "statistics",
+      "q": "我 2023 年的工作日程？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "S08",
+      "category": "statistics",
+      "q": "我考编一共考了几次？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X01",
+      "category": "cross_source",
+      "q": "我在青岛买过房吗？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X02",
+      "category": "cross_source",
+      "q": "2019 年买房和银行流水对得上吗？",
+      "A": {
+        "at3": true,
+        "mrr": 0.3333333333333333
+      },
+      "B": {
+        "at3": false,
+        "mrr": 0.2
+      },
+      "n": 5
+    },
+    {
+      "id": "X03",
+      "category": "cross_source",
+      "q": "我的生日和身份证日期为什么不同？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X04",
+      "category": "cross_source",
+      "q": "我考编期间住在哪里？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X05",
+      "category": "cross_source",
+      "q": "我入职文化宫之前在做什么？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X06",
+      "category": "cross_source",
+      "q": "我的体检和就诊记录有哪些？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X07",
+      "category": "cross_source",
+      "q": "团团的工作和我有什么关系？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "X08",
+      "category": "cross_source",
+      "q": "我在性方面的经历有哪些？",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N09",
+      "category": "narrative",
+      "q": "聊聊我学竹笛那段时间",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    },
+    {
+      "id": "N10",
+      "category": "narrative",
+      "q": "我想起大二那天特别热",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "R09",
+      "category": "relationship",
+      "q": "我和赵鑫在一起几年了？",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "n": 5
+    },
+    {
+      "id": "X09",
+      "category": "cross_source",
+      "q": "卡巴的工作经历",
+      "A": {
+        "at3": true,
+        "mrr": 1
+      },
+      "B": {
+        "at3": true,
+        "mrr": 0.3333333333333333
+      },
+      "n": 5
+    },
+    {
+      "id": "X10",
+      "category": "cross_source",
+      "q": "我在卡巴机器人工作是什么时候",
+      "A": {
+        "at3": true,
+        "mrr": 0.5
+      },
+      "B": {
+        "at3": true,
+        "mrr": 1
+      },
+      "n": 5
+    }
+  ]
+}

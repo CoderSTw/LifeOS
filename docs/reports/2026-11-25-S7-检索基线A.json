@@ -1,0 +1,1094 @@
+{
+  "ok": true,
+  "version": "retrieval-eval-v2-20261121",
+  "base": "https://lifeos.wangleidejia.asia",
+  "thresholds": {
+    "recall_at_3": 0.9,
+    "mrr_at_5": 0.8
+  },
+  "recall_at_3": 1,
+  "mrr_at_5": 0.8555555555555555,
+  "errors": 0,
+  "by_category": {
+    "fact": {
+      "n": 8,
+      "recall_at_3": 1,
+      "mrr_at_5": 0.8125
+    },
+    "narrative": {
+      "n": 10,
+      "recall_at_3": 1,
+      "mrr_at_5": 0.8166666666666668
+    },
+    "relationship": {
+      "n": 9,
+      "recall_at_3": 1,
+      "mrr_at_5": 0.9444444444444444
+    },
+    "statistics": {
+      "n": 8,
+      "recall_at_3": 1,
+      "mrr_at_5": 0.9375
+    },
+    "cross_source": {
+      "n": 10,
+      "recall_at_3": 1,
+      "mrr_at_5": 0.7833333333333333
+    }
+  },
+  "daily": {
+    "ok": true,
+    "thresholds": {
+      "recall_at_3": 0.8,
+      "mrr_at_5": 0.6
+    },
+    "recall_at_3": 1,
+    "mrr_at_5": 1,
+    "errors": 0,
+    "rows": [
+      {
+        "id": "D01",
+        "category": "daily",
+        "q": "三员培育资金申请表",
+        "at3": true,
+        "mrr": 1,
+        "n": 5,
+        "tier": "curated+deck",
+        "stage": "deck+sql",
+        "paths": [
+          "deck",
+          "sql",
+          "daily"
+        ],
+        "ms": 663,
+        "top3": [
+          "今天我做了 2026 年度的三员培育资金申请表文化宫签字",
+          "今天把三员培育的市总报销材料提交到财务了",
+          "文化宫秦晓娜（办公室）_分析报告.md"
+        ]
+      },
+      {
+        "id": "D02",
+        "category": "daily",
+        "q": "我今天签了什么表",
+        "at3": true,
+        "mrr": 1,
+        "n": 5,
+        "tier": "curated+deck",
+        "stage": "deck+sql",
+        "paths": [
+          "deck",
+          "sql",
+          "daily"
+        ],
+        "ms": 905,
+        "top3": [
+          "今天我做了 2026 年度的三员培育资金申请表文化宫签字",
+          "拾光_清洗版.md",
+          "AppleHealth_训练总表_分析报告.md"
+        ]
+      },
+      {
+        "id": "D03",
+        "category": "daily",
+        "q": "2026 年度三员培育资金申请表文化宫签字",
+        "at3": true,
+        "mrr": 1,
+        "n": 5,
+        "tier": "curated+deck",
+        "stage": "deck+sql",
+        "paths": [
+          "deck",
+          "sql",
+          "daily"
+        ],
+        "ms": 810,
+        "top3": [
+          "今天把三员培育的市总报销材料提交到财务了",
+          "今天我做了 2026 年度的三员培育资金申请表文化宫签字",
+          "交易数据_清洗版.md"
+        ]
+      },
+      {
+        "id": "D04",
+        "category": "daily",
+        "q": "文化宫签字的资金申请表",
+        "at3": true,
+        "mrr": 1,
+        "n": 5,
+        "tier": "curated+deck",
+        "stage": "deck+sql",
+        "paths": [
+          "deck",
+          "sql",
+          "daily"
+        ],
+        "ms": 1062,
+        "top3": [
+          "今天我做了 2026 年度的三员培育资金申请表文化宫签字",
+          "文化宫陈昊（宣传部）_分析报告.md",
+          "群：     文化宫一支部群_分析报告.md"
+        ]
+      },
+      {
+        "id": "D05",
+        "category": "daily",
+        "q": "三员培育",
+        "at3": true,
+        "mrr": 1,
+        "n": 5,
+        "tier": "curated+deck",
+        "stage": "deck+sql",
+        "paths": [
+          "deck",
+          "sql",
+          "daily"
+        ],
+        "ms": 496,
+        "top3": [
+          "今天把三员培育的市总报销材料提交到财务了",
+          "今天我做了 2026 年度的三员培育资金申请表文化宫签字",
+          "文化宫丁磊（财务）_分析报告.md"
+        ]
+      }
+    ]
+  },
+  "rows": [
+    {
+      "id": "F01",
+      "category": "fact",
+      "q": "我父亲叫什么名字？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1596,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "2009-2013_初三至高中毕业经历_原始口述记录.m"
+      ]
+    },
+    {
+      "id": "F02",
+      "category": "fact",
+      "q": "我母亲叫什么名字？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 771,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "我的回忆录clean.md_分析报告.md",
+        "人物画像_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "F03",
+      "category": "fact",
+      "q": "我哪一年出生？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1148,
+      "top3": [
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md",
+        "文化宫张蒙田（培训部）_分析报告.md"
+      ]
+    },
+    {
+      "id": "F04",
+      "category": "fact",
+      "q": "我身份证上的出生日期是哪天？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 799,
+      "top3": [
+        "文化宫教师邢燕舞蹈_分析报告.md",
+        "武汉admob_事实条目_20261114.md",
+        "江大束磊_事实条目_20261114.md"
+      ]
+    },
+    {
+      "id": "F05",
+      "category": "fact",
+      "q": "我什么时候参加考编？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 744,
+      "top3": [
+        "人物画像_全量版_v2.md",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md"
+      ]
+    },
+    {
+      "id": "F06",
+      "category": "fact",
+      "q": "我在武汉买的房子叫什么？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym",
+        "named"
+      ],
+      "ms": 1376,
+      "top3": [
+        "附录_另一套解析对账与分类.md",
+        "误读纠正_青岛买房.md",
+        "总时间线_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "F07",
+      "category": "fact",
+      "q": "我哪一年入职青岛市工人文化宫？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "daily"
+      ],
+      "ms": 1446,
+      "top3": [
+        "爸妈应该是十二月底要来一趟青岛，要提前做准备",
+        "文化宫于娜（培训部）_分析报告.md",
+        "交易数据_清洗版.md"
+      ]
+    },
+    {
+      "id": "F08",
+      "category": "fact",
+      "q": "我在哪所大学读书？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "named"
+      ],
+      "ms": 1192,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "2009-2013_初三至高中毕业经历_原始口述记录.m"
+      ]
+    },
+    {
+      "id": "N01",
+      "category": "narrative",
+      "q": "我小时候学竹笛的经历？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1207,
+      "top3": [
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md",
+        "锤子便签_清洗版.md"
+      ]
+    },
+    {
+      "id": "N02",
+      "category": "narrative",
+      "q": "我初三到高中阶段发生过什么？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 998,
+      "top3": [
+        "2009-2013_初三至高中毕业经历_原始口述记录.m",
+        "总时间线_全量版_v2.md",
+        "C_2009-2013_初三至高中毕业经历_原始口述记录"
+      ]
+    },
+    {
+      "id": "N03",
+      "category": "narrative",
+      "q": "我考公期间最难忘的事？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 909,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "我的回忆录clean.md_分析报告.md",
+        "2013-2019_男声回忆_清洗版.md_分析报告.m"
+      ]
+    },
+    {
+      "id": "N04",
+      "category": "narrative",
+      "q": "我和庄一起经历过哪些重要的事？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym",
+        "named"
+      ],
+      "ms": 1576,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "庄_分析报告.md",
+        "总时间线_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "N05",
+      "category": "narrative",
+      "q": "我和团团的关系是怎么变化的？",
+      "at3": true,
+      "mrr": 0.3333333333333333,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 768,
+      "top3": [
+        "人物画像_全量版_v2.md",
+        "庄_分析报告.md",
+        "团团_分析报告.md"
+      ]
+    },
+    {
+      "id": "N06",
+      "category": "narrative",
+      "q": "我 2024 年工作上的变化？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "daily",
+        "synonym"
+      ],
+      "ms": 1445,
+      "top3": [
+        "庄_2024全维度_补跑_条目.md",
+        "雨 彐🌸_事实条目_20261114.md",
+        "团团_2024全维度_条目.md"
+      ]
+    },
+    {
+      "id": "N07",
+      "category": "narrative",
+      "q": "我对青岛生活的感受？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "daily"
+      ],
+      "ms": 1034,
+      "top3": [
+        "爸妈应该是十二月底要来一趟青岛，要提前做准备",
+        "团团_分析报告.md",
+        "庄_分析报告.md"
+      ]
+    },
+    {
+      "id": "N08",
+      "category": "narrative",
+      "q": "我当主唱或唱歌的经历？",
+      "at3": true,
+      "mrr": 0.3333333333333333,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1298,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "王磊口述回忆录原话.md",
+        "2013-2019_男声回忆_清洗版.md_分析报告.m"
+      ]
+    },
+    {
+      "id": "R01",
+      "category": "relationship",
+      "q": "庄谨瑜是谁？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "named"
+      ],
+      "ms": 1544,
+      "top3": [
+        "庄_分析报告.md",
+        "交易数据_清洗版.md",
+        "总时间线_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "R02",
+      "category": "relationship",
+      "q": "团团是谁？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 726,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "团团_分析报告.md",
+        "交易数据_分析报告.md"
+      ]
+    },
+    {
+      "id": "R03",
+      "category": "relationship",
+      "q": "我和赵鑫认识多久了？",
+      "at3": true,
+      "mrr": 1,
+      "n": 3,
+      "tier": "curated",
+      "stage": "phrase",
+      "paths": [
+        "sql"
+      ],
+      "ms": 830,
+      "top3": [
+        "B_我的回忆录clean_段落索引.md",
+        "我的回忆录clean.md",
+        "王磊口述回忆录原话.md"
+      ]
+    },
+    {
+      "id": "R04",
+      "category": "relationship",
+      "q": "我母亲和庄认识吗？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "daily",
+        "synonym",
+        "named"
+      ],
+      "ms": 1298,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "庄_2023全维度_条目.md"
+      ]
+    },
+    {
+      "id": "R05",
+      "category": "relationship",
+      "q": "我父亲喜欢什么乐器？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 966,
+      "top3": [
+        "锤子便签_清洗版.md",
+        "2009-2013_初三至高中毕业经历_原始口述记录.m",
+        "我的回忆录clean.md_分析报告.md"
+      ]
+    },
+    {
+      "id": "R06",
+      "category": "relationship",
+      "q": "大春是谁？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1590,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "大春_清洗版.md",
+        "大春_分析报告.md"
+      ]
+    },
+    {
+      "id": "R07",
+      "category": "relationship",
+      "q": "我和庄是什么关系？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym",
+        "named"
+      ],
+      "ms": 1150,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "庄_分析报告.md",
+        "人物画像_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "R08",
+      "category": "relationship",
+      "q": "我有没有同父异母的哥哥姐姐？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1110,
+      "top3": [
+        "2009-2013_初三至高中毕业经历_原始口述记录.m",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md"
+      ]
+    },
+    {
+      "id": "S01",
+      "category": "statistics",
+      "q": "我 2024 年吃饭花了多少钱？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym",
+        "named"
+      ],
+      "ms": 1685,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "附录_另一套解析对账与分类.md",
+        "交易数据_清洗版.md"
+      ]
+    },
+    {
+      "id": "S02",
+      "category": "statistics",
+      "q": "我微信支付一共多少笔？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1753,
+      "top3": [
+        "交易数据_清洗版.md",
+        "总时间线_全量版_v2.md",
+        "附录_另一套解析对账与分类.md"
+      ]
+    },
+    {
+      "id": "S03",
+      "category": "statistics",
+      "q": "我去过哪些城市？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 796,
+      "top3": [
+        "Lea_分析报告.md",
+        "Lea_分析素材.md",
+        "群：小葵花课堂_分析报告.md"
+      ]
+    },
+    {
+      "id": "S04",
+      "category": "statistics",
+      "q": "我 2025 年体检过吗？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "dimension",
+        "synonym",
+        "named"
+      ],
+      "ms": 1537,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "AppleHealth_训练总表_清洗版.md",
+        "AppleHealth_训练总表_分析报告.md"
+      ]
+    },
+    {
+      "id": "S05",
+      "category": "statistics",
+      "q": "我读过哪些书？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated",
+      "stage": "phrase",
+      "paths": [
+        "sql",
+        "daily"
+      ],
+      "ms": 843,
+      "top3": [
+        "昨天小红书认识一个女的，开始聊骚，晚上就开始聊荤的了",
+        "总时间线_全量版_v2.md",
+        "小红书数据_总分析报告.md"
+      ]
+    },
+    {
+      "id": "S06",
+      "category": "statistics",
+      "q": "我手机里有多少张照片？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 919,
+      "top3": [
+        "文化宫教师唐超手风琴_分析报告.md",
+        "文化宫冯日新（培训部）_分析报告.md",
+        "iCloud 照片_分析报告.md"
+      ]
+    },
+    {
+      "id": "S07",
+      "category": "statistics",
+      "q": "我 2023 年的工作日程？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "daily",
+        "dimension",
+        "synonym"
+      ],
+      "ms": 1438,
+      "top3": [
+        "庄_2023全维度_补跑_条目.md",
+        "庄_2023全维度_条目.md",
+        "团团_多维报告_工作日程_20261106.md"
+      ]
+    },
+    {
+      "id": "S08",
+      "category": "statistics",
+      "q": "我考编一共考了几次？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 667,
+      "top3": [
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md",
+        "庄_分析报告.md"
+      ]
+    },
+    {
+      "id": "X01",
+      "category": "cross_source",
+      "q": "我在青岛买过房吗？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "daily"
+      ],
+      "ms": 1423,
+      "top3": [
+        "爸妈应该是十二月底要来一趟青岛，要提前做准备",
+        "总时间线_全量版_v2.md",
+        "庄_分析报告.md"
+      ]
+    },
+    {
+      "id": "X02",
+      "category": "cross_source",
+      "q": "2019 年买房和银行流水对得上吗？",
+      "at3": true,
+      "mrr": 0.3333333333333333,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym",
+        "named"
+      ],
+      "ms": 1431,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "01_iCloud备忘录_2018到2019的现场.md",
+        "交易数据_清洗版.md"
+      ]
+    },
+    {
+      "id": "X03",
+      "category": "cross_source",
+      "q": "我的生日和身份证日期为什么不同？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1583,
+      "top3": [
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md",
+        "Apple老账号数据_分析报告.md"
+      ]
+    },
+    {
+      "id": "X04",
+      "category": "cross_source",
+      "q": "我考编期间住在哪里？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 723,
+      "top3": [
+        "王磊口述回忆录原话.md_分析报告.md",
+        "我的回忆录clean.md_分析报告.md",
+        "人物画像_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "X05",
+      "category": "cross_source",
+      "q": "我入职文化宫之前在做什么？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "daily"
+      ],
+      "ms": 1255,
+      "top3": [
+        "文化宫于娜（培训部）_分析报告.md",
+        "群：     文化宫一支部群_分析报告.md",
+        "文化宫教师魏海燕二胡_分析报告.md"
+      ]
+    },
+    {
+      "id": "X06",
+      "category": "cross_source",
+      "q": "我的体检和就诊记录有哪些？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "dimension",
+        "synonym",
+        "named"
+      ],
+      "ms": 1360,
+      "top3": [
+        "AppleHealth_完整Markdown档案_分析报",
+        "总时间线_全量版_v2.md",
+        "团团_多维报告_健康身体_20261106.md"
+      ]
+    },
+    {
+      "id": "X07",
+      "category": "cross_source",
+      "q": "团团的工作和我有什么关系？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "synonym"
+      ],
+      "ms": 1052,
+      "top3": [
+        "庄_分析报告.md",
+        "团团_分析报告.md",
+        "总时间线_全量版_v2.md"
+      ]
+    },
+    {
+      "id": "X08",
+      "category": "cross_source",
+      "q": "我在性方面的经历有哪些？",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "dimension"
+      ],
+      "ms": 1676,
+      "top3": [
+        "团团_多维报告_性_条目_20261106.md",
+        "团团_多维报告_性_20261106.md",
+        "王磊口述回忆录原话.md"
+      ]
+    },
+    {
+      "id": "N09",
+      "category": "narrative",
+      "q": "聊聊我学竹笛那段时间",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 941,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "王磊口述回忆录原话.md_分析报告.md",
+        "锤子便签_清洗版.md"
+      ]
+    },
+    {
+      "id": "N10",
+      "category": "narrative",
+      "q": "我想起大二那天特别热",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql",
+        "daily"
+      ],
+      "ms": 1128,
+      "top3": [
+        "我的回忆录clean.md_分析报告.md",
+        "LifeOS_回忆原话记录_大学至2019年前后.md_",
+        "2013-2019_男声回忆_清洗版.md_分析报告.m"
+      ]
+    },
+    {
+      "id": "R09",
+      "category": "relationship",
+      "q": "我和赵鑫在一起几年了？",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "deck+sql",
+      "paths": [
+        "deck",
+        "sql"
+      ],
+      "ms": 1587,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "我的回忆录clean.md_分析报告.md",
+        "王磊口述回忆录原话.md_分析报告.md"
+      ]
+    },
+    {
+      "id": "X09",
+      "category": "cross_source",
+      "q": "卡巴的工作经历",
+      "at3": true,
+      "mrr": 1,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "daily",
+        "synonym"
+      ],
+      "ms": 1236,
+      "top3": [
+        "总时间线_全量版_v2.md",
+        "庄_2024全维度_补跑_条目.md",
+        "庄_2023全维度_补跑_条目.md"
+      ]
+    },
+    {
+      "id": "X10",
+      "category": "cross_source",
+      "q": "我在卡巴机器人工作是什么时候",
+      "at3": true,
+      "mrr": 0.5,
+      "n": 5,
+      "tier": "curated+deck",
+      "stage": "synonym",
+      "paths": [
+        "deck",
+        "sql",
+        "daily",
+        "synonym"
+      ],
+      "ms": 1618,
+      "top3": [
+        "庄_2024全维度_补跑_条目.md",
+        "2013-2019_男声回忆_清洗版.md_分析报告.m",
+        "庄_2023全维度_补跑_条目.md"
+      ]
+    }
+  ]
+}

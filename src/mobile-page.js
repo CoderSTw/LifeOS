@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T06:34:44Z";
+export const MOBILE_BUILD = "2026-12-03T06:52:18Z";
 
 
 
@@ -1682,9 +1682,11 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 .dq-cap{font-size:var(--fs-12);color:var(--ink3)}
 
-.dq-yday{margin-left:auto;font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
+/* U-061：昨天对比 + 数据截至同处一行，尾部右对齐；两者都可能是空串，
+   空 span 宽 0，靠 margin-left:auto 兜住右对齐，缺一个也不会错位。 */
+.dq-yday{font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
 
-.dq-asof{margin-top:2px;font-size:var(--fs-11);color:var(--ink3)}
+.dq-asof{margin-left:auto;font-size:var(--fs-12);color:var(--ink3);font-variant-numeric:tabular-nums}
 
 /* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
 .dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
@@ -4573,7 +4575,7 @@ dialog.ev-dialog::backdrop{
       <!-- U-057：先给结论——今天总调用次数 + 补缺口提醒，再给「额度 / 明细」两个页签 -->
       <!-- U-059：大数字文案去掉「今天 · 北京时间」——弹窗整个都是今天的，这半句没信息量。
            「昨天 N」由 loadDaily 填；对比是结论的一部分，放在同一行。 -->
-      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用</span><span class="dq-cap dq-yday" id="dqYday"></span></div>
+      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用</span><span class="dq-cap dq-asof" id="dqAsOf"></span><span class="dq-cap dq-yday" id="dqYday"></span></div>
 
       <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
       <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
@@ -12470,23 +12472,10 @@ dialog.ev-dialog::backdrop{
 
       if (yEl) yEl.textContent = y > 0 ? ('昨天 ' + y) : '';
 
-      var hero = cap && cap.parentNode ? cap.parentNode : null;
+      // U-061：数据截至不再单独占一行，改成 hero 内联、放在「昨天 N」前面同一行。
+      var ao = $('dqAsOf');
 
-      if (hero && d.as_of && !$('dqAsOf')) {
-
-        var asOf = el('div', 'dq-asof', '数据截至 ' + d.as_of);
-
-        asOf.id = 'dqAsOf';
-
-        hero.parentNode.insertBefore(asOf, hero.nextSibling);
-
-      } else if (hero && d.as_of) {
-
-        var ao = $('dqAsOf');
-
-        if (ao) ao.textContent = '数据截至 ' + d.as_of;
-
-      }
+      if (ao) ao.textContent = d.as_of ? ('数据截至 ' + d.as_of) : '';
 
       // U-037：任务清单是第一屏主角，只写任务名 + 数字 + 状态，不写解释句。
 

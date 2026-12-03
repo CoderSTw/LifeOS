@@ -222,6 +222,14 @@ test("U-059：触屏可展开说明、魔搭写余额、新窗口态、未动用
   assert.match(src, /id="dqYday"/, "缺昨天对比位");
   assert.match(src, /'昨天 ' \+ y/, "昨天有数才显示，0 不写");
   assert.match(src, /数据截至 ' \+ d\.as_of/, "缺数据截至标注");
+  // U-061：数据截至改成 hero 内联 span，位于「昨天 N」之前，同一行
+  const hero2 = src.indexOf('class="dq-hero"');
+  const asOf2 = src.indexOf('id="dqAsOf"');
+  const yday2 = src.indexOf('id="dqYday"');
+  assert.ok(hero2 > 0 && asOf2 > hero2 && yday2 > asOf2, "hero 行内顺序必须是：大数字→截至→昨天");
+  assert.match(src, /<span class="dq-cap dq-asof" id="dqAsOf"><\/span>/, "数据截至必须是 hero 内联 span，不再单独占一行");
+  assert.match(src, /U-061：数据截至不再单独占一行/, "loadDaily 里不能再动态插入 dq-asof div");
+  assert.doesNotMatch(src, /hero\.parentNode\.insertBefore\(asOf/, "旧的动态插入写法要删干净");
   assert.match(src, /model_calls_yesterday/, "后端必须带昨日总数");
   assert.match(src, /as_of/, "后端必须带快照时刻");
 });

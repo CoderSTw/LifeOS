@@ -1,0 +1,1134 @@
+{
+  "at": "2026-11-19T09:36:28.698Z",
+  "mojibake": [
+    {
+      "id": 389,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "����������������ѿ�ɾ",
+      "created_at": "2026-11-13 09:17:08"
+    },
+    {
+      "id": 390,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "����������������Ѷ���ɾ",
+      "created_at": "2026-11-13 09:18:11"
+    },
+    {
+      "id": 700,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "����������������ѿ�ɾ",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 701,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "����������������Ѷ���ɾ",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 843,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "����������������ѿ�ɾ",
+      "created_at": "2026-11-19 06:11:41"
+    },
+    {
+      "id": 844,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "����������������Ѷ���ɾ",
+      "created_at": "2026-11-19 06:11:41"
+    },
+    {
+      "id": 937,
+      "role": "user",
+      "session_id": "acceptance",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "����ȥ�������գ����ǵڶ������㣨���ղ��Կ�ɾ��",
+      "created_at": "2026-11-19 08:39:55"
+    },
+    {
+      "id": 938,
+      "role": "user",
+      "session_id": "acceptance",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "����ȥ�������գ����ǵڶ������㣨���ղ��Կ�ɾ��",
+      "created_at": "2026-11-19 08:41:02"
+    },
+    {
+      "id": 939,
+      "role": "user",
+      "session_id": "acceptance",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "��ʲôʱ��ȥ�������գ�",
+      "created_at": "2026-11-19 08:41:12"
+    },
+    {
+      "id": 941,
+      "role": "user",
+      "session_id": "acc3",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "��ʲôʱ��ȥ�������գ�",
+      "created_at": "2026-11-19 08:41:33"
+    },
+    {
+      "id": 942,
+      "role": "user",
+      "session_id": "acc9",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "��ɫ�ľ����������",
+      "created_at": "2026-11-19 08:42:13"
+    },
+    {
+      "id": 943,
+      "role": "user",
+      "session_id": "acc9",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "�ҽ������ʲô����",
+      "created_at": "2026-11-19 08:42:16"
+    }
+  ],
+  "probes": [
+    {
+      "id": 391,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "zhipu",
+      "content": "能再短一点吗",
+      "created_at": "2026-11-13 09:31:36"
+    },
+    {
+      "id": 392,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "zhipu",
+      "content": "能再短一点吗",
+      "created_at": "2026-11-13 09:31:44"
+    },
+    {
+      "id": 601,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "只回复两个字：收到",
+      "created_at": "2026-11-18 08:06:44"
+    },
+    {
+      "id": 602,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "zhipu",
+      "content": "请就「Nintendo Switch 游戏通过 AI 移植到 iOS」这个话题，用中文回答：目前有哪些游戏或项目已经有可验证的原生移植成果？逐条列出名称、来源与状态，200字以内。这是知识问答，不要记录任何内容。",
+      "created_at": "2026-11-18 08:07:06"
+    },
+    {
+      "id": 702,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "能再短一点吗",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 704,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "只回复两个字：收到",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 705,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "请就「Nintendo Switch 游戏通过 AI 移植到 iOS」这个话题，用中文回答：目前有哪些游戏或项目已经有可验证的原生移植成果？逐条列出名称、来源与状态，200字以内。这是知识问答，不要记录任何内容。",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 847,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "只回复两个字：收到",
+      "created_at": "2026-11-19 06:11:41"
+    },
+    {
+      "id": 913,
+      "role": "user",
+      "session_id": "Smwn77tcl27zx5m",
+      "model_used": "none",
+      "provider": null,
+      "content": "什么是洋葱式穿衣法",
+      "created_at": "2026-11-19 07:00:36"
+    },
+    {
+      "id": 944,
+      "role": "user",
+      "session_id": "acceptance-utf8",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "created_at": "2026-11-19 08:42:48"
+    },
+    {
+      "id": 952,
+      "role": "user",
+      "session_id": "rv-accept",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "【验收测试·可删】今天回看这个功能上线了",
+      "created_at": "2026-11-19 08:54:46"
+    },
+    {
+      "id": 953,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "created_at": "2026-11-19 08:57:21"
+    },
+    {
+      "id": 954,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "created_at": "2026-11-19 08:58:07"
+    },
+    {
+      "id": 955,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "sync",
+      "provider": null,
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "created_at": "2026-11-19 08:58:11"
+    },
+    {
+      "id": 958,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "今天回看验收：记一条（验收测试可删）",
+      "created_at": "2026-11-19 09:00:33"
+    },
+    {
+      "id": 962,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "sync",
+      "provider": null,
+      "content": "今天回看验收：记一条（验收测试可删）",
+      "created_at": "2026-11-19 09:00:37"
+    },
+    {
+      "id": 976,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "created_at": "2026-11-19 09:07:38"
+    },
+    {
+      "id": 984,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "今天去修了自行车（验收测试可删）",
+      "created_at": "2026-11-19 09:08:46"
+    },
+    {
+      "id": 992,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "sync",
+      "provider": null,
+      "content": "今天去修了自行车（验收测试可删）",
+      "created_at": "2026-11-19 09:08:50"
+    },
+    {
+      "id": 994,
+      "role": "user",
+      "session_id": "card-test",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "和徐锐换了 24 号的夜校值班（验收测试可删）",
+      "created_at": "2026-11-19 09:09:22"
+    },
+    {
+      "id": 995,
+      "role": "user",
+      "session_id": "card-test",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "今天心情一般（验收测试可删）",
+      "created_at": "2026-11-19 09:09:22"
+    },
+    {
+      "id": 1019,
+      "role": "user",
+      "session_id": "real10v2",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "今天试一下新分类速度，验收测试可删",
+      "created_at": "2026-11-19 09:28:28"
+    },
+    {
+      "id": 1020,
+      "role": "user",
+      "session_id": "crud",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "回看验收：今天去修了自行车，老板没收钱（验收测试可删）",
+      "created_at": "2026-11-19 09:28:51"
+    }
+  ],
+  "real_user": [
+    {
+      "id": 1,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "今天把接口重构做完了，检索和聊天记录都通了",
+      "created_at": "2026-11-04 02:00:40"
+    },
+    {
+      "id": 2,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "CORS 修复后前端可直连测试",
+      "created_at": "2026-11-04 02:15:27"
+    },
+    {
+      "id": 3,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "我想起大二那天特别热",
+      "created_at": "2026-11-04 02:16:23"
+    },
+    {
+      "id": 4,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "我买房差多少钱",
+      "created_at": "2026-11-04 02:16:36"
+    },
+    {
+      "id": 5,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "今天下午在文化宫排练，嗓子有点哑",
+      "created_at": "2026-11-04 02:25:58"
+    },
+    {
+      "id": 6,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "我父亲是做什么的？",
+      "created_at": "2026-11-04 02:26:30"
+    },
+    {
+      "id": 7,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "今天下午在文化宫排练，嗓子有点哑",
+      "created_at": "2026-11-04 02:27:13"
+    },
+    {
+      "id": 8,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "今天把智谱接进来了，意图路由能分清记录和查询",
+      "created_at": "2026-11-04 02:41:38"
+    },
+    {
+      "id": 12,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "调度器上线了，免费池优先",
+      "created_at": "2026-11-04 03:04:51"
+    },
+    {
+      "id": 41,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 09:26:10"
+    },
+    {
+      "id": 46,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 09:28:01"
+    },
+    {
+      "id": 52,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 09:31:35"
+    },
+    {
+      "id": 56,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 09:33:32"
+    },
+    {
+      "id": 59,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天天气不错，想吃点好的",
+      "created_at": "2026-11-04 09:33:43"
+    },
+    {
+      "id": 66,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 09:34:51"
+    },
+    {
+      "id": 81,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 10:49:08"
+    },
+    {
+      "id": 92,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "今天好累啊",
+      "created_at": "2026-11-04 12:54:04"
+    },
+    {
+      "id": 93,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "聊聊我学竹笛那段时间",
+      "created_at": "2026-11-04 12:59:48"
+    },
+    {
+      "id": 95,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "不对，我 1995 年阴历七月十六出生的",
+      "created_at": "2026-11-04 13:52:59"
+    },
+    {
+      "id": 96,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "额度模型里的图标，还是用原色吧，不要统一颜色了，用 logo 的原色",
+      "created_at": "2026-11-04 13:54:14"
+    },
+    {
+      "id": 156,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "我叫什么",
+      "created_at": "2026-11-05 01:58:30"
+    },
+    {
+      "id": 157,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "我叫什么名字",
+      "created_at": "2026-11-05 01:58:41"
+    },
+    {
+      "id": 158,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "我叫什么名字",
+      "created_at": "2026-11-05 01:58:56"
+    },
+    {
+      "id": 162,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "我的生日是什么",
+      "created_at": "2026-11-05 04:48:29"
+    },
+    {
+      "id": 163,
+      "role": "user",
+      "session_id": null,
+      "model_used": "glm-4-flash-250414",
+      "provider": "zhipu",
+      "content": "我今天的运势如何",
+      "created_at": "2026-11-05 04:49:02"
+    },
+    {
+      "id": 169,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": null,
+      "content": "我父亲是做什么的",
+      "created_at": "2026-11-05 06:30:40"
+    },
+    {
+      "id": 172,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "zhipu",
+      "content": "金色港湾在哪",
+      "created_at": "2026-11-05 06:31:24"
+    },
+    {
+      "id": 174,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "none",
+      "provider": "zhipu",
+      "content": "我哪一年大学毕业",
+      "created_at": "2026-11-05 06:31:30"
+    },
+    {
+      "id": 241,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "我和赵鑫在一起几年了？",
+      "created_at": "2026-11-09 09:34:42"
+    },
+    {
+      "id": 242,
+      "role": "user",
+      "session_id": null,
+      "model_used": "none",
+      "provider": null,
+      "content": "我和赵鑫在一起几年了？",
+      "created_at": "2026-11-09 09:34:51"
+    },
+    {
+      "id": 697,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "我父亲是做什么的",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 698,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "金色港湾在哪",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 699,
+      "role": "user",
+      "session_id": "default",
+      "model_used": "sync",
+      "provider": null,
+      "content": "我哪一年大学毕业",
+      "created_at": "2026-11-19 02:53:07"
+    },
+    {
+      "id": 911,
+      "role": "user",
+      "session_id": "Smwn77tcl27zx5m",
+      "model_used": "sync",
+      "provider": null,
+      "content": "今天青岛天气怎么样，未来的天气呢？详细说说",
+      "created_at": "2026-11-19 06:59:31"
+    },
+    {
+      "id": 945,
+      "role": "user",
+      "session_id": "acceptance-utf8",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "我什么时候去拍情侣照？",
+      "created_at": "2026-11-19 08:42:51"
+    },
+    {
+      "id": 947,
+      "role": "user",
+      "session_id": "acceptance-utf8",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "qoder 今天开始免费会员不能签到领积分了吗？",
+      "created_at": "2026-11-19 08:42:58"
+    },
+    {
+      "id": 949,
+      "role": "user",
+      "session_id": "acceptance-utf8",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "我什么时候去拍情侣照？",
+      "created_at": "2026-11-19 08:45:57"
+    },
+    {
+      "id": 951,
+      "role": "user",
+      "session_id": "acc-final",
+      "model_used": "none",
+      "provider": "api_chat",
+      "content": "qoder 今天开始免费会员不能签到领积分了吗？",
+      "created_at": "2026-11-19 08:48:30"
+    },
+    {
+      "id": 967,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "明天去拍情侣照",
+      "created_at": "2026-11-19 09:02:59"
+    },
+    {
+      "id": 974,
+      "role": "user",
+      "session_id": "Smw35ovil8ms3wa",
+      "model_used": "sync",
+      "provider": null,
+      "content": "明天去拍情侣照",
+      "created_at": "2026-11-19 09:03:03"
+    },
+    {
+      "id": 996,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "突然意识到，现在天黑的好早",
+      "created_at": "2026-11-19 09:19:01"
+    },
+    {
+      "id": 997,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "段奇闻应该算是我谈的第一个女朋友，初吻也是她，在初二的时候",
+      "created_at": "2026-11-19 09:19:01"
+    },
+    {
+      "id": 999,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "现在每天午饭后都吃两颗鱼油，一粒复合维生素，一粒D3（2000IU）",
+      "created_at": "2026-11-19 09:19:09"
+    },
+    {
+      "id": 1000,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "昨天小红书认识一个女的，开始聊骚，晚上就开始聊荤的了",
+      "created_at": "2026-11-19 09:19:09"
+    },
+    {
+      "id": 1001,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "爸妈应该是十二月底要来一趟青岛，要提前做准备",
+      "created_at": "2026-11-19 09:19:09"
+    },
+    {
+      "id": 1002,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "灵魂共鸣真的很重要",
+      "created_at": "2026-11-19 09:19:12"
+    },
+    {
+      "id": 1004,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "我是什么时间从卡巴离开的？",
+      "created_at": "2026-11-19 09:19:16"
+    },
+    {
+      "id": 1006,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "我今年的体检报告出来，应该怎么加入档案库，怎样分析？",
+      "created_at": "2026-11-19 09:19:20"
+    },
+    {
+      "id": 1008,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "created_at": "2026-11-19 09:19:52"
+    },
+    {
+      "id": 1010,
+      "role": "user",
+      "session_id": "real10",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "今天调试了一天lifeos，感觉有点疲惫。",
+      "created_at": "2026-11-19 09:20:03"
+    },
+    {
+      "id": 1011,
+      "role": "user",
+      "session_id": "real10v2",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "我是什么时间从卡巴离开的？",
+      "created_at": "2026-11-19 09:26:24"
+    },
+    {
+      "id": 1013,
+      "role": "user",
+      "session_id": "real10v2",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "我今年的体检报告出来，应该怎么加入档案库，怎样分析？",
+      "created_at": "2026-11-19 09:26:29"
+    },
+    {
+      "id": 1015,
+      "role": "user",
+      "session_id": "real10v2",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "created_at": "2026-11-19 09:26:32"
+    },
+    {
+      "id": 1023,
+      "role": "user",
+      "session_id": "real10v2",
+      "model_used": "none",
+      "provider": "mobile_chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "created_at": "2026-11-19 09:30:40"
+    }
+  ],
+  "inbox": [
+    {
+      "inbox_id": "INB-20261119093040-RXP2MI",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "received_at": "2026-11-19T09:30:40.319Z"
+    },
+    {
+      "inbox_id": "INB-20261119092851-7WDVDU",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "回看验收：今天去修了自行车，老板没收钱（验收测试可删）",
+      "received_at": "2026-11-19T09:28:51.065Z"
+    },
+    {
+      "inbox_id": "INB-20261119092828-1FVX7N",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "今天试一下新分类速度，验收测试可删",
+      "received_at": "2026-11-19T09:28:28.773Z"
+    },
+    {
+      "inbox_id": "INB-20261119092631-6NH0Y2",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "received_at": "2026-11-19T09:26:31.944Z"
+    },
+    {
+      "inbox_id": "INB-20261119092629-YWIFM8",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "我今年的体检报告出来，应该怎么加入档案库，怎样分析？",
+      "received_at": "2026-11-19T09:26:29.715Z"
+    },
+    {
+      "inbox_id": "INB-20261119092624-2D01C4",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "我是什么时间从卡巴离开的？",
+      "received_at": "2026-11-19T09:26:24.349Z"
+    },
+    {
+      "inbox_id": "INB-20261119092003-FRKSJ0",
+      "status": "organized",
+      "record_kind": "now",
+      "content": "今天调试了一天lifeos，感觉有点疲惫。",
+      "received_at": "2026-11-19T09:20:03.066Z"
+    },
+    {
+      "inbox_id": "INB-20261119091952-TXQ8YX",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "能不能结合我的体检报告，再和昨日的健康数据结合，给出一个结论？",
+      "received_at": "2026-11-19T09:19:52.923Z"
+    },
+    {
+      "inbox_id": "INB-20261119091920-EI6PXJ",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "我今年的体检报告出来，应该怎么加入档案库，怎样分析？",
+      "received_at": "2026-11-19T09:19:20.187Z"
+    },
+    {
+      "inbox_id": "INB-20261119091916-6OVDR1",
+      "status": "organized",
+      "record_kind": "chat",
+      "content": "我是什么时间从卡巴离开的？",
+      "received_at": "2026-11-19T09:19:16.702Z"
+    },
+    {
+      "inbox_id": "INB-20261119091912-NUCQBQ",
+      "status": "organized",
+      "record_kind": "idea",
+      "content": "灵魂共鸣真的很重要",
+      "received_at": "2026-11-19T09:19:12.217Z"
+    },
+    {
+      "inbox_id": "INB-20261119091909-6YPSAU",
+      "status": "awaiting_user",
+      "record_kind": "now",
+      "content": "爸妈应该是十二月底要来一趟青岛，要提前做准备",
+      "received_at": "2026-11-19T09:19:09.754Z"
+    },
+    {
+      "inbox_id": "INB-20261119091909-38PTTD",
+      "status": "organized",
+      "record_kind": "past",
+      "content": "昨天小红书认识一个女的，开始聊骚，晚上就开始聊荤的了",
+      "received_at": "2026-11-19T09:19:09.374Z"
+    },
+    {
+      "inbox_id": "INB-20261119091908-ODLAVA",
+      "status": "organized",
+      "record_kind": "now",
+      "content": "现在每天午饭后都吃两颗鱼油，一粒复合维生素，一粒D3（2000IU）",
+      "received_at": "2026-11-19T09:19:08.998Z"
+    },
+    {
+      "inbox_id": "INB-20261119091901-YM6P3B",
+      "status": "awaiting_user",
+      "record_kind": "past",
+      "content": "段奇闻应该算是我谈的第一个女朋友，初吻也是她，在初二的时候",
+      "received_at": "2026-11-19T09:19:01.507Z"
+    },
+    {
+      "inbox_id": "INB-20261119091901-MMIA9X",
+      "status": "organized",
+      "record_kind": "idea",
+      "content": "突然意识到，现在天黑的好早",
+      "received_at": "2026-11-19T09:19:01.085Z"
+    },
+    {
+      "inbox_id": "INB-20261119090922-4F7LUE",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "今天心情一般（验收测试可删）",
+      "received_at": "2026-11-19T09:09:22.756Z"
+    },
+    {
+      "inbox_id": "INB-20261119090922-C6SUPX",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "和徐锐换了 24 号的夜校值班（验收测试可删）",
+      "received_at": "2026-11-19T09:09:22.225Z"
+    },
+    {
+      "inbox_id": "INB-20261119090846-C6VHK1",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "今天去修了自行车（验收测试可删）",
+      "received_at": "2026-11-19T09:08:46.279Z"
+    },
+    {
+      "inbox_id": "INB-20261119090738-O6D6SA",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "received_at": "2026-11-19T09:07:38.209Z"
+    },
+    {
+      "inbox_id": "INB-20261119090259-H50FH4",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "明天去拍情侣照",
+      "received_at": "2026-11-19T09:02:59.865Z"
+    },
+    {
+      "inbox_id": "INB-20261119090033-G8EXYR",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "今天回看验收：记一条（验收测试可删）",
+      "received_at": "2026-11-19T09:00:33.670Z"
+    },
+    {
+      "inbox_id": "INB-20261119085807-K451J7",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "received_at": "2026-11-19T08:58:07.639Z"
+    },
+    {
+      "inbox_id": "INB-20261119085721-TRJTON",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "received_at": "2026-11-19T08:57:21.188Z"
+    },
+    {
+      "inbox_id": "INB-20261119085446-XMF862",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "【验收测试·可删】今天回看这个功能上线了",
+      "received_at": "2026-11-19T08:54:46.901Z"
+    },
+    {
+      "inbox_id": "INB-20261119084829-0R37WH",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "qoder 今天开始免费会员不能签到领积分了吗？",
+      "received_at": "2026-11-19T08:48:29.989Z"
+    },
+    {
+      "inbox_id": "INB-20261119084557-XKL06B",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "我什么时候去拍情侣照？",
+      "received_at": "2026-11-19T08:45:57.546Z"
+    },
+    {
+      "inbox_id": "INB-20261119084258-C2KHMT",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "qoder 今天开始免费会员不能签到领积分了吗？",
+      "received_at": "2026-11-19T08:42:58.261Z"
+    },
+    {
+      "inbox_id": "INB-20261119084251-AZLAEQ",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "我什么时候去拍情侣照？",
+      "received_at": "2026-11-19T08:42:51.169Z"
+    },
+    {
+      "inbox_id": "INB-20261119084248-Y54E8P",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "明天去拍情侣照，这是第二年拍摄（验收测试可删）",
+      "received_at": "2026-11-19T08:42:48.781Z"
+    },
+    {
+      "inbox_id": "INB-20261119084216-F2908B",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "�ҽ������ʲô����",
+      "received_at": "2026-11-19T08:42:16.792Z"
+    },
+    {
+      "inbox_id": "INB-20261119084213-1GQ1VI",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "��ɫ�ľ����������",
+      "received_at": "2026-11-19T08:42:13.093Z"
+    },
+    {
+      "inbox_id": "INB-20261119084133-79BJTE",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "��ʲôʱ��ȥ�������գ�",
+      "received_at": "2026-11-19T08:41:33.403Z"
+    },
+    {
+      "inbox_id": "INB-20261119084111-V6MGEL",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "��ʲôʱ��ȥ�������գ�",
+      "received_at": "2026-11-19T08:41:11.971Z"
+    },
+    {
+      "inbox_id": "INB-20261119084101-Y70HCV",
+      "status": "deleted",
+      "record_kind": "now",
+      "content": "����ȥ�������գ����ǵڶ������㣨���ղ��Կ�ɾ��",
+      "received_at": "2026-11-19T08:41:01.957Z"
+    },
+    {
+      "inbox_id": "INB-20261119083955-K65SSM",
+      "status": "deleted",
+      "record_kind": "chat",
+      "content": "����ȥ�������գ����ǵڶ������㣨���ղ��Կ�ɾ��",
+      "received_at": "2026-11-19T08:39:55.328Z"
+    },
+    {
+      "inbox_id": "INB-mwj1ls17-w2c8",
+      "status": "organized",
+      "record_kind": "idea",
+      "content": "不完美主义要运用到生活的方方面面",
+      "received_at": "2026-11-16T09:09:57.931Z"
+    },
+    {
+      "inbox_id": "INB-mwj1jfzc-a9m1",
+      "status": "organized",
+      "record_kind": "now",
+      "content": "截止到今天还没有喝",
+      "received_at": "2026-11-16T09:08:09.000Z"
+    },
+    {
+      "inbox_id": "INB-mwj1ij52-i6du",
+      "status": "organized",
+      "record_kind": "past",
+      "content": "我从 11 月 7 日后就没再抽过烟",
+      "received_at": "2026-11-16T09:07:26.438Z"
+    },
+    {
+      "inbox_id": "INB-mwizt47u-7hlu",
+      "status": "organized",
+      "record_kind": "now",
+      "content": "截止到今天还没有再喝酒",
+      "received_at": "2026-11-16T08:19:41.082Z"
+    },
+    {
+      "inbox_id": "INB-20261114144443-PLP4YM",
+      "status": "awaiting_user",
+      "record_kind": "idea",
+      "content": "你说世界上有鬼吗",
+      "received_at": "2026-11-14T14:44:43.599Z"
+    },
+    {
+      "inbox_id": "INB-20261114135156-BPA7YK",
+      "status": "organized",
+      "record_kind": "now",
+      "content": "今天心情不错",
+      "received_at": "2026-11-14T13:51:56.423Z"
+    },
+    {
+      "inbox_id": "INB-20261112143407-WMIFM7",
+      "status": "awaiting_user",
+      "record_kind": null,
+      "content": "今天把三员培育的市总报销材料提交到财务了",
+      "received_at": "2026-11-12T14:34:07.916Z"
+    },
+    {
+      "inbox_id": "INB-20261110142349-UDDVXD",
+      "status": "awaiting_user",
+      "record_kind": null,
+      "content": "11 月 7 日王齐铭演唱会，喝多了，难受的要死。再也不喝那么多酒了，那天抽了最后一支烟，到今天也没抽，准备戒烟了。",
+      "received_at": "2026-11-10T14:23:49.675Z"
+    },
+    {
+      "inbox_id": "INB-20261110122900-GWKXOT",
+      "status": "failed",
+      "record_kind": null,
+      "content": "今天职工夜校值班，和徐锐换的 24 号",
+      "received_at": "2026-11-10T12:29:00.931Z"
+    },
+    {
+      "inbox_id": "INB-20261110115038-BKHEE3",
+      "status": "awaiting_user",
+      "record_kind": null,
+      "content": "今天我做了 2026 年度的三员培育资金申请表文化宫签字工作",
+      "received_at": "2026-11-10T11:50:38.255Z"
+    }
+  ]
+}

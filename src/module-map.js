@@ -11,7 +11,7 @@ export const MODULE_MAP = [
     note: "数字 + 结论 + 一件值得调整的事；日报详情在同一张卡的折叠区，不再单设板块" },
   { id: "tfourSec", label: "一眼", place: "today", topic: "today-overview", primary: true,
     sources: ["home/four", "life/synthesis", "/m/api/glance"],
-    note: "U-049 信息中心：页面叫「今天」，这张卡叫「一眼」（不重名）。四层：今日天气 → 昨晚系统干了什么（成果+额度比例+一条建议）→ 要我确认/值得关注两句 → 昨晚的整理。四句砍到两句：我最近怎么样（天气+健康卡已覆盖）、它了解到什么（工程指标）已删" },
+    note: "U-050 信息中心：页面叫「今天」，这张卡叫「一眼」（不重名）。层次：今日天气 → 「额度」（整行可点开每日额度弹窗；先总量榨干百分比，再昨晚产出；那条长期没产出的建议搬进弹窗）→ 要我确认/值得关注两句 → 昨晚的整理。四句砍到两句：我最近怎么样（天气+健康卡已覆盖）、它了解到什么（工程指标）已删" },
   { id: "tsynSec", label: "综合", place: "today", topic: "synthesis", primary: false, sources: ["life/synthesis"],
     note: "U-048 并入 tfourSec（今天）作「昨晚的整理」子块，保留 id 供 home/four 第④问锚点；超过 2 天的不再显示（SYNTHESIS_FRESH_DAYS）" },
   { id: "trecSec", label: "记录", place: "today", topic: "records", primary: true, sources: ["today/summary", "note/save"], note: "对话里记的一句写进统一随手记 本地库/随手记/随手记.md；拍照归到随手记的内容也进同一份，不单设入口。U-046 妙想并入本卡底部作次级小注" },

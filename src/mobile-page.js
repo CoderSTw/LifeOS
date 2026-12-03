@@ -100,9 +100,9 @@ export const MOBILE_ICON = [
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
 
-// 2026-12-01 U-036：每日额度一级只留大数字和待处理，删长说明 + 修排版（上一版 2026-12-01T09:15:00Z）
+// 2026-12-03 U-050：「昨晚 + 额度」合并成可点击的「额度」块，建议搬进每日额度弹窗（上一版 2026-12-02T09:23:24Z）
 
-export const MOBILE_BUILD = "2026-12-02T09:23:24Z";
+export const MOBILE_BUILD = "2026-12-03T01:47:34Z";
 
 
 
@@ -1673,6 +1673,9 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 
 .dq-cap{font-size:var(--fs-12);color:var(--ink3)}
 
+/* U-050：一眼卡搬进来的那条提醒，淡黄底、一行小字，不做成新按钮 */
+.dq-glance-tip{margin-top:8px;padding:7px 10px;border-radius:var(--r-12);background:var(--st-wait-bg);font-size:var(--fs-12);color:var(--ink2);line-height:1.45}
+
 .dq-rank{display:inline-flex;flex:0 0 auto;width:18px;height:18px;align-items:center;justify-content:center;border-radius:var(--r-6);background:var(--group);color:var(--ink2);font-size:var(--fs-11);font-weight:600}
 
 .dq-rank.top{background:var(--blue);color:#fff}
@@ -2829,11 +2832,15 @@ button.tsec-h:active{opacity:.7}
 .syn-sub-h .tlabel{flex:1;min-width:0;font-size:var(--fs-11);color:var(--ink3);font-weight:600;letter-spacing:.04em}
 .syn-sub-h .tmeta{font-size:var(--fs-11);color:var(--ink3);font-variant-numeric:tabular-nums}
 
-/* U-049：一眼 —— 天气行 / 昨晚汇报行。标签固定宽度，两行的值左对齐 */
+/* 一眼 —— 天气行 / 额度行。标签固定宽度，值左对齐 */
 .tglance{display:flex;align-items:baseline;gap:9px;padding:5px 4px}
 .tglance-k{flex:0 0 auto;font-size:var(--fs-12);color:var(--ink3);font-weight:600;letter-spacing:.02em}
 .tglance-v{flex:1;min-width:0;font-size:var(--fs-13);color:var(--ink);line-height:1.45;overflow-wrap:anywhere}
-.tglance-tip{font-size:var(--fs-12);color:var(--ink3);line-height:1.45;padding:1px 4px 3px 4px}
+/* U-050：额度行整行可点，直接开每日额度弹窗 */
+.tglance-link{width:100%;border:0;background:none;text-align:left;font-family:inherit;color:inherit;border-radius:var(--r-12);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.tglance-link:active{opacity:.7}
+.tglance-pct{display:block;font-variant-numeric:tabular-nums}
+.tglance-out{display:block;font-size:var(--fs-12);color:var(--ink2);margin-top:2px}
 
 .tsyn-p{font-size:var(--fs-14);color:var(--ink);line-height:1.55;padding-left:12px;position:relative}
 
@@ -3699,16 +3706,18 @@ dialog.ev-dialog::backdrop{
 
       </div>
 
-      <!-- 昨晚系统干了什么：成果 + 额度比例，第二行给一条建议 -->
-      <div class="tglance" id="tglanceNight" hidden>
+      <!-- U-050：昨晚与额度合并成「额度」一块——先总量榨干百分比，再产出内容。
+           整行可点，直接开每日额度弹窗；那条建议搬进弹窗，不再占卡面。 -->
+      <button class="tglance tglance-link" id="tglanceQuota" type="button" hidden>
 
-        <span class="tglance-k">昨晚</span>
+        <span class="tglance-k">额度</span>
 
-        <span class="tglance-v" id="tglanceNightV"></span>
+        <span class="tglance-v">
+          <span class="tglance-pct" id="tglanceQuotaPct"></span>
+          <span class="tglance-out" id="tglanceQuotaOut"></span>
+        </span>
 
-      </div>
-
-      <div class="tglance-tip" id="tglanceTip" hidden></div>
+      </button>
 
       <div id="tfourList" class="tfour"></div>
 
@@ -4507,7 +4516,8 @@ dialog.ev-dialog::backdrop{
 
       <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次免费调用（今天）</span></div>
 
-
+      <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
+      <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
 
       <div class="dq-task-sec">
 
@@ -15821,15 +15831,19 @@ dialog.ev-dialog::backdrop{
 
   if (hAnalyzeBtn) hAnalyzeBtn.addEventListener('click', function () { analyzeHealth(); });
 
-  // ---------- 一眼（U-049）：今日天气 + 昨晚系统干了什么 ----------
+  // ---------- 一眼：今日天气 + 「额度」块（榨干比例 + 产出） ----------
 
   // 两块都是「有就说、没有就不显示」，绝不占位写「未知」。
   // 天气走外部 API，接口侧限时 900ms，慢就整行不出现。
+  // U-050：昨晚/额度合并成一块，顺序为「总量榨干百分比 → 产出内容」；
+  // 整行可点开每日额度弹窗；那条建议搬进弹窗，不再占卡面。
   function tLoadGlance() {
 
-    var rowW = $('tglanceWeather'), rowN = $('tglanceNight'), tipEl = $('tglanceTip');
+    var rowW = $('tglanceWeather'), rowQ = $('tglanceQuota');
 
-    if (!rowW && !rowN) return;
+    if (!rowW && !rowQ) return;
+
+    if (rowQ) rowQ.addEventListener('click', function () { openQuotaModal(); });
 
     api('/m/api/glance').then(function (d) {
 
@@ -15842,34 +15856,35 @@ dialog.ev-dialog::backdrop{
 
       else if (rowW) rowW.hidden = true;
 
-      // 昨晚：第一行成果，第二行额度比例 + 一条建议
-      var n = d.night, nv = $('tglanceNightV');
+      // 额度：第一行「54%（135/250），还剩 115 次」，第二行「访谈题 11 道 · 健康洞察 1 条」
+      var n = d.night, pctEl = $('tglanceQuotaPct'), outEl = $('tglanceQuotaOut'), tipEl = $('dqGlanceTip'), tipBox = $('dqGlanceTipBox');
 
-      if (!n || !nv) { if (rowN) rowN.hidden = true; return; }
+      // 建议跟着额度数据走：拿到就塞进弹窗，拿不到就把弹窗那块收起
+      if (tipEl && tipBox) {
 
-      var line1 = n.headline || '';
+        if (n && n.tip) { tipEl.textContent = n.tip; tipBox.hidden = false; }
 
-      if (!line1 && n.quota && n.quota.used > 0) line1 = n.quotaText || '';
-
-      if (!line1) { rowN.hidden = true; if (tipEl) tipEl.hidden = true; return; }
-
-      nv.textContent = line1;
-
-      rowN.hidden = false;
-
-      var line2 = [];
-
-      if (n.headline && n.quota && n.quota.used > 0 && n.quotaText) line2.push(n.quotaText);
-
-      if (n.tip) line2.push(n.tip);
-
-      if (tipEl) {
-
-        if (line2.length) { tipEl.textContent = line2.join(' · '); tipEl.hidden = false; }
-
-        else tipEl.hidden = true;
+        else tipBox.hidden = true;
 
       }
+
+      if (!n || !pctEl || !outEl) { if (rowQ) rowQ.hidden = true; return; }
+
+      var pct = (n.quota && n.quota.used > 0) ? (n.quotaText || '') : '';
+
+      var out = n.headline || '';
+
+      if (!pct && !out) { rowQ.hidden = true; return; }
+
+      pctEl.textContent = pct;
+
+      pctEl.hidden = !pct;
+
+      outEl.textContent = out;
+
+      outEl.hidden = !out;
+
+      rowQ.hidden = false;
 
     }).catch(function () { /* 拉不到就整块不显示，不占位 */ });
 

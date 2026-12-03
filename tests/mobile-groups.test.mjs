@@ -256,17 +256,44 @@ test("U-049：「一眼」信息中心——天气 + 昨晚汇报，四句砍到
   assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">四句话<\/span>/, "「四句话」这个名字要消失");
   assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">整理<\/span>/, "「整理」卡已解散");
 
-  // ② 今日天气行 + 昨晚汇报行都在卡内，且在四句之前
+  // ② 今日天气行 + 额度行都在卡内，且在四句之前
   assert.match(MOBILE_HTML, /class="tglance" id="tglanceWeather"/, "缺天气行");
-  assert.match(MOBILE_HTML, /class="tglance" id="tglanceNight"/, "缺昨晚汇报行");
-  assert.match(MOBILE_HTML, /id="tglanceTip"/, "缺建议行");
+  assert.match(MOBILE_HTML, /class="tglance tglance-link" id="tglanceQuota"/, "缺可点击的额度行");
   assert.ok(idx('id="tglanceWeather"') < idx('id="tfourList"'), "天气应在四句之前");
-  assert.ok(idx('id="tglanceNight"') < idx('id="tfourList"'), "昨晚汇报应在四句之前");
+  assert.ok(idx('id="tglanceQuota"') < idx('id="tfourList"'), "额度行应在四句之前");
   assert.match(MOBILE_HTML, /\.tglance\{/, "缺 tglance 样式");
   assert.match(MOBILE_HTML, /function tLoadGlance\(\)/, "缺 tLoadGlance");
   assert.match(MOBILE_HTML, /api\('\/m\/api\/glance'\)/, "应拉 /m/api/glance");
 
   // ③ 四句砍到两句在 home-four.test.mjs 里测（那段代码在 lifeos-kit.js，不在这份 HTML）
+});
+
+test("U-050：「额度」块——先榨干比例后产出，整行点开每日额度，建议搬进弹窗", () => {
+  const idx = (s) => MOBILE_HTML.indexOf(s);
+
+  // 旧的三行结构必须清干净
+  for (const s of ['id="tglanceNight"', 'id="tglanceNightV"', 'id="tglanceTip"', 'tglance-tip']) {
+    assert.ok(!MOBILE_HTML.includes(s), "旧结构仍残留：" + s);
+  }
+  assert.doesNotMatch(MOBILE_HTML, /<span class="tlabel">昨晚<\/span>/, "「昨晚」不再是卡上标签");
+
+  // 卡上只有「额度」一个标签，值里先百分比后产出
+  assert.match(MOBILE_HTML, /<span class="tglance-k">额度<\/span>/, "标签应叫「额度」");
+  assert.ok(idx('id="tglanceQuotaPct"') < idx('id="tglanceQuotaOut"'), "先榨干百分比，再产出内容");
+  assert.match(MOBILE_HTML, /\.tglance-pct\{[^}]*tabular-nums/, "百分比要等宽数字");
+
+  // 整行点击 → 打开现有每日额度弹窗
+  assert.match(MOBILE_HTML, /if \(rowQ\) rowQ\.addEventListener\('click', function \(\) \{ openQuotaModal\(\); \}\)/,
+    "点额度行应一步到位开每日额度弹窗");
+
+  // 建议搬进弹窗，拿不到就收起
+  const modal = quotaModalHtml();
+  assert.match(modal, /id="dqGlanceTipBox"/, "弹窗里缺建议容器");
+  assert.ok(idx('id="dqGlanceTipBox"') > idx('id="quotaModal"'), "建议容器应在弹窗内");
+  assert.ok(idx('id="dqGlanceTipBox"') < idx('class="dq-task-sec"'), "建议应在两张清单之前");
+  assert.match(MOBILE_HTML, /if \(n && n\.tip\) \{ tipEl\.textContent = n\.tip; tipBox\.hidden = false; \}/,
+    "建议拿到才显示，拿不到就收起");
+  assert.match(MOBILE_HTML, /else tipBox\.hidden = true;/, "没建议时整块收起");
 });
 
 test("U-048：综合并进信息中心，简报独立放最底", () => {

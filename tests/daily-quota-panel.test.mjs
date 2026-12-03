@@ -33,12 +33,13 @@ test("dailyOverview 必须返回 model_activity 且聚合自真实台账", async
   assert.match(src, /tasksForModel/, "岗位反查必须被 dailyOverview 使用");
 });
 
-test("手机端岗位牌：三段信息齐全 + 旧 dailyDrain 双 id 已修复", () => {
+test("U-054：岗位牌已并入逐模型额度页，旧 dailyDrain 双 id 仍不许复发", () => {
   const src = fs.readFileSync(new URL("../src/mobile-page.js", import.meta.url), "utf8");
-  assert.match(src, /id="dailyDuty"/, "必须有模型岗位牌主块");
-  assert.match(src, /d\.model_activity/, "岗位牌必须渲染 model_activity");
-  assert.match(src, /岗位：/, "岗位牌必须显示计划干什么");
-  assert.match(src, /今天 ' \+ m\.calls/, "岗位牌必须显示今天调用次数");
+  // 岗位牌原块已删——同题材由「额度」页的逐模型列表承担，避免同一份数据说两遍
+  assert.doesNotMatch(src, /id="dailyDuty"/, "岗位牌主块应删除，别复活");
+  assert.doesNotMatch(src, /d\.model_activity/, "岗位牌渲染代码应一并清掉");
+  assert.match(src, /id="dqCappedList"/, "逐模型额度页必须存在");
+  assert.match(src, /today_calls_by_model/, "逐模型调用次数来自北京日的真实台账");
   // 修复检查：同一 id 不允许出现两次（曾导致夜间体检建议永远渲染不出来）
   const ids = [...src.matchAll(/id="(daily[A-Za-z]+)"/g)].map((m) => m[1]);
   const dup = ids.filter((x, i) => ids.indexOf(x) !== i);

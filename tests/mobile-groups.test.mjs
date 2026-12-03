@@ -36,11 +36,12 @@ test("「每日额度」入口已移出设置，容器都在弹窗里", () => {
   assert.doesNotMatch(html, /id="quotaList"|id="costBox"/);
   const modal = quotaModalHtml();
   ["dailyJobs", "dailyDrainStages", "dqDoneN", "dqPendingN", "dailyModels", "dailyIntent", "dailyInsights", "dailyRun",
-    "dailyDuty", "dailyDrainOrder", "dailyFindings", "dailyDrain", "quotaClose", "dqCappedList", "dqUncappedList"]
+    "dailyDrainOrder", "dailyFindings", "dailyDrain", "quotaClose", "dqCappedList", "dqUncappedList"]
     .forEach((id) => assert.ok(modal.includes('id="' + id + '"'), "弹窗缺少容器 " + id));
+  assert.doesNotMatch(modal, /id="dailyDuty"/, "U-054：岗位牌已删，别复活");
 });
 
-test("U-038：额度弹窗第一屏是两张清单，诊断按三页签分组", () => {
+test("U-038 / U-054：额度弹窗第一屏是两张清单，诊断按两页签分组", () => {
   const modal = quotaModalHtml();
   assert.match(MOBILE_HTML, /\.quota-modal \.modal-card\{max-height:85vh\}/, "弹窗高度要够，不能挤在 70vh");
   assert.match(MOBILE_HTML, /#quotaModal \.krow\{/, "U-036 的排版修正必须跟着容器搬进弹窗");
@@ -53,9 +54,20 @@ test("U-038：额度弹窗第一屏是两张清单，诊断按三页签分组", 
   assert.match(first, /榨干额度待执行/);
   assert.ok(first.indexOf('id="dailyJobs"') < first.indexOf('id="dailyDrainStages"'), "先已执行再待执行");
   assert.ok(!first.includes("调度细节"), "大数字和页签之间不该再有折叠块");
-  for (const pane of ["jobs", "models", "quota"]) {
+  // U-054：四个页签砍到两个——额度（默认）+ 明细
+  for (const pane of ["limits", "detail"]) {
     assert.match(modal, new RegExp('data-pane="' + pane + '"'), "缺少页签面板 " + pane);
   }
+  for (const pane of ["jobs", "models", "quota"]) {
+    assert.doesNotMatch(modal, new RegExp('data-pane="' + pane + '"'), "旧页签面板 " + pane + " 应删除");
+  }
+  // 默认页签是「额度」，且不再 hidden
+  assert.match(modal, /aria-selected="true" data-tab="limits"/, "额度应是默认页签");
+  assert.match(modal, /<div class="dq-pane" data-pane="limits">/, "额度页默认显示，不该 hidden");
+  // 调试开关收进默认收起的高级折叠区
+  assert.match(modal, /<details class="dq-advanced">/, "缺高级折叠区");
+  assert.ok(modal.indexOf('id="dailyModels"') > modal.indexOf('class="dq-advanced"'), "模型顺序应在高级折叠区内");
+  assert.ok(modal.indexOf('id="dailyRun"') > modal.indexOf('class="dq-advanced"'), "跑一轮按钮应在高级折叠区内");
   // 旧解释句一行都不许留
   for (const s of ["dqHeroNote", "dailySummary", "走的都是免费额度", "都检查过了，没有新活", "等你确认才转正"]) {
     assert.ok(!modal.includes(s), "解释性文字仍残留：" + s);

@@ -100,9 +100,9 @@ export const MOBILE_ICON = [
 
 // 构建号：页面自愈用。改了它，手机上残留的旧页面下次打开会自动换新。
 
-// 2026-12-03 U-055：修横屏弹窗导致今天列错位——模糊从 #app 的 filter 改到遮罩的 backdrop-filter（上一版 2026-12-03T02:49:38Z）
+// 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T02:57:38Z";
+export const MOBILE_BUILD = "2026-12-03T03:14:44Z";
 
 
 
@@ -1692,6 +1692,13 @@ pre.modal-body,#resBody{white-space:pre-wrap}
 .dq-limit-num{flex:0 0 auto;font-size:var(--fs-12);color:var(--ink2);font-variant-numeric:tabular-nums;text-align:right}
 .dq-limit-pool{display:flex;align-items:baseline;gap:8px;margin:4px 0 6px;padding:7px 10px;border-radius:var(--r-12);background:var(--group)}
 .dq-limit-pool .dq-limit-name{font-weight:600}
+
+/* U-054：调试开关收进默认收起的高级折叠区，避免误触「跑一轮」 */
+.dq-advanced{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
+.dq-adv-h{list-style:none;cursor:pointer;padding:8px 0;font-size:var(--fs-12);color:var(--ink3);font-weight:600}
+.dq-adv-h::-webkit-details-marker{display:none}
+.dq-adv-h::marker{content:""}
+.dq-advanced[open] .dq-adv-h{color:var(--ink2)}
 
 .dq-rank{display:inline-flex;flex:0 0 auto;width:18px;height:18px;align-items:center;justify-content:center;border-radius:var(--r-6);background:var(--group);color:var(--ink2);font-size:var(--fs-11);font-weight:600}
 
@@ -4544,7 +4551,7 @@ dialog.ev-dialog::backdrop{
 
     <div class="modal-body">
 
-      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次免费调用（今天）</span></div>
+      <div class="dq-hero"><span class="dq-big" id="dqBig">—</span><span class="dq-cap" id="dqCap">次调用（今天 · 北京时间）</span></div>
 
       <!-- U-050：一眼卡里那条「补缺口已 N 天没产出」搬进来，打开弹窗就能看见 -->
       <div class="dq-glance-tip" id="dqGlanceTipBox" hidden><span id="dqGlanceTip"></span></div>
@@ -4573,61 +4580,55 @@ dialog.ev-dialog::backdrop{
 
 
 
+      <!-- U-054：四个页签合并成两个——「额度」看各模型剩多少（默认），「明细」看任务和诊断。
+           原「模型」页的调试开关搬进明细页底部的「高级」折叠区。 -->
       <div class="dq-tabs" role="tablist">
 
-        <button class="dq-tab on" type="button" role="tab" aria-selected="true" data-tab="jobs">任务</button>
+        <button class="dq-tab on" type="button" role="tab" aria-selected="true" data-tab="limits">额度</button>
 
-        <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="models">模型</button>
-
-        <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="quota">额度</button>
-
-        <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="limits">模型额度</button>
+        <button class="dq-tab" type="button" role="tab" aria-selected="false" data-tab="detail">明细</button>
 
       </div>
 
 
 
-      <div class="dq-pane" data-pane="jobs">
+      <!-- U-054：默认页「额度」——逐模型额度，每个模型一行；共享池单独一行 -->
+      <div class="dq-pane" data-pane="limits">
+
+        <div class="dq-block"><div class="dq-h">有日额度</div><div id="dqCappedList"></div></div>
+
+        <div class="dq-block"><div class="dq-h">不限额 / 无公开日额度</div><div id="dqUncappedList"></div></div>
+
+      </div>
+
+      <!-- U-054：「明细」页——任务产出 + 诊断；调试开关压进底部「高级」折叠区 -->
+      <div class="dq-pane" data-pane="detail" hidden>
 
         <div class="dq-block"><div class="dq-h">夜间产出</div><div id="dailyFindings"></div></div>
 
         <div class="dq-block"><div class="dq-h">最近洞察</div><div id="dailyInsights"></div></div>
 
-      </div>
-
-      <div class="dq-pane" data-pane="models" hidden>
-
-        <div class="dq-block"><div class="dq-h">模型岗位牌</div><div id="dailyDuty"></div></div>
-
-        <div class="dq-block"><div class="dq-h">回答时的模型顺序</div><div id="dailyModels"></div></div>
-
-        <div class="dq-block"><div class="dq-h">后台批量顺序</div><div id="dailyDrainOrder"></div></div>
-
-        <div class="dq-block">
-
-          <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮</button>
-
-          <span id="dailyRunStatus" class="subtle"></span>
-
-        </div>
-
-      </div>
-
-      <div class="dq-pane" data-pane="quota" hidden>
-
         <div class="dq-block"><div class="dq-h">额度进度</div><div id="dailyDrain" class="subtle"></div></div>
 
         <div class="dq-block"><div class="dq-h">意图复核</div><div id="dailyIntent"></div></div>
 
-      </div>
+        <details class="dq-advanced">
 
-      <!-- U-052：逐模型额度——每个模型一行，有额度的报剩余、不限额的只报已调用；
-           Workers AI / Radeon 是多模型共用一个池，池子状态单独一行，不挂到单个模型上 -->
-      <div class="dq-pane" data-pane="limits" hidden>
+          <summary class="dq-adv-h">高级 · 调模型顺序与手动跑批</summary>
 
-        <div class="dq-block"><div class="dq-h">有日额度</div><div id="dqCappedList"></div></div>
+          <div class="dq-block"><div class="dq-h">回答时的模型顺序</div><div id="dailyModels"></div></div>
 
-        <div class="dq-block"><div class="dq-h">不限额 / 无公开日额度</div><div id="dqUncappedList"></div></div>
+          <div class="dq-block"><div class="dq-h">后台批量顺序</div><div id="dailyDrainOrder"></div></div>
+
+          <div class="dq-block">
+
+            <button id="dailyRun" class="mini-btn on" type="button">用免费额度跑一轮</button>
+
+            <span id="dailyRunStatus" class="subtle"></span>
+
+          </div>
+
+        </details>
 
       </div>
 
@@ -12294,90 +12295,6 @@ dialog.ev-dialog::backdrop{
 
       }
 
-      // 主区一：模型岗位牌——每行一个模型，三段信息：
-
-      //   今天干了什么（lifeos_ai_usage 真实台账，按任务聚合）
-
-      //   计划干什么（TASK_ROUTES 岗位表，首选/兜底分开）
-
-      //   还剩多少（额度池状态或"客户端管理"）
-
-      // Owner 2026-11-21 原话：「每个模型都干了些什么，准备干些什么，以及剩余的额度情况」。
-
-      var duty = $('dailyDuty');
-
-      if (duty) {
-
-        duty.textContent = '';
-
-        var taskCn = { chat:'问答/前台', ms_quota_drain:'夜间榨额度', classify:'意图分类', classify_vote:'分类复核票', narrative_extract:'叙事抽取(人物/事件)', extract:'事实抽取', extract_short:'短抽取', keywords:'关键词', qa:'档案问答', json:'结构化', polish:'润色', rewrite:'改写', rewrite_long:'长改写', digest:'短摘要', batch_rewrite:'批量改写', long_form:'长文', reasoning:'推理', probe:'探针', title:'标题', audit:'候选预检', light:'轻任务', deep:'重任务', ai_deep:'AI深任务', batch_summary:'批量摘要' };
-
-        var act = d.model_activity || [];
-
-        var order = d.model_order || [];
-
-        var orderKeys = {}; order.forEach(function (m) { orderKeys[m.key] = m; });
-
-        var merged = {}; var seq = [];
-
-        act.forEach(function (a) { if (orderKeys[a.key] || String(a.key).indexOf(':') < 0) { merged[a.key] = Object.assign({ quota: orderKeys[a.key] || null }, a); } else { merged['x:' + a.key] = Object.assign({ quota: null }, a); } seq.push(0); });
-
-        order.forEach(function (m) { if (!merged[m.key]) merged[m.key] = { key: m.key, display: m.display, calls: 0, ok: 0, tasks: [], planned_primary: (m.tasks_planned && m.tasks_planned.primary) || [], planned_backup: [], quota: m }; });
-
-        var rowsA = Object.keys(merged).map(function (k) { return merged[k]; });
-
-        // 排法：先按今天调用量降序（干过活的都在前），没干活的按前台顺序排后
-
-        rowsA.sort(function (a, b) { return (b.calls - a.calls) || (String(a.key) < String(b.key) ? -1 : 1); });
-
-        if (!rowsA.length) duty.appendChild(el('p', 'quiet', '今天还没有模型调用记录。'));
-
-        rowsA.forEach(function (m) {
-
-          var wrap = el('div', 'duty-card');
-
-          var head = el('div', 'krow');
-
-          var q = m.quota || {};
-
-          var cooling = !!q.cooling_until;
-
-          head.appendChild(el('span', 'dot ' + (cooling ? 'warn' : q.state === 'exhausted' ? 'bad' : q.state === 'unconfigured' ? 'pending' : q.state === 'limited' ? 'warn' : m.calls ? 'ok' : 'pending')));
-
-          head.appendChild(el('span', 'kmain', (m.display || q.display || m.key) + (m.calls ? ('　今天 ' + m.calls + ' 次（成 ' + m.ok + '）') : '　今天没调用')));
-
-          var left = '';
-
-          if (q.limit != null) left = '剩 ' + Math.max(0, (Number(q.limit) - Number(q.used || 0))) + '/' + q.limit + ' ' + (q.limit_unit || '次') + (q.reset_text ? ' · ' + q.reset_text : '');
-
-          else if (q.state_text) left = q.state_text;
-
-          head.appendChild(el('span', 'knum', left));
-
-          wrap.appendChild(head);
-
-          var did = (m.tasks || []).slice(0, 4).map(function (t) { return (taskCn[t.task] || t.task) + '×' + t.calls; }).join('　');
-
-          if (did) wrap.appendChild(el('div', 'quiet', '干了：' + did));
-
-          var pp = (m.planned_primary || []).map(function (x) { return taskCn[x] || x; });
-
-          var pbk = (m.planned_backup || []).map(function (x) { return taskCn[x] || x; });
-
-          if (pp.length || pbk.length) {
-
-            wrap.appendChild(el('div', 'quiet', '岗位：' + (pp.length ? ('主『' + pp.join('、') + '』') : '无主岗') + (pbk.length ? (' · 兜底 ' + pbk.join('、')) : '')));
-
-          }
-
-          if (cooling) wrap.appendChild(el('div', 'quiet', '⚠ ' + (q.state_text || '冷却中')));
-
-          duty.appendChild(wrap);
-
-        });
-
-      }
-
       // 调度细节里的模型调用顺序（编号 + 状态 + 名称 + 额度剩余）。
 
       function moveModel(key, dir) {
@@ -12889,7 +12806,7 @@ dialog.ev-dialog::backdrop{
 
     else if (m.quota_kind === 'usage' && m.limit) bits.push(m.used + '/' + m.limit + ' points');
 
-    else bits.push('已用 ' + m.used + ' 次');
+    else bits.push('已调用 ' + m.used + ' 次');
 
     if (m.quota_kind === 'calls' || m.quota_kind === 'neurons') {
 

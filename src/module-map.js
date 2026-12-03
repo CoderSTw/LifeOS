@@ -36,7 +36,7 @@ export const MODULE_MAP = [
   { id: "logEntry", label: "升级记录", place: "settings", topic: "changelog", primary: true, sources: ["changelog"],
     note: "进入型条目；原来只藏在「使用说明」弹窗标题栏里，U-032 独立成设置第一屏的一行，未读红点走 meta 最新日期、不联网" },
   { id: "quotaModal", label: "每日额度弹窗", place: "today", topic: "quota", primary: true, sources: ["quota", "cost"],
-    note: "U-052：入口从设置 quotaEntry 移到一眼卡「额度」行（整行可点弹窗）；逐模型额度在「模型额度」页签，共享池单独成行" },
+    note: "U-052 / U-054：入口从设置 quotaEntry 移到一眼卡「额度」行（整行可点弹窗）；弹窗只留额度（默认，逐模型+共享池）/ 明细两页，调试开关收进「高级」折叠区" },
   { id: "archiveFold", label: "档案库", place: "settings", topic: "archive", primary: true, sources: ["tree"] },
   { id: "fileInput", label: "文件", place: "composer", topic: "ingest", primary: true, sources: ["intake/create"], note: "＋菜单三项之一：只收 md/txt/csv/json/log，输入样式可选但最终统一转 md；规则先判分类，判不出立即调免费模型；先落手机上传/待确认，手动确认细分后才进对应 md。原设置板块 uploadFold 已退役" },
   { id: "cameraInput", label: "相机", place: "composer", topic: "camera", primary: true, sources: ["intake/analyze", "intake/create"], note: "＋菜单三项之一：capture=environment，一次一张；照片统一走云端视觉识别文字或饭菜热量，原图只在浏览器内存里暂存到确认归档后清除，不写 D1/KV/R2" },

@@ -1356,6 +1356,7 @@ export async function dailyOverview(env, opts = {}) {
         used: q.used ?? null, limit: q.limit ?? null, limit_unit: q.limit_unit || "次",
         // U-062④：明细行要按额度页口径讲人话（次 / neurons 折算 / $），得拿到单位。
         used_unit: q.used_unit || "次", quota_kind: q.quota_kind || "", window_calls: q.window_calls ?? null,
+        shared_group: q.shared_group || null,
         official_remaining: q.official_remaining ?? null,
         used_source: q.used_source || "ledger",
         state_text: isLocal ? "末位" : (q.state_text || "")

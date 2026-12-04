@@ -28,8 +28,8 @@ function fakeEnv({ jobRows = [], lastOk = [] } = {}) {
         const step = {
           bind() { return step; },
           async all() {
-            if (/MAX\(day\) AS last_ok/.test(sql)) return { results: lastOk };
-            if (/FROM lifeos_daily_job WHERE day=\?1/.test(sql)) return { results: jobRows };
+            if (/last_ok_day AS last_ok/.test(sql)) return { results: lastOk };
+            if (/FROM lifeos_job_state WHERE day=\?1/.test(sql)) return { results: jobRows };
             return { results: [] };
           },
           async first() { return null; },

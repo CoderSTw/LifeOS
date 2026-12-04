@@ -52,8 +52,8 @@ function dayDiff(from, to) {
 }
 
 // 夜里那批活：按 job 汇总当天所有 run。
-// 注意 lifeos_daily_job 每 10 分钟一轮，同一个 job 一天会有上百条 skipped，
-// 所以必须 SUM 聚合，不能取任意一条。
+// 2026-12-04 起 skipped 不再写流水，只在汇总表计数（以前每 10 分钟一轮、一天上百条 skipped）。
+// 汇总表每 job 一行，字段已是当日 SUM 聚合结果。
 //
 // 2026-12-03 U-064：这张表每天新增一千多行，以前每次打开首页都把全表 GROUP BY 一遍
 // 找「上次成功是哪天」，越用越慢。现在按天存快照，6 小时算一次。
@@ -72,11 +72,9 @@ async function nightReportUncached(env, d) {
   let rows = [];
   try {
     const r = await env.DB.prepare(
-      "SELECT job, " +
-      "SUM(CASE WHEN status IN ('ok','partial','done') THEN 1 ELSE 0 END) AS ok_runs, " +
-      "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skip_runs, " +
-      "SUM(COALESCE(calls,0)) AS calls, SUM(COALESCE(rows_written,0)) AS rows " +
-      "FROM lifeos_daily_job WHERE day=?1 GROUP BY job"
+      // 0062：读每个任务一行的汇总表，不再扫两万行 lifeos_daily_job。
+      "SELECT job, ok_plus_done AS ok_runs, skipped AS skip_runs, " +
+      "calls, rows_written AS rows FROM lifeos_job_state WHERE day=?1"
     ).bind(d).all();
     rows = (r && r.results) || [];
   } catch { return { ok: false, day: d }; }
@@ -102,13 +100,14 @@ async function nightReportUncached(env, d) {
   };
 
   // 建议：找出「最久没干成活」的那件，只给一条。
-  // 只看最近 60 天：再久也不会改变「该提醒」这个结论，但能把扫描行数封住。
+  // 只看最近 60 天：再久也不会改变「该提醒」这个结论。
+  // 0062：last_ok_day 由汇总表维护，读 14 行，不再全表扫。
   let tip = "";
   try {
     const since = new Date(Date.parse(d + "T00:00:00Z") - 60 * 86400000).toISOString().slice(0, 10);
     const r = await env.DB.prepare(
-      "SELECT job, MAX(day) AS last_ok FROM lifeos_daily_job " +
-      "WHERE status IN ('ok','partial','done') AND day >= ?1 GROUP BY job"
+      "SELECT job, last_ok_day AS last_ok FROM lifeos_job_state " +
+      "WHERE last_ok_day >= ?1"
     ).bind(since).all();
     let worst = null;
     for (const x of (r && r.results) || []) {

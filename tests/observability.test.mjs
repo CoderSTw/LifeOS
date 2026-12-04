@@ -45,7 +45,7 @@ const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
 t("健康态：一切正常时 healthy=true、alerts 空", async () => {
   const env = fakeEnv({
     "FROM lifeos_cron_run": [{ runs: 120, fails: 1, last_at: isoAgo(HOUR) }],
-    "FROM lifeos_daily_job WHERE day >=": [],
+    "FROM lifeos_job_state WHERE last1='error'": [],
     "FROM lifeos_backup_heartbeat": [{ backup_id: "x", ok: 1, finished_at: isoAgo(5 * HOUR).replace("T", " ").slice(0, 19) }],
     "confirm_cards WHERE status='pending'": [{ c: 4, p: 2, g: 6 }],
     "fails FROM lifeos_ai_usage WHERE ts": [{ total: 40, fails: 2 }],
@@ -62,13 +62,10 @@ t("健康态：一切正常时 healthy=true、alerts 空", async () => {
 });
 
 t("阈值1：同一任务连续 3 次 error → job_streak_fail", async () => {
-  const mk = (sts) => sts.map((s, i) => ({ job: "insights", status: s, started_at: isoAgo((i + 1) * HOUR) }));
   const env = fakeEnv({
     "FROM lifeos_cron_run": [{ runs: 10, fails: 0, last_at: null }],
-    "FROM lifeos_daily_job WHERE day >=": [
-      ...mk(["error", "error", "error"]),
-      { job: "gaps", status: "ok", started_at: isoAgo(2 * HOUR) }, { job: "gaps", status: "error", started_at: isoAgo(3 * HOUR) }, { job: "gaps", status: "ok", started_at: isoAgo(4 * HOUR) }
-    ],
+    // 0062：汇总表 last1/2/3 直接给出最近三次非 skipped 执行；SQL 只返回命中的任务。
+    "FROM lifeos_job_state WHERE last1='error'": [{ job: "insights" }],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(1 * HOUR).replace("T", " ").slice(0, 19) }],
     "confirm_cards WHERE status='pending'": [{ c: 1, p: 1, g: 1 }],
     "fails FROM lifeos_ai_usage WHERE ts": [{ total: 5, fails: 0 }],
@@ -86,7 +83,7 @@ t("阈值1：同一任务连续 3 次 error → job_streak_fail", async () => {
 t("阈值2：备份 30h 前成功 → backup_stale；从未上报 → no_heartbeat 不报警", async () => {
   const base = {
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
-    "FROM lifeos_daily_job WHERE day >=": [],
+    "FROM lifeos_job_state WHERE last1='error'": [],
     "confirm_cards WHERE status='pending'": [{ c: 0, p: 0, g: 0 }],
     "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": [],
@@ -104,7 +101,7 @@ t("阈值2：备份 30h 前成功 → backup_stale；从未上报 → no_heartbe
 t("阈值3：积压 prev=10 → 今天 20 涨超 50% 且差≥5 报；14 不报（prev 来自 KV 轮转）", async () => {
   const base = {
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
-    "FROM lifeos_daily_job WHERE day >=": [],
+    "FROM lifeos_job_state WHERE last1='error'": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
     "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": [],
@@ -129,7 +126,7 @@ t("阈值3：积压 prev=10 → 今天 20 涨超 50% 且差≥5 报；14 不报�
 t("阈值4：AI 失败率 40% 且样本≥10 → ai_fail_rate；样本 5 次不报", async () => {
   const base = {
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
-    "FROM lifeos_daily_job WHERE day >=": [],
+    "FROM lifeos_job_state WHERE last1='error'": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
     "FROM lifeos_data_source": [],
     "approx_bytes": [{ approx_bytes: 1 }],
@@ -145,7 +142,7 @@ t("阈值5：3 个源 failing → sync_outage", async () => {
   const srcs = [1, 2, 3].map((i) => ({ source_id: "s" + i, last_status: "failing", last_sync_at: isoAgo(HOUR).replace("T", " ").slice(0, 19), fail_streak: 3 }));
   const env = fakeEnv({
     "FROM lifeos_cron_run": [{ runs: 1, fails: 0, last_at: null }],
-    "FROM lifeos_daily_job WHERE day >=": [],
+    "FROM lifeos_job_state WHERE last1='error'": [],
     "FROM lifeos_backup_heartbeat": [{ ok: 1, finished_at: isoAgo(HOUR).replace("T", " ").slice(0, 19) }],
     "fails FROM lifeos_ai_usage WHERE ts": [{ total: 0, fails: 0 }],
     "FROM lifeos_data_source": srcs,

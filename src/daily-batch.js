@@ -1121,10 +1121,29 @@ export async function runDailyBatch(env, opts = {}) {
     }
     const job_id = newId();
     try {
-      await env.DB.prepare(
-        "INSERT INTO lifeos_daily_job (job_id, day, job, status, calls, rows_written, detail, error, started_at, finished_at, created_at) " +
-        "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)"
-      ).bind(job_id, day, j.name, row.status, calls, row.rows || 0, row.detail || "", row.error || null, started, nowIso()).run();
+      if (row.status === "skipped") {
+        // 2026-12-04 P2：skipped 占流水 88%（实测 22,415 / 25,360 行）。
+        // 它没有任何明细价值（calls=0、rows=0、detail 空），只需要计数。
+        // 以前每 10 分钟给 14 个任务各插一行；现在只把汇总表那一行 +1，
+        // 流水表里只留真正执行过的记录，顺带让「连续失败」告警不再被 skipped 淹没。
+        await env.DB.prepare(
+          "INSERT INTO lifeos_job_state " +
+          "(job, day, last_status, last_started, last1, last2, last3, last_ok_day, " +
+          " runs, skipped, ok_runs, ok_plus_done, errors, calls, rows_written, updated_at) " +
+          "VALUES (?1,?2,'skipped','','','','','',1,1,0,0,0,0,0,?3) " +
+          "ON CONFLICT(job) DO UPDATE SET " +
+          "day = CASE WHEN lifeos_job_state.day = ?2 THEN lifeos_job_state.day ELSE ?2 END, " +
+          "last_status = 'skipped', " +
+          "runs = CASE WHEN lifeos_job_state.day = ?2 THEN lifeos_job_state.runs + 1 ELSE 1 END, " +
+          "skipped = CASE WHEN lifeos_job_state.day = ?2 THEN lifeos_job_state.skipped + 1 ELSE 1 END, " +
+          "updated_at = ?3"
+        ).bind(j.name, day, nowIso()).run();
+      } else {
+        await env.DB.prepare(
+          "INSERT INTO lifeos_daily_job (job_id, day, job, status, calls, rows_written, detail, error, started_at, finished_at, created_at) " +
+          "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)"
+        ).bind(job_id, day, j.name, row.status, calls, row.rows || 0, row.detail || "", row.error || null, started, nowIso()).run();
+      }
     } catch (e) {
       row.error = (row.error ? row.error + "; " : "") + "write_job:" + String(e).slice(0, 120);
     }
@@ -1222,16 +1241,17 @@ async function dailyOverviewUncached(env, now, day) {
   // 全天汇总必须走 SQL 聚合，不能用上面的 LIMIT 40：今天跑几百行时最近 40 行恰好全是
   // skipped，会把 calls 误报成 0（2026-11-17 实测 528 行、最近 40 行全 skip 的坑）。
   const dayAgg = await env.DB.prepare(
-    "SELECT COUNT(*) AS runs, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(rows_written),0) AS rows, " +
-    "SUM(CASE WHEN status='ok' OR status='partial' THEN 1 ELSE 0 END) AS ok_runs, " +
-    "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped_runs FROM lifeos_daily_job WHERE day=?1"
+    // 0062：从每任务一行的汇总表求和，不再扫当天上千行流水。
+    "SELECT SUM(runs) AS runs, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(rows_written),0) AS rows, " +
+    "COALESCE(SUM(ok_runs),0) AS ok_runs, COALESCE(SUM(skipped),0) AS skipped_runs " +
+    "FROM lifeos_job_state WHERE day=?1"
   ).bind(day).first().catch(() => null);
   // 每个 job 今天的战绩（去重汇总），给看板「昨天/今天榨额度都干了什么」用。
   const jobSummary = await env.DB.prepare(
-    "SELECT job, COUNT(*) AS runs, SUM(CASE WHEN status='ok' OR status='partial' THEN 1 ELSE 0 END) AS ok_runs, " +
-    "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped_runs, " +
-    "COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(rows_written),0) AS rows " +
-    "FROM lifeos_daily_job WHERE day=?1 GROUP BY job ORDER BY calls DESC"
+    // 0062：同上，读汇总表；字段语义与原来逐行聚合完全一致。
+    "SELECT job, runs, ok_runs, skipped AS skipped_runs, " +
+    "COALESCE(calls,0) AS calls, COALESCE(rows_written,0) AS rows " +
+    "FROM lifeos_job_state WHERE day=?1 ORDER BY calls DESC"
   ).bind(day).all().then((r) => (r && r.results) || []).catch(() => []);
 
   const insights = {};

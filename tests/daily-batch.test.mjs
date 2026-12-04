@@ -16,7 +16,7 @@ function fakeEnv() {
     async all() { return { results: [] }; },
     async first() { return null; },
     async run() {
-      if (/INSERT INTO lifeos_daily_job/.test(sql)) inserted.push({ sql, binds: binds || [] });
+      if (/INSERT INTO lifeos_daily_job|INSERT INTO lifeos_job_state/.test(sql)) inserted.push({ sql, binds: binds || [] });
       return { success: true, meta: { changes: 1, last_row_id: inserted.length } };
     }
   });
@@ -33,7 +33,7 @@ function fakeEnv() {
   };
 }
 
-await t("runDailyBatch 每个 job 都落一行 lifeos_daily_job，且不抛错", async () => {
+await t("runDailyBatch 每个 job 都落一行台账（执行落流水，skipped 只落汇总），且不抛错", async () => {
   const env = fakeEnv();
   // 这条测的是「每个 job 都要有台账行」，不是预算本身，所以把子请求上限放开。
   // 真实上限见下面两条：一次请求 40 条子请求左右，跑不满八件事是设计如此，靠轮转补齐。
@@ -44,7 +44,7 @@ await t("runDailyBatch 每个 job 都落一行 lifeos_daily_job，且不抛错",
   assert.ok(r.calls <= 3, "调用数不能超过预算，实际 " + r.calls);
   const day = r.results.map((x) => x.job);
   assert.deepEqual(day.slice().sort(), ["doc_digest", "insights", "intent_hardening", "record_extract"]);
-  assert.ok(env.inserted.length === 4, "每个 job 各写一行执行记录");
+  assert.ok(env.inserted.length === 4, "每个 job 各写一行台账");
 });
 
 await t("子请求预算用完就收手：不抛错、如实标 halted，并把断点记进 KV", async () => {
@@ -56,7 +56,7 @@ await t("子请求预算用完就收手：不抛错、如实标 halted，并把�
   assert.equal(r.halted, "subrequest_budget", "要如实写明为什么没跑完");
   assert.ok(r.jobs_skipped > 0, "后面的 job 这轮不再进来");
   assert.ok(r.subrequest_est <= 12 + 6, "记账不能大幅超过上限，实际 " + r.subrequest_est);
-  assert.ok(env.inserted.length === r.results.length, "跑过的 job 才有台账行，跳过的不写");
+  assert.ok(env.inserted.length === r.results.length, "跑过的 job 才有台账行，未进来的不写");
   assert.notEqual(env.KV.getJson("dq:batch:cursor"), null, "断点要存下来，下一轮接着轮");
 });
 

@@ -33,25 +33,15 @@ export function makeHealth(env) {
   }
 
   // 阈值1：同一任务连续失败 ≥3 次（daily_job 按任务名连续 error）。
-  // day 列是北京时间 YYYY-MM-DD，窗口边界必须调用方算好传入——SQL 里 localtime 是 UTC，不能用。
+  // 0062：改读汇总表的 last1/2/3（最近三次**非 skipped** 的执行）。
+  // 原来从 lifeos_daily_job 取最近 3 行，但流水里 88% 是 skipped，
+  // 最近 3 行几乎永远是 skipped，这条告警实际上从未触发过——顺手修正。
   async function streakFailures() {
-    const fromDay = new Date(Date.now() - 7 * DAY_MS + 8 * 3600 * 1000).toISOString().slice(0, 10);
     const jobs = await q(
-      "WITH ranked AS (" +
-      "  SELECT job, status, started_at, ROW_NUMBER() OVER (PARTITION BY job ORDER BY started_at DESC) rn" +
-      "  FROM lifeos_daily_job WHERE day >= ?1" +
-      ") SELECT job, status FROM ranked WHERE rn <= 3",
-      [fromDay]
+      "SELECT job FROM lifeos_job_state " +
+      "WHERE last1='error' AND last2='error' AND last3='error'"
     );
-    const streaks = [];
-    if (jobs) {
-      const byJob = {};
-      for (const j of jobs) (byJob[j.job] = byJob[j.job] || []).push(j.status);
-      for (const [job, sts] of Object.entries(byJob)) {
-        if (sts.length >= 3 && sts.every((s) => s === "error")) streaks.push({ kind: "daily_job", name: job, streak: sts.length });
-      }
-    }
-    return streaks;
+    return (jobs || []).map((j) => ({ kind: "daily_job", name: j.job, streak: 3 }));
   }
 
   // 阈值2：备份超 24h 未成功

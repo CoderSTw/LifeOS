@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-04T02:24:05Z";
+export const MOBILE_BUILD = "2026-12-04T03:09:21Z";
 
 
 
@@ -2883,6 +2883,18 @@ button.tsec-h:active{opacity:.7}
 .tglance-link{width:100%;border:0;background:none;text-align:left;font-family:inherit;color:inherit;border-radius:var(--r-12);cursor:pointer;-webkit-tap-highlight-color:transparent}
 .tglance-link:active{opacity:.7}
 .tglance-pct{display:block;font-variant-numeric:tabular-nums}
+/* U-069：一眼额度行的 D1 读写小环——颜色按剩余量分档（≥60 绿、>20 黄、≤20 红）。
+   --pct 由 JS 写在元素行内样式上（见 d1Meter），不是全局设计令牌。 */
+.d1m{display:inline-flex;align-items:center;gap:7px;vertical-align:middle}
+.d1m-tag{font-size:var(--fs-11);color:var(--ink3);font-weight:600;letter-spacing:.04em}
+.d1m-i{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.d1m-ring{width:11px;height:11px;flex:0 0 11px;border-radius:50%;display:inline-block;position:relative;
+  background:conic-gradient(var(--d1c) calc(var(--pct) * 1%), var(--line) 0)}
+.d1m-ring:after{content:"";position:absolute;inset:2.5px;border-radius:50%;background:var(--card)}
+.d1m-good{--d1c:#2f9e6f}
+.d1m-warn{--d1c:#d9a227}
+.d1m-bad{--d1c:#d24b4b}
+.d1m-n{font-variant-numeric:tabular-nums}
 .tglance-out{display:block;font-size:var(--fs-12);color:var(--ink2);margin-top:2px}
 
 .tsyn-p{font-size:var(--fs-14);color:var(--ink);line-height:1.55;padding-left:12px;position:relative}
@@ -15789,24 +15801,39 @@ dialog.ev-dialog::backdrop{
 
       var calls = Number(d.model_calls_today || 0);
 
-      // U-066：额度行改成「D1剩余 62% · 模型调用 196 次」。
-      // D1 比例来自 Cloudflare 分析接口（10 分钟更新一次）；没配密钥或拿不到就
-      // 只显示模型调用次数，绝不用 0% 或编数字占位。
+      // U-069：D1 剩余读/写两个小环——颜色按剩余量分档（≥60 绿、>20 黄、≤20 红）。
+      // 百分比文字和「模型调用」完全同款样式；模型调用换到第二行，一行放不下就不硬挤。
+      // 拿不到 D1 就只报模型调用；旧快照只有 pct_remaining 时退回成「读」。
       var d1 = d.d1 && d.d1.ok ? d.d1 : null;
-
-      var pr = d1 ? Number(d1.pct_remaining) : NaN;
-
-      var d1Text = d1 && isFinite(pr) ? 'D1剩余 ' + Math.max(0, Math.round(pr)) + '%' : '';
+      function d1Pct(v) {
+        v = Number(v);
+        return isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : NaN;
+      }
+      function d1Tone(v) {
+        return v >= 60 ? 'd1m-good' : (v > 20 ? 'd1m-warn' : 'd1m-bad');
+      }
+      var pr = d1 ? d1Pct(d1.pct_read != null ? d1.pct_read : d1.pct_remaining) : NaN;
+      var pw = d1 ? d1Pct(d1.pct_write) : NaN;
+      function d1Meter(kind, label, v) {
+        return '<span class="d1m-i"><span class="d1m-ring ' + kind + ' ' + d1Tone(v) + '" style="--pct:' + v + '"></span>' +
+          '<span class="d1m-n">' + label + ' ' + v + '%</span></span>';
+      }
+      var d1Text = '';
+      if (d1 && isFinite(pr)) {
+        d1Text = '<span class="d1m"><span class="d1m-tag">D1</span>' +
+          d1Meter('d1m-r', '读', pr) +
+          (isFinite(pw) ? d1Meter('d1m-w', '写', pw) : '') + '</span>';
+      }
 
       var callText = calls > 0 ? '模型调用 ' + calls + ' 次' : '';
 
-      var pct = d1Text && callText ? d1Text + ' · ' + callText : (d1Text || callText);
+      var pct = d1Text && callText ? d1Text + '<br>' + callText : (d1Text || callText);
 
       var out = (n && n.headline) || '';
 
       if (!pct && !out) { rowQ.hidden = true; return; }
 
-      pctEl.textContent = pct;
+      pctEl.innerHTML = pct;
 
       pctEl.hidden = !pct;
 

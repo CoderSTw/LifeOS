@@ -1,7 +1,7 @@
 // D1 当天额度读数（2026-12-04）
 //
 // 为什么要单独一个模块：
-//   D1 免费档 500 万行读/天，按 UTC 00:00（北京 08:00）重置。Worker 内部拿不到
+//   D1 免费档 500 万行读/天、10 万行写/天，按 UTC 00:00（北京 08:00）重置。Worker 内部拿不到
 //   "今天一共读了多少行"——每条查询的 meta.rows_read 只报自己那一条。
 //   能拿到全天累计的只有 Cloudflare 的 GraphQL Analytics（Dashboard 上 D1 → Metrics
 //   用的就是它）。官方说明这份数据是聚合分析口径、不等于账单口径，所以这里算出来的是
@@ -20,6 +20,7 @@ const GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql";
 const ACCOUNT_ID = "3f95c58ec9c0253da8ace17f7f06e63e";
 const DATABASE_ID = "c670fc40-e7aa-4965-8b08-db0ed0ef3e56";
 export const D1_FREE_ROWS_READ = 5000000;
+export const D1_FREE_ROWS_WRITTEN = 100000;
 const USAGE_TTL_S = 600;
 
 const QUERY = `query LifeOSD1Usage($accountTag: string!, $start: Date, $end: Date, $databaseId: string) {
@@ -68,13 +69,18 @@ async function d1UsageUncached(env, nowMs) {
   if (!sum) return { ok: false, reason: "no_data" };
 
   const rowsRead = Math.max(0, Number(sum.rowsRead) || 0);
-  const pctRemaining = Math.max(0, Math.min(100, Math.round((1 - rowsRead / D1_FREE_ROWS_READ) * 100)));
+  const rowsWritten = Math.max(0, Number(sum.rowsWritten) || 0);
+  // 读 500 万、写 10 万，两个额度池分开算——不能拿读的分母去算写。
+  const pct = (used, free) => Math.max(0, Math.min(100, Math.round((1 - used / free) * 100)));
+  const pctRead = pct(rowsRead, D1_FREE_ROWS_READ);
   return {
     ok: true,
     day,
     rows_read: rowsRead,
-    rows_written: Math.max(0, Number(sum.rowsWritten) || 0),
-    pct_remaining: pctRemaining,
+    rows_written: rowsWritten,
+    pct_read: pctRead,
+    pct_write: pct(rowsWritten, D1_FREE_ROWS_WRITTEN),
+    pct_remaining: pctRead, // 兼容旧快照/旧调用方：这个字段一直表示「读」剩余
     at: new Date(Number(nowMs) || Date.now()).toISOString()
   };
 }

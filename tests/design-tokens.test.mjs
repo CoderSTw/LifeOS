@@ -122,7 +122,7 @@ test("没有引用未定义的令牌（悬空 var 会静默失效，是全站最
   const css = html.slice(0, html.indexOf("</style>"));
   const defined = new Set([...css.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map((m) => m[1]));
   // 这几个由 JS 运行时写在元素行内样式上，不在 CSS 里定义，属正常
-  const runtime = new Set(["--app-h", "--rr", "--rx", "--ry", "--set-w", "--wide-left"]);
+  const runtime = new Set(["--app-h", "--rr", "--rx", "--ry", "--set-w", "--wide-left", "--pct"]);
   const used = new Set([...css.matchAll(/var\((--[a-zA-Z0-9-]+)/g)].map((m) => m[1]));
   const missing = [...used].filter((t) => !defined.has(t) && !runtime.has(t)).sort();
   assert.deepEqual(missing, [], "这些令牌被引用但没定义: " + missing.join(", "));

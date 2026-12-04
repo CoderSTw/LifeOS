@@ -428,10 +428,18 @@ test("U-050 / U-052：「额度」块——今天总调用次数 + 产出，整�
   assert.match(MOBILE_HTML, /if \(rowQ\) rowQ\.addEventListener\('click', function \(\) \{ openQuotaModal\(\); \}\)/,
     "点额度行应一步到位开每日额度弹窗");
 
-  // U-066：卡上报「D1剩余 62% · 模型调用 196 次」+ 产出，不再有余额 / 圆环
-  assert.match(MOBILE_HTML, /'D1剩余 ' \+/, "卡上应报 D1 剩余比例");
+  // U-069：卡上报 D1 读写小环（按剩余量分档着色）+ 第二行模型调用 + 产出
+  assert.match(MOBILE_HTML, /class="d1m"/, "卡上应有 D1 读写小环容器");
+  assert.match(MOBILE_HTML, /d1Meter\('d1m-r', '读', pr\)/, "应有读环");
+  assert.match(MOBILE_HTML, /d1Meter\('d1m-w', '写', pw\)/, "应有写环");
+  assert.match(MOBILE_HTML, /\.d1m-good\{--d1c:#2f9e6f\}/, "剩余充足应是绿色");
+  assert.match(MOBILE_HTML, /\.d1m-warn\{--d1c:#d9a227\}/, "剩余偏少应是黄色");
+  assert.match(MOBILE_HTML, /\.d1m-bad\{--d1c:#d24b4b\}/, "剩余见底应是红色");
+  assert.match(MOBILE_HTML, /v >= 60 \? 'd1m-good' : \(v > 20 \? 'd1m-warn' : 'd1m-bad'\)/, "分档阈值应是 60 / 20");
+  assert.match(MOBILE_HTML, /conic-gradient/, "环填充应来自 conic-gradient");
+  assert.match(MOBILE_HTML, /\.d1m-n\{font-variant-numeric:tabular-nums\}/, "数字不搞特殊字号字重");
   assert.match(MOBILE_HTML, /'模型调用 ' \+ calls \+ ' 次'/, "卡上应报今天总调用次数");
-  assert.match(MOBILE_HTML, /d1Text \+ ' · ' \+ callText/, "两段按「 · 」拼成一行");
+  assert.match(MOBILE_HTML, /d1Text \+ '<br>' \+ callText/, "模型调用换到第二行");
   assert.match(MOBILE_HTML, /model_calls_today/, "总数应与弹窗同源");
   assert.doesNotMatch(MOBILE_HTML, /tglance-tip|额度 \d+\/\d+|榨干百分比/, "旧百分比文案清干净");
   assert.match(MOBILE_HTML, /data-tab="limits"/, "弹窗应有模型额度页签");

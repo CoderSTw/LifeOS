@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-04T01:08:55Z";
+export const MOBILE_BUILD = "2026-12-04T01:42:44Z";
 
 
 
@@ -15789,7 +15789,18 @@ dialog.ev-dialog::backdrop{
 
       var calls = Number(d.model_calls_today || 0);
 
-      var pct = calls > 0 ? '今天已调用 ' + calls + ' 次' : '';
+      // U-066：额度行改成「D1剩余 62% · 模型调用 196 次」。
+      // D1 比例来自 Cloudflare 分析接口（10 分钟更新一次）；没配密钥或拿不到就
+      // 只显示模型调用次数，绝不用 0% 或编数字占位。
+      var d1 = d.d1 && d.d1.ok ? d.d1 : null;
+
+      var pr = d1 ? Number(d1.pct_remaining) : NaN;
+
+      var d1Text = d1 && isFinite(pr) ? 'D1剩余 ' + Math.max(0, Math.round(pr)) + '%' : '';
+
+      var callText = calls > 0 ? '模型调用 ' + calls + ' 次' : '';
+
+      var pct = d1Text && callText ? d1Text + ' · ' + callText : (d1Text || callText);
 
       var out = (n && n.headline) || '';
 

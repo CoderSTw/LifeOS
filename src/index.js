@@ -93,6 +93,7 @@ import {
   locateHit
 } from "./chunk-index.js";
 import { getOrBuild } from "./snapshot.js";
+import { d1Usage } from "./cloudflare-usage.js";
 import { bjToday } from "./time.js";
 // 升级记录：docs/CHANGELOG.md 构建出来的同一份内容，App 里读的就是它
 import { CHANGELOG } from "./changelog-content.js";
@@ -1603,7 +1604,10 @@ async function glancePayload(env) {
     night: night.night || null,
     weather: (w && w.weather) || null,
     // U-052：今天所有模型调用总次数（北京 0 点起），与弹窗顶部大数字同源
-    model_calls_today: await todayModelCalls(env, day)
+    model_calls_today: await todayModelCalls(env, day),
+    // U-066：D1 当天剩余比例。外部 GraphQL 查询 + 10 分钟快照，不查业务表；
+    // 没配密钥或查询失败就给 ok:false，前端退回只显示模型调用次数。
+    d1: await d1Usage(env).catch(() => ({ ok: false, reason: "failed" }))
   };
 }
 

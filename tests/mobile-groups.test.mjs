@@ -428,8 +428,10 @@ test("U-050 / U-052：「额度」块——今天总调用次数 + 产出，整�
   assert.match(MOBILE_HTML, /if \(rowQ\) rowQ\.addEventListener\('click', function \(\) \{ openQuotaModal\(\); \}\)/,
     "点额度行应一步到位开每日额度弹窗");
 
-  // U-052：卡上只报「今天已调用 N 次」+ 产出，不再有百分比 / 余额 / 圆环
-  assert.match(MOBILE_HTML, /'今天已调用 ' \+ calls \+ ' 次'/, "卡上应报今天总调用次数");
+  // U-066：卡上报「D1剩余 62% · 模型调用 196 次」+ 产出，不再有余额 / 圆环
+  assert.match(MOBILE_HTML, /'D1剩余 ' \+/, "卡上应报 D1 剩余比例");
+  assert.match(MOBILE_HTML, /'模型调用 ' \+ calls \+ ' 次'/, "卡上应报今天总调用次数");
+  assert.match(MOBILE_HTML, /d1Text \+ ' · ' \+ callText/, "两段按「 · 」拼成一行");
   assert.match(MOBILE_HTML, /model_calls_today/, "总数应与弹窗同源");
   assert.doesNotMatch(MOBILE_HTML, /tglance-tip|额度 \d+\/\d+|榨干百分比/, "旧百分比文案清干净");
   assert.match(MOBILE_HTML, /data-tab="limits"/, "弹窗应有模型额度页签");

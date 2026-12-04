@@ -2889,7 +2889,8 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "decisions/proposals" && method === "GET") return ok(await decisionPendingProposals(env));
     if (action === "decisions/questions" && method === "GET") return ok({ questions: REVIEW_QUESTIONS });
     // P5-A 可观测性：健康摘要（今天页"系统自己还好吗"数据源）
-    if (action === "health/summary" && method === "GET") return ok(await cachedRead(env, "kit:health-summary", 300, () => makeHealth(env).healthSummary()));
+    // healthSummary 内部已有 D1 快照(600s)，再套 KV 缓存只会多花 KV 写（免费档 1000/天），去掉。
+    if (action === "health/summary" && method === "GET") return ok(await makeHealth(env).healthSummary());
     if (action === "events" && method === "GET") return ok(await eventsList(env, q("status")));
     if (action === "events/decide" && method === "POST") return ok(await eventDecide(env, body));
     if (action === "index/status" && method === "GET") return ok(await kitIndexStatus(env));

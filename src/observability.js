@@ -12,6 +12,8 @@
 // 备份心跳上报：scripts/backup_full.mjs 成功后 POST admin/backup-heartbeat（见 scripts），
 // 写进 lifeos_backup_heartbeat（0049 建表）。Workers 侧只读该表，不关心本地文件。
 
+import { getOrBuild } from "./snapshot.js";
+
 const DAY_MS = 86400000;
 
 function n(v) { const x = Number(v); return Number.isFinite(x) ? x : 0; }
@@ -116,7 +118,17 @@ export function makeHealth(env) {
   }
 
   // 汇总：10 项摘要 + 5 阈值判定
+  // 2026-12-04：整包加快照。原来首页四问每次重算都要跑一遍 streakFailures，
+  // 扫 7 天 lifeos_daily_job（实测约 4.4 万行/次、21 次/小时），加上其余 7 条聚合
+  // 一小时能读写近百万行——这些只是"健康提醒"，十分钟更新一次完全够。
+  // 快照表缺失或读写失败时 getOrBuild 自动降级直算，不影响页面。
+  const HEALTH_SNAPSHOT_TTL_S = 600;
   async function healthSummary(opts = {}) {
+    if (opts.now) return healthSummaryUncached(opts);
+    return getOrBuild(env, "system_health", HEALTH_SNAPSHOT_TTL_S, () => healthSummaryUncached(opts));
+  }
+
+  async function healthSummaryUncached(opts = {}) {
     const nowMs = Date.now();
     const since = new Date(nowMs - DAY_MS).toISOString();
     const [cron, jobs, ai, backlog, backup, sources, size, shadow] = await Promise.all([

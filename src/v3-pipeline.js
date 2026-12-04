@@ -22,6 +22,11 @@ import { chunkSearch } from "./chunk-index.js";
 import { quotaState } from "./quota.js";
 import { deriveDocumentMeta, insertDocumentRow } from "./document-meta.js";
 import { bjDateTime } from "./time.js";
+import { getOrBuild } from "./snapshot.js";
+
+// 成本面板快照：10 分钟内重复打开直接读快照（U-064）。
+// 注：这个面板目前前端没有入口（loadCost 未被调用），留着是为了以后接上时不再整表扫。
+const COST_SNAPSHOT_TTL_S = 600;
 
 const sha256HexLocal = async (text) => {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
@@ -383,8 +388,11 @@ export async function sessionLoad(env, args = {}) {
 }
 
 export async function sessionList(env) {
+  // 2026-12-03 U-064 修正：会话列表本来就是「点开抽屉才加载」（loadSessList 由手势触发），
+  // 加缓存只会让「刚说完话打开看不到新会话」。所以这里不加快照，只做两件真有用的事：
+  //   1) 只查最近 30 天，不再把全部历史分组一遍；
+  //   2) 首句预览仍是每会话一次索引查询，不扫正文。
   // 首句预览：每个会话取最早一条 user 消息做标题来源（纯 SQL，0 token，不加表）。
-  // 只取 20 个会话、每会话一次相关子查询；chat_logs 有 session_id 索引，量可控。
   const r = await env.DB.prepare(
     "SELECT session_id, COUNT(*) AS n, MAX(created_at) AS last, " +
     "(SELECT c2.content FROM chat_logs c2 " +
@@ -392,6 +400,7 @@ export async function sessionList(env) {
     " ORDER BY c2.id ASC LIMIT 1) AS preview " +
     "FROM chat_logs c1 " +
     "WHERE c1.session_id IS NOT NULL AND c1.session_id <> '' " +
+    "AND c1.created_at >= datetime('now','-30 days') " +
     "GROUP BY c1.session_id " +
     "ORDER BY last DESC LIMIT 100"
   ).all();
@@ -415,6 +424,10 @@ export async function sessionList(env) {
 //   by_provider = 今天真实调用次数（含免费），失败也算一次
 //   trend7      = 近 7 天花费，用来看有没有失控
 export async function costPanel(env) {
+  return getOrBuild(env, "cost", COST_SNAPSHOT_TTL_S, () => costPanelUncached(env));
+}
+
+async function costPanelUncached(env) {
   const budget = Number(env.MODEL_DAILY_BUDGET_RMB || 0.5);
   // 额度面板一起给出：他不升付费档，那么"今天还剩多少 D1 额度"就是能不能用的第一道问题
   const d1 = await quotaState(env).catch(() => null);
@@ -422,22 +435,27 @@ export async function costPanel(env) {
   // 实测 2026-11-05：D1 当日读额度打满时，这几条查询会静默返回空。
   const missing = [];
   const grab = (label, p) => Promise.resolve(p).then((v) => (v == null ? (missing.push(label), null) : v));
+  // 北京日边界改成显式范围：以前写 date(ts,'+8 hours')=date('now','+8 hours')，
+  // 把索引列包在函数里，ts 上的索引直接失效，每次打开成本面板都要全表扫两遍（U-064）。
+  const bjDay = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const dayStartUtc = new Date(Date.parse(bjDay + "T00:00:00Z") - 8 * 3600 * 1000).toISOString();
+  const dayEndUtc = new Date(Date.parse(bjDay + "T00:00:00Z") + 16 * 3600 * 1000).toISOString();
   const today = await grab('daily_cost', env.DB.prepare(
-    "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = date('now', '+8 hours')"
-  ).first().catch(() => null));
+    "SELECT COALESCE(SUM(cost_rmb),0) AS spent FROM daily_cost WHERE date = ?1"
+  ).bind(bjDay).first().catch(() => null));
   const calls = await grab('by_provider', env.DB.prepare(
     "SELECT provider, COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
-    "FROM lifeos_ai_usage WHERE date(ts, '+8 hours') = date('now', '+8 hours') " +
+    "FROM lifeos_ai_usage WHERE ts >= ?1 AND ts < ?2 " +
     "GROUP BY provider ORDER BY n DESC"
-  ).all().catch(() => null));
+  ).bind(dayStartUtc, dayEndUtc).all().catch(() => null));
   const trend = await grab('trend7', env.DB.prepare(
     "SELECT date, ROUND(cost_rmb,4) AS spent FROM daily_cost " +
-    "WHERE date >= date('now', '+8 hours', '-6 day') ORDER BY date DESC"
-  ).all().catch(() => null));
+    "WHERE date >= date(?1, '-6 day') ORDER BY date DESC"
+  ).bind(bjDay).all().catch(() => null));
   const total = await grab('calls_today', env.DB.prepare(
     "SELECT COUNT(*) AS n, SUM(ok) AS ok_n, ROUND(SUM(cost_cny),4) AS cny " +
-    "FROM lifeos_ai_usage WHERE date(ts, '+8 hours') = date('now', '+8 hours')"
-  ).first().catch(() => null));
+    "FROM lifeos_ai_usage WHERE ts >= ?1 AND ts < ?2"
+  ).bind(dayStartUtc, dayEndUtc).first().catch(() => null));
   const spent = Number((today && today.spent) || 0);
   return {
     ok: true,

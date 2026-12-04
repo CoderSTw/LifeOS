@@ -20,6 +20,7 @@
 // ============================================================
 
 import { beijingDate, ensureWeather } from "./health.js";
+import { getOrBuild } from "./snapshot.js";
 
 // job 名 → 人话。没登记的 job 直接跳过，宁可不显示也不冒工程术语。
 // count 为 null 的是「不算成果」的活：
@@ -53,10 +54,21 @@ function dayDiff(from, to) {
 // 夜里那批活：按 job 汇总当天所有 run。
 // 注意 lifeos_daily_job 每 10 分钟一轮，同一个 job 一天会有上百条 skipped，
 // 所以必须 SUM 聚合，不能取任意一条。
+//
+// 2026-12-03 U-064：这张表每天新增一千多行，以前每次打开首页都把全表 GROUP BY 一遍
+// 找「上次成功是哪天」，越用越慢。现在按天存快照，6 小时算一次。
+// 为什么是 6 小时而不是 2 小时：这一块是「昨晚干了什么 + 哪个任务很久没产出」，
+// 一天最多变一次，没必要跟额度一样勤。
+const GLANCE_SNAPSHOT_TTL_S = 21600;
+
 export async function nightReport(env, day) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || "")) ? String(day) : beijingDate(Date.now());
   if (!env || !env.DB) return { ok: false, day: d };
+  return getOrBuild(env, "glance:" + d, GLANCE_SNAPSHOT_TTL_S,
+    () => nightReportUncached(env, d));
+}
 
+async function nightReportUncached(env, d) {
   let rows = [];
   try {
     const r = await env.DB.prepare(
@@ -90,12 +102,14 @@ export async function nightReport(env, day) {
   };
 
   // 建议：找出「最久没干成活」的那件，只给一条。
+  // 只看最近 60 天：再久也不会改变「该提醒」这个结论，但能把扫描行数封住。
   let tip = "";
   try {
+    const since = new Date(Date.parse(d + "T00:00:00Z") - 60 * 86400000).toISOString().slice(0, 10);
     const r = await env.DB.prepare(
       "SELECT job, MAX(day) AS last_ok FROM lifeos_daily_job " +
-      "WHERE status IN ('ok','partial','done') GROUP BY job"
-    ).all();
+      "WHERE status IN ('ok','partial','done') AND day >= ?1 GROUP BY job"
+    ).bind(since).all();
     let worst = null;
     for (const x of (r && r.results) || []) {
       const meta = JOB_META[x.job];

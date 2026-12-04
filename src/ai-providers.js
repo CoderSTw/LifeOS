@@ -290,24 +290,3 @@ export function providerArchiveGate(provider) {
   return _archiveByProvider[provider] === true;
 }
 
-export function providerOf(model) {
-  return AI_PROVIDERS[model.provider] || null;
-}
-
-export function registrySummary() {
-  return AI_MODEL_POOL.map((m) => ({
-    provider: m.provider,
-    provider_name: (AI_PROVIDERS[m.provider] || {}).name || m.provider,
-    model: m.model,
-    display: m.display,
-    tier: m.tier,
-    free: m.tier === "free",
-    tasks: m.tasks,
-    archive_allowed: m.archiveAllowed,
-    context_chars: m.contextChars,
-    json_mode: m.jsonMode !== false,
-    note: m.note,
-    verified: m.verified,
-    needs_key: !!(AI_PROVIDERS[m.provider] || {}).needsKey
-  }));
-}

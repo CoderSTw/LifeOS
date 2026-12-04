@@ -1784,10 +1784,11 @@ async function buildQuota(env) {
 
 // 额度报告（带 KV 缓存）
 // 缓存的意义：点开设置面板时不该让用户等 6 次网络往返。
-// 90 秒内的重复打开直接返回缓存，秒开；超过 TTL 才重新探测。
+// 2026-12-03 U-064：TTL 从 90 秒提到 30 分钟。Owner 明确「额度不需要实时，
+// 上午/下午/晚上各更新一次就够」；90 秒等于每次打开都重算，D1 读额度就是这么烧穿的。
 // 注意：探测走 GET /models，不生成 token，**不消耗任何模型额度**。
 const QUOTA_CACHE_KEY = "quota:report:v1";
-const QUOTA_CACHE_TTL_S = 90;
+const QUOTA_CACHE_TTL_S = 1800;
 
 export async function quotaReportCached(env, force) {
   if (!force && env.KV) {

@@ -6,12 +6,16 @@
 
 import { MOBILE_HTML, MOBILE_MANIFEST, MOBILE_ICON, MOBILE_BUILD, mobileIconPng } from "./mobile-page.js";
 import { deckSearch } from "./deck-search.js";
-import { handleKit, todaySummary, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide, kitBridge } from "./lifeos-kit.js";
+import { handleKit, todaySummary, homeFour, gapsList, eventsList, pinnedPrefix, tryFactAnswer, tryInsightAnswer, looksLikeFactQuestion, contentSearch, cleanTerm, likeSafe, isRawStream, rawStreamExcluded, RAW_STREAM_SQL, buildSnippet, buildSearchScoreSql, titleBoostTerms, docLayerWeight, SEARCH_LIMIT, SEARCH_EXCLUDE_PERSONAL, MASKS, CHAT_REPORT_SQL, weeklyEnsure, runPendingTask, insightGenerate, cloneStylePrompt, confirmList, confirmDecide, kitBridge } from "./lifeos-kit.js";
+// 首页一次取回要用到的几块（U-064 后续）：各自原模块导出，不经 kit 中转，省一层 HTTP。
+import { interviewNext } from "./interview.js";
+import { latestSynthesis } from "./synthesis.js";
+import { decisionDueReviews } from "./decisions.js";
 import { deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt } from "./document-meta.js";
-import { RETRIEVAL_VERSION, TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
+import { TIER, STAGE, RETRIEVAL_LIMITS, makeTrace } from "./retrieval-contract.js";
 import { docKind, evidenceTier, temporalFit, intentKind, intentBoost, fuseRrf, normRrf, mmrSelect } from "./rank-fusion.js";
 import {
-  AI_PRICING_META, AI_MODELS, resolveModel, isPeak, priceFor,
+  AI_PRICING_META, resolveModel, isPeak, priceFor,
   estimateCallCost, costFromUsage
 } from "./ai-pricing.js";
 // AI 助理 L1 相关度过滤：指令词剔除与命中判定（纯函数，可单测）。
@@ -19,7 +23,7 @@ import {
   topicTerms as assistantTopicTerms, relevantSources as assistantRelevantSources
 } from "./assistant-relevance.js";
 // V5 第 1 步：统一 AI Gateway（模型注册表 + 任务路由 + 预算与用量）
-import { aiChat, aiStatus, budgetState, AI_BUDGET_DEFAULTS, probeProvider } from "./ai-gateway.js";
+import { aiChat, aiStatus, budgetState, probeProvider } from "./ai-gateway.js";
 import { callModel, callModelStream, routerStatus, budgetStatus, probeProviders, listProviderModels, quotaReportCached, quotaOne, getFreeOrder, moveFreeModel, readCooldowns, saveCooldowns } from "./model-router.js";
 // 2026-11-27：体检指标数值直答（代码算数值，模型只写一句建议）
 import { answerMetricQuestion, isMetricValueQuestion } from "./health-metrics.js";
@@ -42,12 +46,12 @@ import { webSearch, searchContext, webCites, searchProbe } from "./web-search.js
 // V5 第 2 步：AI 资源目录（A/B/C/D 分层、额度来源分级、签到提醒与隔离规则）
 import {
   AI_RESOURCE_CATALOG, RESOURCE_CLASS, sanitizeResource, computeReminders,
-  quotaSourceLabel, canTouchArchive
+  quotaSourceLabel
 } from "./ai-resources.js";
 import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, healthTodaySummary, beijingDate } from "./health.js";
 import { nightReport, weatherToday } from "./glance.js";
-import { saveIdea, saveObservation, createFactCandidate, isStateText, recordKindLabel, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy, applyCorrection, recentLifeBlock, recordInsight } from "./records.js";
+import { saveIdea, saveObservation, createFactCandidate, isStateText, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy, applyCorrection, recentLifeBlock, recordInsight, recentRecords } from "./records.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -66,29 +70,30 @@ import { createMobileReview } from "./mobile-review.js";
 import { createAuthority, ENTITIES as AUTH_ENTITIES } from "./authority.js";
 // V5.1/V5.2：助理工具执行层（结构化任务调度 + 权限三档）与统一可信度
 import {
-  TOOL_DEFS, toolNames, toolCatalogText, validateToolCall, executeTool,
+  toolNames, validateToolCall, executeTool,
   routeByHeuristic, buildArchiveToolsForQuestion, parseToolPlan,
   ASSISTANT_ROUTE_SYSTEM, ASSISTANT_GENERAL_SYSTEM
 } from "./assistant-tools.js";
-import { credibility, documentCredibility } from "./credibility.js";
+import { credibility } from "./credibility.js";
 // v3：理解层（分类 + 检索词扩写）与执行层（记一笔 / 派任务 / 会话 / 成本 / 分段召回）
-import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText, taskHardSignal } from "./intent.js";
+import { classifyIntent, normalizeUtterance, understandingLine, ruleClassify, INTENT_LABELS, INTENTS, isQuestionText } from "./intent.js";
 import { runDailyBatch, dailyOverview, todayModelCalls } from "./daily-batch.js";
 // P2-B 影子测试：夜间 01:00-05:00 独立队列，新旧双管线在同一份语料上只读对比。
-import { runShadowRound, shadowSummary } from "./shadow-diff.js";
+import { runShadowRound } from "./shadow-diff.js";
 import { systemHealth } from "./system-health.js";
 import { personalHealth } from "./personal-health.js";
-import { benchmarkNarrative, benchmarkDigest, benchmarkTask, benchmarkMatrix, benchmarkTaskRules, BENCH_KEYS, BENCH_KEYS_ALL, BENCH_TASKS } from "./model-benchmark.js";
+import { benchmarkNarrative, benchmarkDigest, benchmarkTask, benchmarkMatrix, benchmarkTaskRules, BENCH_KEYS_ALL, BENCH_TASKS } from "./model-benchmark.js";
 import { reconcileSources } from "./cross-source.js";
 import {
-  recordUtterance, taskIntake, TASK_PLAN_SYSTEM, sessionSave, sessionSaveAnswer, sessionMsgKey, markSessionDeleted, sessionLoad, sessionList,
-  costPanel, hybridBoost, normalizeText, drainBufferedRecords
+  recordUtterance, taskIntake, sessionSave, sessionSaveAnswer, markSessionDeleted, sessionLoad, sessionList,
+  costPanel, hybridBoost, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
-  indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkBodies,
-  bigramTokens, buildMatchExpr, locateHit, indexEnabled
+  chunkBodies,
+  locateHit
 } from "./chunk-index.js";
-import { quotaState } from "./quota.js";
+import { getOrBuild } from "./snapshot.js";
+import { bjToday } from "./time.js";
 // 升级记录：docs/CHANGELOG.md 构建出来的同一份内容，App 里读的就是它
 import { CHANGELOG } from "./changelog-content.js";
 // V5.2 §8：模型配置向导（官方入口 + 与代码一致的 Secret 名称）
@@ -96,7 +101,7 @@ import { MODEL_GUIDE, guideSummary } from "./model-guide.js";
 // P1-1 Queues：事件驱动后台任务（D1 存真相，消息只带 job_id；消费者/Cron 兜底/看板/重放）
 import { handleQueueBatch, enqueueTask, requeueStalled, queueOverview, replayTasks, setQueuePaused, ledgerToday } from "./queue.js";
 // P1-3 Web Push：订阅管理 + RFC8291 加密外发 + 频控（免费，VAPID 自签）
-import { saveSubscription, listSubscriptions, removeSubscription, pushNotify, pushStatus, pushOutboundProbe } from "./web-push.js";
+import { saveSubscription, removeSubscription, pushNotify, pushStatus, pushOutboundProbe } from "./web-push.js";
 import { SW_PUSH_JS } from "./sw-push.js";
 
 // 档案库接口的依赖装配（函数声明已提升，可在此安全引用）
@@ -1580,6 +1585,67 @@ function mobileExpectedHash(env) {
   return /^[0-9a-f]{64}$/.test(h) ? h : "";
 }
 
+// 一眼卡数据：夜里成果 + 今日天气 + 今天调用总数。
+// 两个入口共用（/m/api/glance 单独打开、首页批量取回），避免两处逻辑漂移。
+async function glancePayload(env) {
+  const night = await nightReport(env);
+  let w = { ok: false, weather: null };
+  try {
+    w = await Promise.race([
+      weatherToday(env),
+      new Promise((r) => setTimeout(() => r({ ok: false, weather: null }), 900))
+    ]);
+  } catch { /* 天气拿不到不影响汇报 */ }
+  const day = night.day || beijingDate(Date.now());
+  return {
+    ok: true,
+    day,
+    night: night.night || null,
+    weather: (w && w.weather) || null,
+    // U-052：今天所有模型调用总次数（北京 0 点起），与弹窗顶部大数字同源
+    model_calls_today: await todayModelCalls(env, day)
+  };
+}
+
+// 首页一次取回（2026-12-03 U-064 后续）：把今天页原来十几个请求合成 1 个。
+// 为什么：每多一个请求就多一次 Worker 冷启动 + 鉴权 + KV 读，手机弱网下这些开销
+// 比查询本身还贵；合并后首页只发 1 个请求。
+// 兜底：每一块独立 catch，某块失败就不放进 blocks；前端发现缺这块会自己单独请求，
+// 等于退回旧行为，不会因为合并把整页拖死。
+async function homeBundle(env) {
+  const safe = (p) => Promise.resolve(p).catch(() => null);
+  const [summary, four, glance, digest, gaps, interview, events, syn, sys, ph, recent, dec] =
+    await Promise.all([
+      safe(todaySummary(env)),
+      safe(homeFour(env)),
+      safe(glancePayload(env)),
+      safe(digestMobileToday(env)),
+      safe(gapsList(env)),
+      safe(interviewNext(env, {})),
+      safe(eventsList(env, "draft")),
+      safe(latestSynthesis(env)),
+      safe(systemHealth(env)),
+      safe(personalHealth(env)),
+      safe(recentRecords(env, { days: 30 })),
+      safe(decisionDueReviews(env, {}))
+    ]);
+  const blocks = {};
+  const put = (k, v) => { if (v && typeof v === "object") blocks[k] = v; };
+  put("/m/api/kit/today/summary", summary);
+  put("/m/api/kit/home/four", four);
+  put("/m/api/glance", glance);
+  put("/m/api/digest/today", digest);
+  put("/m/api/kit/gaps", gaps);
+  put("/m/api/kit/interview/next", interview);
+  put("/m/api/kit/events?status=draft", events);
+  put("/m/api/kit/life/synthesis", syn);
+  put("/m/api/system-health", sys);
+  put("/m/api/personal-health", ph);
+  put("/m/api/kit/records/recent?days=30", recent);
+  put("/m/api/kit/decisions/due", dec);
+  return { ok: true, blocks };
+}
+
 async function mobileAuthorize(env, request) {
   const expected = mobileExpectedHash(env);
   if (!expected) return { ok: false, status: 503, code: "mobile_not_configured" };
@@ -2338,12 +2404,8 @@ function parseAssistantAnswer(ai) {
 }
 
 // —— V6.2 个人事实层：把 D1 结构化检索接进助理，并按"今天"算年龄 ——
-function shanghaiToday() {
-  try { return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }); }
-  // 兜底也必须按北京日：直接 toISOString() 在北京 00:00–08:00 会显示成前一天，
-  // 年龄/年限这类"当前事实"会算错一天。
-  catch { return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10); }
-}
+// 北京「今天」只留 time.js 一份实现（bjToday）。原来这里还有第三份（toLocaleDateString），
+// 那个 API 在 V8 里很慢，而 Worker 只有 10ms CPU 预算；纯算术换算是白拿的性能。
 function personalFactsFor(env) {
   const run = async (sql, binds) => {
     const st = binds && binds.length ? env.DB.prepare(sql).bind(...binds.map((b, i) => b)) : env.DB.prepare(sql);
@@ -2353,7 +2415,7 @@ function personalFactsFor(env) {
   return createPersonalFacts({
     all: async (sql, binds) => run(sql, binds),
     first: async (sql, binds) => (await run(sql, binds))[0] || null,
-    today: shanghaiToday
+    today: bjToday
   });
 }
 function addAllEvidence(items, add) {
@@ -3659,6 +3721,12 @@ async function assistantHistory(env, url) {
 // 额度纪律：官方实时值才写具体数字；只有本地统计就写"已使用"；拿不到就写暂无数据；
 // 未配置就写未配置。绝不把每日免费额度当成"剩余"倒推给用户。
 async function modelsOverviewEndpoint(env) {
+  // 2026-12-03 U-064：这一页每次打开都要按天聚合整张调用记录表。设置页不需要实时，
+  // 30 分钟快照足够；其余时间读 1 行。
+  return json(await getOrBuild(env, "ai_models", 1800, () => modelsOverviewPayload(env)));
+}
+
+async function modelsOverviewPayload(env) {
   const status = await aiStatus(env).catch(() => ({ providers: [] }));
   const byId = {};
   (status.providers || []).forEach((p) => { byId[p.id] = p; });
@@ -3731,7 +3799,7 @@ async function modelsOverviewEndpoint(env) {
   const uniqProvider = {};
   rows.forEach((r) => { uniqProvider[r.provider] = r; });
   const configuredN = Object.keys(uniqProvider).filter((k) => uniqProvider[k].configured).length;
-  return json({
+  return {
     ok: true,
     generated_at: inboxNow(),
     summary: {
@@ -3743,7 +3811,7 @@ async function modelsOverviewEndpoint(env) {
     models: rows,
     budget: status.budget || null,
     note: "同一提供商的多个模型共用一份 Key；配置状态按提供商的真实绑定与 Secret 判定，不写死名单。"
-  });
+  };
 }
 
 // 模型与服务页的「测试连接」：只测指定提供商，合成提示词，不读档案。
@@ -3796,9 +3864,15 @@ async function aiStatusEndpoint(env) {  const st = await aiStatus(env);
 
 async function aiUsageEndpoint(env, url) {
   const days = Math.min(30, Math.max(1, Number(url.searchParams.get("days")) || 7));
+  // 2026-12-03 U-064：用量页每次打开都要把整张调用记录按天/按模型聚合一遍。
+  // 设置页不需要实时，30 分钟快照；其余时间读 1 行。
+  return json(await getOrBuild(env, "ai_usage:" + days, 1800, () => aiUsagePayload(env, days)));
+}
+
+async function aiUsagePayload(env, days) {
   const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
   const empty = { ok: true, since_day: since, days, by_day: [], by_provider: [], by_model: [], totals: {}, budget: null };
-  if (!env.DB) return json(empty);
+  if (!env.DB) return empty;
   try {
     const r = await env.DB.prepare(
       "SELECT substr(ts,1,10) AS day, provider, model, tier_or_free, task," +
@@ -3837,7 +3911,7 @@ async function aiUsageEndpoint(env, url) {
       "SELECT error_code, COUNT(*) AS c FROM lifeos_ai_usage WHERE ok=0 AND substr(ts,1,10) >= ?1 GROUP BY error_code ORDER BY c DESC LIMIT 10"
     ).bind(since).all().catch(() => null);
     const budget = await budgetState(env);
-    return json({
+    return {
       ok: true, since_day: since, days,
       totals,
       by_day: Array.from(byDay.values()).sort((a, b) => (a.day < b.day ? -1 : 1)),
@@ -3846,9 +3920,9 @@ async function aiUsageEndpoint(env, url) {
       recent_errors: (errs && errs.results) || [],
       budget,
       note: "只统计元数据；系统不保存提示词、回答原文或个人档案内容。cost_basis=estimated 的费用为估算，unknown 表示拿不到依据。"
-    });
+    };
   } catch (e) {
-    return json(Object.assign(empty, { note: "用量表暂不可用：" + String(e).slice(0, 80) }));
+    return Object.assign(empty, { note: "用量表暂不可用：" + String(e).slice(0, 80) });
   }
 }
 
@@ -5904,7 +5978,7 @@ const AI_DEEP_TIMEOUT_MS = 120000;
 async function aiDeepPrep(env, content, maskNote) {
   const ws = await webSearch(env, content);
   const system = [
-    "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及时间、版本、“最新/目前”的判断，以这一天为准。",
+    "今天是 " + bjToday() + "（Asia/Shanghai）。涉及时间、版本、“最新/目前”的判断，以这一天为准。",
     "【当前角色】" + maskNote, "",
     "现在是 AI 详答模式：用户要有深度、可核查的长回答，不是寒暄，也不是查他的个人档案。",
     "不要假装翻过他的档案，不要编造他档案里的内容。你没有保存权限：不要说“已记录 / 已保存 / 已记住”。",
@@ -6042,6 +6116,61 @@ async function handleReminder(env, cls, content, understanding) {
   };
 }
 
+// 输入契约（2026-11-19）的公共部分：每句话先落 L0 账本。
+// 两个聊天入口（流式 aiChatStream / 普通 aiChatRouter）除 source 和回包方式外完全一致，
+// 原来各抄了一份 28 行，改一处忘另一处就会漂移，所以抽成工厂。
+// 用法：cap.ensure() 保证只落一次；cap.set(x) 用于记录/提醒分支已经自己落过库的情况。
+function makeCapture(env, parsed, content, source) {
+  let captured = null;
+  let capturePromise = null;
+  const ensure = () => {
+    if (!capturePromise) {
+      const op = String(parsed.value.operation_id || "").trim();
+      capturePromise = recordUtterance(env, {
+        content, source,
+        operationId: op ? "cap:" + op : "",
+        sessionId: parsed.value.session_id,
+        recordKind: "chat", recordDate: beijingDate(Date.now()),
+        captureOnly: true
+      }).catch((e) => ({ ok: false, code: "capture_failed", detail: String(e).slice(0, 120) }));
+    }
+    return capturePromise;
+  };
+  const stored = async (o) => {
+    let c = captured;
+    if (!c) { try { c = await ensure(); } catch { c = null; } }
+    if (!c || !c.ok || !c.inbox_id) return null;
+    return {
+      inbox_id: c.inbox_id,
+      at: c.received_at || new Date().toISOString(),
+      kind: (o && o.record_kind) || ((o && o.type === "record") ? "now" : "chat"),
+      doc_id: c.doc_id || (o && o.doc_id) || null,
+      buffered: !!c.buffered
+    };
+  };
+  return { ensure, stored, set: (v) => { captured = v; } };
+}
+
+// 两个聊天入口（流式 / 普通）共用同一份「聊天不查档案」系统提示词。
+// 原来各写一份 14 行，改一处忘另一处，两种入口就会给出不一样的回答。
+function chatAskSystem(corePrefix, lifeBlock, maskNote) {
+  return [
+      "今天是 " + bjToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
+      corePrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
+      "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
+      "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
+      "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
+      "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
+      "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
+      "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
+      "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
+      "他问怎么把体检报告入库，就说：主页输入栏点「＋」选「文件」（拍照用「相机」，相册用「照片」），照片统一走云端识别，落到手机上传待确认；",
+      "他确认归到体检报告后才写进正式档案、后台抽成指标；问「我 2025 年的尿酸是多少」「今年和去年尿酸对比怎么样」就能直接给数值和差值。照片原图用完即丢，不保存。识别不准就在确认弹窗点删除，删掉后重拍。",
+      "他问拍饭菜怎么算热量，就说：直接用「相机」或「照片」拍，系统会识别食材和份量，给一个热量区间并标注由照片估算，他随时能改，写进今日饮食。",
+      "用中文，像熟人一样直接说，控制在 300 字内。"
+    ].join("\n");
+}
+
 // 流式对话：不引入 Durable Objects。Worker 等待上游网络 I/O 时不消耗 CPU，
 // 所以 10ms CPU 预算不影响逐字输出；少一个组件、少一份配置、少一类故障。
 async function aiChatStream(request, env) {
@@ -6073,34 +6202,10 @@ async function aiChatStream(request, env) {
 
   // ---------- 输入契约（2026-11-19）----------
   // 每句话先落 L0 账本。分类只决定「接下来额外做什么」，不决定「存不存」。
-  // 记录分支自己会落库（captured = rec），所以这里不会重复写一条。
-  let captured = null;
-  let capturePromise = null;
-  function ensureCaptured() {
-    if (!capturePromise) {
-      const op = String(parsed.value.operation_id || "").trim();
-      capturePromise = recordUtterance(env, {
-        content, source: "mobile_chat",
-        operationId: op ? "cap:" + op : "",
-        sessionId: parsed.value.session_id,
-        recordKind: "chat", recordDate: beijingDate(Date.now()),
-        captureOnly: true
-      }).catch((e) => ({ ok: false, code: "capture_failed", detail: String(e).slice(0, 120) }));
-    }
-    return capturePromise;
-  }
-  async function storedOf(o) {
-    let c = captured;
-    if (!c) { try { c = await ensureCaptured(); } catch { c = null; } }
-    if (!c || !c.ok || !c.inbox_id) return null;
-    return {
-      inbox_id: c.inbox_id,
-      at: c.received_at || new Date().toISOString(),
-      kind: (o && o.record_kind) || ((o && o.type === "record") ? "now" : "chat"),
-      doc_id: c.doc_id || (o && o.doc_id) || null,
-      buffered: !!c.buffered
-    };
-  }
+  // 记录分支自己会落库（cap.set(rec)），所以这里不会重复写一条。
+  const cap = makeCapture(env, parsed, content, "mobile_chat");
+  const ensureCaptured = cap.ensure;
+  const storedOf = cap.stored;
   const reply = async (o) => {
     const st = await storedOf(o);
     return quick(st ? { ...o, stored: st } : o);
@@ -6169,7 +6274,7 @@ async function aiChatStream(request, env) {
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
     // 提醒分支自己已经落过 L0（handleReminder 调 recordUtterance），不要重复记一条对话。
-    if (rr && rr.inbox_id) captured = { ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null };
+    if (rr && rr.inbox_id) cap.set({ ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null });
     return reply(rr);
   }
 
@@ -6188,7 +6293,7 @@ async function aiChatStream(request, env) {
       return reply({ ok: false, type: "record", intent: "record", error: rec.code || "record_failed",
         msg: "这条没能归档，但原话已经先存下了；稍后会重试整理。", detail: String(rec.detail || "").slice(0, 200) });
     }
-    captured = rec;
+    cap.set(rec);
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
     // 记完立刻回一句「我看到了什么」：谁、什么时候、什么状态、和以前哪条同主题。
     const ins = rec.duplicate ? null : await recordInsight(env, content, rdate);
@@ -6277,21 +6382,7 @@ async function aiChatStream(request, env) {
       const stAi = await storedOf({ type: "ask" });
       return pipeStream(upAI, { type: "ask", intent: "ask", understanding, keywords: [], ...prep.meta, ...(stAi ? { stored: stAi } : {}) }, undefined, sessionIdForSync);
     }
-    const askSystem = [
-      "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
-      corePrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
-      "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
-      "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
-      "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
-      "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
-      "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
-      "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
-      "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
-      "他问怎么把体检报告入库，就说：主页输入栏点「＋」选「文件」（拍照用「相机」，相册用「照片」），照片统一走云端识别，落到手机上传待确认；",
-      "他确认归到体检报告后才写进正式档案、后台抽成指标；问「我 2025 年的尿酸是多少」「今年和去年尿酸对比怎么样」就能直接给数值和差值。照片原图用完即丢，不保存。识别不准就在确认弹窗点删除，删掉后重拍。",
-      "他问拍饭菜怎么算热量，就说：直接用「相机」或「照片」拍，系统会识别食材和份量，给一个热量区间并标注由照片估算，他随时能改，写进今日饮食。",
-      "用中文，像熟人一样直接说，控制在 300 字内。"
-    ].join("\n");
+    const askSystem = chatAskSystem(corePrefix, lifeBlock, maskNote);
     const up0 = await callModelStream(env, {
       messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
       maxTokens: 600, temperature: 0.4, prefer: pref, timeoutMs: 18000
@@ -6472,7 +6563,7 @@ async function aiChatStream(request, env) {
     + (healthBlock ? "\n\n" + healthBlock : "");
 
   const systemMsg = [
-    "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
+    "今天是 " + bjToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
     modelPrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
     "你是 LifeOS 的个人档案助理。用户问的是关于他自己过去的问题。",
     "下面是从他个人档案里检索到的原文片段，请只依据这些片段回答。",
@@ -6623,8 +6714,6 @@ async function aiChatRouter(request, env) {
 
   // AI 详答模式：与 aiChatStream 同一口径（不查档案、不走快捷直答、恒为 ask）。
   const aiMode = String(parsed.value.mode || "").trim() === "ai";
-  const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
-  if (cancelHit) return replyJson(cancelHit);
 
   const history = chatHistoryForModel(parsed.value.history, content, aiMode ? { turns: 12, chars: 4000 } : null);
   // 一页小抄：运行时从 D1 读，替代会过期的硬编码常量
@@ -6637,37 +6726,17 @@ async function aiChatRouter(request, env) {
   if (maskKey === "clone") maskNote = await cloneStylePrompt(env);
 
   // 输入契约（2026-11-19）：与流式接口同一口径——每句话先落 L0，分类只决定附加动作。
-  let captured = null;
-  let capturePromise = null;
-  function ensureCaptured() {
-    if (!capturePromise) {
-      const op = String(parsed.value.operation_id || "").trim();
-      capturePromise = recordUtterance(env, {
-        content, source: "api_chat",
-        operationId: op ? "cap:" + op : "",
-        sessionId: parsed.value.session_id,
-        recordKind: "chat", recordDate: beijingDate(Date.now()),
-        captureOnly: true
-      }).catch((e) => ({ ok: false, code: "capture_failed", detail: String(e).slice(0, 120) }));
-    }
-    return capturePromise;
-  }
-  async function storedOf(o) {
-    let c = captured;
-    if (!c) { try { c = await ensureCaptured(); } catch { c = null; } }
-    if (!c || !c.ok || !c.inbox_id) return null;
-    return {
-      inbox_id: c.inbox_id,
-      at: c.received_at || new Date().toISOString(),
-      kind: (o && o.record_kind) || ((o && o.type === "record") ? "now" : "chat"),
-      doc_id: c.doc_id || (o && o.doc_id) || null,
-      buffered: !!c.buffered
-    };
-  }
+  const cap = makeCapture(env, parsed, content, "api_chat");
+  const ensureCaptured = cap.ensure;
+  const storedOf = cap.stored;
   const replyJson = async (o) => {
     const st = await storedOf(o);
     return json(st ? { ...o, stored: st } : o);
   };
+
+  // 取消提醒必须排在 replyJson 之后：它是 const，提前调用会撞暂时性死区，直接 500。
+  const cancelHit = aiMode ? null : await tryCancelReminder(env, content);
+  if (cancelHit) return replyJson(cancelHit);
 
   // 事实类疑问句先查小抄，命中即 0 token 直答（不调任何模型）
   // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
@@ -6725,7 +6794,7 @@ async function aiChatRouter(request, env) {
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
-    if (rr && rr.inbox_id) captured = { ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null };
+    if (rr && rr.inbox_id) cap.set({ ok: true, inbox_id: rr.inbox_id, received_at: new Date().toISOString(), doc_id: null });
     return replyJson(rr);
   }
 
@@ -6744,7 +6813,7 @@ async function aiChatRouter(request, env) {
         error: rec.code || "record_failed", msg: "这条没能归档，但原话已经先存下了；稍后会重试整理。",
         detail: String(rec.detail || "").slice(0, 200) });
     }
-    captured = rec;
+    cap.set(rec);
     await applyRecordArtifacts(env, { content, recordKind: rk, recordDate: rdate, inboxId: rec.inbox_id, isState: cls.is_state });
     const ins2 = rec.duplicate ? null : await recordInsight(env, content, rdate);
     return replyJson({
@@ -6815,21 +6884,7 @@ async function aiChatRouter(request, env) {
         ...prep.meta
       });
     }
-    const askSystem = [
-      "今天是 " + shanghaiToday() + "（Asia/Shanghai）。涉及年龄、年限、间隔的计算，以这一天为准。",
-      corePrefix, lifeBlock, "", "【当前角色】" + maskNote, "",
-      "用户在跟你聊，不是查档案。不要假装翻过档案，也不要编造他档案里的内容。",
-      "问的是外部世界或最新情况（今天/最近/某个软件或产品）时，你不知道就直说「我不联网，不知道最新情况」，",
-      "绝对不要说「档案里没有记录」——那会让他以为你查过他的档案。",
-      "你没有保存权限：不要回复“已记录 / 已保存 / 已记住”这类话；如果用户像是在说一件想存下的事，就提醒他“直接说一句，我就给你记下”。",
-      "需要引用他的具体经历时，明说「这句是你之前跟我说的感觉，没去查档案」。",
-      "回答时可以自然带上【他最近的近况】里相关的事（比如刚记的疲惫、最近的睡眠、最近的想法），但不要编近况里没有的。",
-      "涉及他的体检报告/健康数据时，你没有这些数字，不要编指标、诊断或病史；不知道就说不知道。",
-      "他问怎么把体检报告入库，就说：主页输入栏点「＋」选「文件」（拍照用「相机」，相册用「照片」），照片统一走云端识别，落到手机上传待确认；",
-      "他确认归到体检报告后才写进正式档案、后台抽成指标；问「我 2025 年的尿酸是多少」「今年和去年尿酸对比怎么样」就能直接给数值和差值。照片原图用完即丢，不保存。识别不准就在确认弹窗点删除，删掉后重拍。",
-      "他问拍饭菜怎么算热量，就说：直接用「相机」或「照片」拍，系统会识别食材和份量，给一个热量区间并标注由照片估算，他随时能改，写进今日饮食。",
-      "用中文，像熟人一样直接说，控制在 300 字内。"
-    ].join("\n");
+    const askSystem = chatAskSystem(corePrefix, lifeBlock, maskNote);
     const r0 = await callModel(env, {
       messages: [{ role: "system", content: askSystem }].concat(history, [{ role: "user", content }]),
       maxTokens: 600, temperature: 0.4, prefer: pref, timeoutMs: 18000
@@ -6992,7 +7047,7 @@ async function aiChatRouter(request, env) {
 
   // 系统提示词抽成变量：首答与「升级重答」必须同一口径，不然升级那次就在换题目。
   const querySystem = [
-          "今天是 " + shanghaiToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
+          "今天是 " + bjToday() + "（Asia/Shanghai）。凡是算年龄、年限、间隔，都以这一天为准，不要用你训练数据里的时间。",
           modelPrefix2, lifeBlock,
           "【当前角色】" + maskNote,
           "",
@@ -7686,24 +7741,10 @@ async function handleRequest(request, env, requestId) {
       if (path === "/m/api/digest/today" && method === "GET") return json(await digestMobileToday(env));
       // 一眼（U-049）：今天页第一张卡——夜里干了什么（成果 + 额度比例 + 一条建议）+ 今日天气。
       // 天气走外部 API，限时 900ms：慢就整行不显示，不能拖着「夜里」那块一起等。
-      if (path === "/m/api/glance" && method === "GET") {
-        const night = await nightReport(env);
-        let w = { ok: false, weather: null };
-        try {
-          w = await Promise.race([
-            weatherToday(env),
-            new Promise((r) => setTimeout(() => r({ ok: false, weather: null }), 900))
-          ]);
-        } catch { /* 天气拿不到不影响汇报 */ }
-        return json({
-          ok: true,
-          day: night.day || beijingDate(Date.now()),
-          night: night.night || null,
-          weather: (w && w.weather) || null,
-          // U-052：今天所有模型调用总次数（北京 0 点起），与弹窗顶部大数字同源
-          model_calls_today: await todayModelCalls(env, night.day || beijingDate(Date.now()))
-        });
-      }
+      if (path === "/m/api/glance" && method === "GET") return json(await glancePayload(env));
+      // 首页一次取回（2026-12-03 U-064 后续）：把今天页原来 11 个请求合成 1 个。
+      // 前端 api()/kit() 在首页加载期间从这份结果里取，取完即删，不影响后续刷新。
+      if (path === "/m/api/home" && method === "GET") return json(await homeBundle(env));
       // 系统健康看板（2026-11-21）：只读、不调模型，把后台干了多少活用三句话说清。
       if (path === "/m/api/system-health" && method === "GET") {
         return json(await systemHealth(env, url.searchParams.get("day")));
@@ -7770,7 +7811,8 @@ async function handleRequest(request, env, requestId) {
       // ---- v3：理解层与执行层 ----
       if (path === "/m/api/intent" && method === "POST") return intentPreview(request, env);
       if (path === "/m/api/record" && method === "POST") return recordEndpoint(request, env);
-      if (path === "/m/api/cost" && method === "GET") return json(await costPanel(env));
+      // 2026-12-03 U-064 清理：/m/api/cost（成本面板）已删——前端那个加载函数从来没接到任何
+      // 按钮上，等于一个没人打开的面板。桌面端诊断接口 /api/cost 保留。
       // /m/api/changelog 已上移到鉴权 gate 之前（P5-B：全文随 Worker 常量下发、无个人数据）
       if (path === "/m/api/session/save" && method === "POST") return sessionEndpoint(request, env);
       if (path === "/m/api/session/delete" && method === "POST") return sessionDeleteEndpoint(request, env);

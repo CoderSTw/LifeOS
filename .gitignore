@@ -145,3 +145,6 @@ scripts/.deck_out/
 .shots/
 .tmp-*.html
 tests/_dump/
+
+# 排查用的一次性脚本和备份，不进仓库
+.tmp/

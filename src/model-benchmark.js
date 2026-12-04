@@ -9,7 +9,7 @@
 //   每项都用 BENCH_KEYS 同一组通道、同一份样本、公开判分规则跑一遍。
 //   判分只看"能不能按要求输出"和"关键得分点命中没有"，不凭主观印象打分。
 import { NARRATIVE_SYSTEM, parseJsonArray, verifyNarrativeItems, digestSkipSql, NARRATIVE_SOURCE_PRIORITY_SQL } from "./daily-batch.js";
-import { callModel, FREE_CHAIN, GENERAL_CHAIN } from "./model-router.js";
+import { callModel } from "./model-router.js";
 
 // 覆盖免费池里所有配置好的通道；不预设谁行谁不行。
 // 2026-11-21 补齐 workbuddy-free / radeon-qwen：用户明确要求"不要躺在那里不做事"，

@@ -28,7 +28,7 @@
 // 成本面板读到的字段形状与错误码都与合并前相同（tests/ai-gateway.test.mjs 锁住）。
 // ============================================================
 
-import { AI_PROVIDERS, AI_MODEL_POOL, modelsForTask, providerOf } from "./ai-providers.js";
+import { AI_PROVIDERS, AI_MODEL_POOL, modelsForTask } from "./ai-providers.js";
 import { resolveModel, costFromUsage, estimateCallCost, AI_PRICING_META, isPeak } from "./ai-pricing.js";
 import {
   callModel, readCooldowns, addTodayCost,

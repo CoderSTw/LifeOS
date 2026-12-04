@@ -103,7 +103,6 @@ export async function deckRank(manifest, query, shardOf, opts = {}) {
 let MANIFEST_CACHE = null;
 const SHARD_CACHE = new Map();
 
-export function resetDeckCache() { MANIFEST_CACHE = null; SHARD_CACHE.clear(); }
 
 export async function deckSearch(env, query, opts = {}) {
   if (!env || !env.KV) return { hits: [], shards: 0, tokens: 0, ver: null };

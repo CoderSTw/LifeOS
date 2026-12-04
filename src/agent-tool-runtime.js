@@ -7,7 +7,7 @@
 // 写操作一律不在这里——必须走 Worker 侧确认接口的既有 15 工具路径。
 // ============================================================
 
-import { contentSearch, archiveSearch, archiveStats } from "./lifeos-kit.js";
+import { archiveSearch, archiveStats } from "./lifeos-kit.js";
 
 function clip(s, n) { return String(s == null ? "" : s).slice(0, n); }
 

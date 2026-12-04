@@ -76,7 +76,6 @@ export function stepCanTransition(from, to) {
   return (STEP_ALLOWED[from] || []).includes(to);
 }
 export function taskIsTerminal(s) { return TASK_TERMINAL.has(s); }
-export function stepIsTerminal(s) { return STEP_TERMINAL.has(s); }
 
 function nowIso() { return new Date().toISOString(); }
 function plus7dIso() { return new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(); }

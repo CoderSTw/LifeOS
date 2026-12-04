@@ -18,6 +18,7 @@
 import { structuralJunk, dedupFactKey, normalizeEventTitle, isBadPersonName } from "./junk-rules.js";
 // P1-11：人物转正——name-normalize 零 import，可安全引入（不成环）
 import { personDecide } from "./name-normalize.js";
+import { markDirty } from "./snapshot.js";
 
 export const CONFIRM_IMPACT_HIGH_RE =
   /(健康|疾病|症状|诊断|用药|吃药|手术|体检|停经|月经|血压|血糖|心率|血氧|睡眠|抑郁|焦虑|戒烟|酒|健身|康复|医院|门诊|财务|金额|金钱|钱|消费|付款|转账|存款|借|欠|工资|报销|发票|合同|签约|赔偿|投资|理财|股票|基金|保险|万|亿|婚|新娘|新郎|配偶|妻子|丈夫|老婆|对象|恋爱|初恋|相亲|亲属|父子|母子|父女|母女|兄弟姐妹|出生|生日|户籍|身份|姓名是|名叫|改名)/;
@@ -190,6 +191,14 @@ export async function confirmationsList(env, kit, opts = {}) {
 // ---------------------------------------------------------------- 单条处置
 // 统一动作词 → 各表原生动作；处置复用现有函数，不重写业务。
 export async function confirmationDecide(env, kit, body) {
+  const r = await confirmationDecideInner(env, kit, body);
+  // 2026-12-03 U-064：确认/驳回之后，首页四问和档案库概览必须立刻反映新数字。
+  // 只写 1 行标脏，不重算；失败也不影响本次结果。
+  if (r && r.ok) await markDirty(env, ["home_four", "archive_overview"]);
+  return r;
+}
+
+async function confirmationDecideInner(env, kit, body) {
   const itemId = String(body.item_id || "").trim();
   const action = String(body.action || "").trim();
   const m = itemId.match(/^(fact|event|card|person)#(.+)$/);

@@ -33,23 +33,31 @@ const ASK_RULES = [
   '"用中文，像熟人一样直接说，控制在 300 字内。"'
 ];
 
-t("聊天短答防幻觉规则：逐条逐字在冻结基线上（主链路两处）", () => {
+t("聊天短答防幻觉规则：逐条逐字在冻结基线上", () => {
   for (const line of ASK_RULES) {
     const first = src.indexOf(line);
     assert.ok(first >= 0, "规则句缺失（改了一个字都不行）：" + line.slice(0, 30));
     const second = src.indexOf(line, first + 1);
-    assert.ok(second >= 0, "规则句只在单处出现——流式/非流式两处漂移了：" + line.slice(0, 30));
+    // 2026-12-04 起两处逐字复制的提示词合并为 chatAskSystem 一份。
+    // 以前这里断言"必须出现两次"，现在多出第二份就说明有人又抄了一份。
+    assert.equal(second, -1, "规则句出现了两次——又复制出第二份提示词了：" + line.slice(0, 30));
   }
 });
 
-t("聊天短答两处 askSystem 完全同构（防漂移结构断言）", () => {
-  // 工作区是 CRLF（core.autocrlf=true），正则统一 \r?\n，别让行尾符假阳性挡住真问题。
-  const blocks = [];
-  const re = /const askSystem = \[\r?\n([\s\S]*?)\r?\n    \]\.join\("\\n"\);/g;
-  let m;
-  while ((m = re.exec(src))) blocks.push(m[1].replace(/\r/g, ""));
-  assert.equal(blocks.length, 2, "应当恰好两处 askSystem（流式+非流式），现在 " + blocks.length + " 处");
-  assert.equal(blocks[0], blocks[1], "两处 askSystem 文本不一致——必须同步修改并更新冻结基线");
+t("聊天短答 askSystem 只有一份，两个入口都调用它", () => {
+  // 工作区可能是 CRLF（core.autocrlf=true），正则统一 \r?\n。
+  const fn = src.indexOf("function chatAskSystem(");
+  assert.ok(fn > 0, "共享提示词函数 chatAskSystem 不见了");
+  const head = src.indexOf("return [\r\n", fn) >= 0 ? src.indexOf("return [\r\n", fn) : src.indexOf("return [\n", fn);
+  assert.ok(head > fn, "chatAskSystem 里找不到规则数组");
+  const tail = src.indexOf('    ].join("\\n");', head);
+  assert.ok(tail > head, "chatAskSystem 的规则数组没有正常结尾");
+  const body = src.slice(head, tail).replace(/\r/g, "");
+  for (const line of ASK_RULES) {
+    assert.ok(body.includes(line), "共享提示词里少了规则：" + line.slice(0, 30));
+  }
+  const calls = src.match(/const askSystem = chatAskSystem\(/g) || [];
+  assert.equal(calls.length, 2, "流式和非流式两个入口都要用同一份提示词，实际 " + calls.length + " 处");
 });
 
 // ---------------------------------------------------------------- AI 详答 deepSystem

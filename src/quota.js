@@ -65,23 +65,22 @@ export async function takeBulkWriteBudget(env, rows, opts = {}) {
 
 // 已经发生的批量写入也记一笔（用于没有"预估"机会的老路径）
 export async function countBulkWrites(env, rows) { return addCount(env, "bulk_write", rows); }
-export async function countReads(env, rows) { return addCount(env, "d1_rows_read", rows); }
 
 // 给成本面板/设置页看的额度概览
 export async function quotaState(env) {
-  const [bulkWrite, reads] = await Promise.all([
-    readCount(env, "bulk_write"), readCount(env, "d1_rows_read")
-  ]);
+  // 以前这里还并行读一个 "d1_rows_read" 计数，但从来没有地方写入它
+  // （countReads 是死代码），所以面板上永远显示 0，既骗人又白花一次 KV 读。
+  // D1 究竟读了多少行，只有 Cloudflare 后台的账单数字是准的，Worker 内部数不出来。
+  const bulkWrite = await readCount(env, "bulk_write");
   const cap = Number(env.BULK_WRITE_ROWS_PER_DAY || 20000);
-  const bw = bulkWrite.value, rd = reads.value;
+  const bw = bulkWrite.value;
   return {
     day: dayKey() + "（北京）",
-    quota_readable: bulkWrite.ok && reads.ok,
+    quota_readable: bulkWrite.ok,
     bulk_rows_written: bw,
     bulk_rows_cap: cap,
     bulk_rows_left: Math.max(0, cap - bw),
     // D1 免费档硬上限，写死在这里方便他自己核
-    d1_free_caps: { rows_written_per_day: 100000, rows_read_per_day: 5000000 },
-    d1_rows_read_estimate: rd
+    d1_free_caps: { rows_written_per_day: 100000, rows_read_per_day: 5000000 }
   };
 }

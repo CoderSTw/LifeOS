@@ -82,6 +82,3 @@ export function documentCredibility(doc) {
   return { state: "to_verify", label: CRED_LABEL.to_verify };
 }
 
-export function credibilityLabel(row, kind) {
-  return credibility(row, kind).label;
-}

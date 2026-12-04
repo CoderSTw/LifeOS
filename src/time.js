@@ -14,7 +14,6 @@ export const BJ_OFFSET_MIN = 480;                 // UTC+8
 
 // 在 SQL 里把 UTC 时间串换算到北京。用法：WHERE ${BJ_DAY_SQL(ts列)} = ${bjTodaySql()}
 export const BJ_DAY_SQL = (col) => "date(" + col + ", '+8 hours')";
-export const BJ_DATETIME_SQL = (col) => "datetime(" + col + ", '+8 hours')";
 // D1 里没有列、只要"今天的北京日期"时用它
 export const BJ_TODAY_SQL = "date('now', '+8 hours')";
 
@@ -72,7 +71,10 @@ export function bjDateTime(value) {
 
 // 只取北京日期（按天聚合的键）：2026-11-05
 export function bjDay(value) {
-  const ms = utcMs(value);
+  // 数字按毫秒时间戳处理。早先一律走 utcMs(String(value))，于是 bjToday() 传
+  // Date.now() 会被 Date.parse 判成 NaN，静默返回空串——凡是按"今天"过滤的地方
+  // 就一条也查不到，而且不报错。它一直没人调用，所以这个洞一直没露出来。
+  const ms = typeof value === "number" ? value : utcMs(value);
   if (ms == null) return "";
   const d = shift(ms);
   return d.getUTCFullYear() + "-" + p2(d.getUTCMonth() + 1) + "-" + p2(d.getUTCDate());

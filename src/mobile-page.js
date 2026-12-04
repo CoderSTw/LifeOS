@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-03T07:38:26Z";
+export const MOBILE_BUILD = "2026-12-04T01:08:55Z";
 
 
 
@@ -5211,9 +5211,37 @@ dialog.ev-dialog::backdrop{
 
 
 
+  // 首页合并（2026-12-03 U-064 后续）：今天页原来要发十几个请求，每个都要重新
+  // 过一次鉴权和冷启动。现在先取一次 /m/api/home，各板块的请求从这里"领"自己的那份，
+  // 领完即删——保证后续刷新（下拉、切页回来）不会拿到旧数据。
+  var HOME_PREFETCH = null;
+
+  function takePrefetch(path) {
+
+    if (!HOME_PREFETCH) return null;
+
+    var v = HOME_PREFETCH[path];
+
+    if (v === undefined) return null;
+
+    delete HOME_PREFETCH[path];
+
+    return v;
+
+  }
+
   function api(path, opts) {
 
     opts = opts || {};
+
+    // 只拦 GET：写操作必须真发出去，绝不能用预取数据冒充结果。
+    if (!opts.method || opts.method === 'GET') {
+
+      var pf = takePrefetch(path);
+
+      if (pf) return Promise.resolve(pf);
+
+    }
 
     var headers = { 'authorization': 'Bearer ' + activeKey };
 
@@ -6106,20 +6134,6 @@ dialog.ev-dialog::backdrop{
     openSheet = null;
 
     sheetScrim.classList.remove('on');
-
-  }
-
-  function showSheet(node) {
-
-    closeSheets();
-
-    openSheet = node;
-
-    node.classList.add('on');
-
-    node.setAttribute('aria-hidden', 'false');
-
-    sheetScrim.classList.add('on');
 
   }
 
@@ -7927,64 +7941,6 @@ dialog.ev-dialog::backdrop{
 
   // 记录成功后的两个小动作：查看原文 / 记住这条事实。不新增卡片页。
 
-  function addRecordNote(text, docId, raw) {
-
-    hideEmpty();
-
-    var row = el('div', 'msg ai');
-
-    var b = el('div', 'bubble');
-
-    b.appendChild(el('div', '', text));
-
-    if (docId) {
-
-      var acts = el('div', 'cc-btns');
-
-      var view = el('button', 'mini-btn', '查看');
-
-      view.type = 'button';
-
-      view.onclick = function () { openDoc(docId); };
-
-      var fact = el('button', 'mini-btn', '记住这条事实');
-
-      fact.type = 'button';
-
-      fact.onclick = function () {
-
-        fact.disabled = true;
-
-        post('facts/from-record', { doc_id: docId, text: raw || text })
-
-          .then(function (d) {
-
-            fact.textContent = d && d.duplicate ? '已记住过' : '已记住';
-
-          })
-
-          .catch(function () { fact.disabled = false; fact.textContent = '记住这条事实'; });
-
-      };
-
-      acts.appendChild(view);
-
-      acts.appendChild(fact);
-
-      b.appendChild(acts);
-
-    }
-
-    row.appendChild(b);
-
-    chat.appendChild(row);
-
-    chat.scrollTop = chat.scrollHeight;
-
-  }
-
-
-
   // ---------- 等待动画 ----------
 
   var typingEl = null;
@@ -8517,22 +8473,6 @@ dialog.ev-dialog::backdrop{
 
 
 
-  function cardKindLabel(kind) {
-
-    if (kind === 'fact_slice') return '我的原话切片';
-
-    if (kind === 'date_ambiguity') return '日期有歧义';
-
-    if (kind === 'user_report') return '你标记了不对';
-
-    if (kind === 'ui_change') return '界面改动';
-
-    return '待确认';
-
-  }
-
-
-
   // 原文里高亮 AI 挑出的那句，解决「哪句是哪句」。
 
   function renderQuote(box, text, claim) {
@@ -8564,22 +8504,6 @@ dialog.ev-dialog::backdrop{
     $('cardModal').classList.remove('on');
 
     $('cardModal').setAttribute('aria-hidden', 'true');
-
-  }
-
-  function openCardModal(c, mode) {
-
-    cardModalCard = c; cardModalMode = mode;
-
-    $('cardModalTitle').textContent = mode === 'supplement' ? '补充上下文' : '修改这句';
-
-    $('cardModalText').value = mode === 'edit' ? (c.ai_claim || '') : '';
-
-    $('cardModal').classList.add('on');
-
-    $('cardModal').setAttribute('aria-hidden', 'false');
-
-    setTimeout(function () { $('cardModalText').focus(); }, 50);
 
   }
 
@@ -11783,50 +11707,6 @@ dialog.ev-dialog::backdrop{
 
   // 从「＋」面板调用；函数声明是提升的，所以前面的面板可以先用它。
 
-  function markWrong(userText, aiText) {
-
-    var lastUser = String(userText || ''), lastAi = String(aiText || '');
-
-    if (!lastUser) {
-
-      var msgs = chat.querySelectorAll('.msg');
-
-      for (var i = 0; i < msgs.length; i++) {
-
-        var t = msgs[i].textContent || '';
-
-        if (msgs[i].className.indexOf('user') >= 0) lastUser = t;
-
-        else if (msgs[i].className.indexOf('ai') >= 0) lastAi = t;
-
-      }
-
-    }
-
-    if (!lastUser) { setConn('还没有可以标记的对话。'); return; }
-
-    post('cards', { action: 'report', content: lastUser, claim: lastAi })
-
-      .then(function () {
-
-        setConn('已放进「待确认」，点一下卡就能改。');
-
-        loadTasks();
-
-        // 首页收起了任务图标；点「不对」后直接把待确认抽屉打开，
-
-        // 否则用户会停在“已放进待确认”却找不到入口。
-
-        openDrawer(taskDrawer);
-
-      })
-
-      .catch(function (e) { setConn('标记失败：' + (e && e.message)); });
-
-  }
-
-
-
   // 设置抽屉：每个折叠面板都要能点开；需要联网的，展开时才加载
 
   var FOLD_LOADERS = {
@@ -11918,7 +11798,6 @@ dialog.ev-dialog::backdrop{
 
   // ---------- 额度看板 ----------
 
-  var quotaList = $('quotaList');
 
 
 
@@ -11944,30 +11823,6 @@ dialog.ev-dialog::backdrop{
   // AMD Radeon Cloud：用芯片轮廓，不伪造厂商字标
 
   var ICON_RADEON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H6Zm3 4h6v6H9V9Z"/></svg>';
-
-
-
-  // 提供商展示配置：各家官方 logo（矢量），统一浅灰、统一视觉尺寸
-
-  // 顺序 = 调用优先级，DeepSeek 最后（付费兜底）
-
-  var QUOTA_PROVIDERS = [
-
-    { key: 'zhipu', name: '智谱 GLM-4-Flash', icon: ICON_ZHIPU, color: '#2D2D2D' },
-
-    { key: 'modelscope', name: '魔搭 Qwen', icon: ICON_MODELSCOPE, color: '#624AFF' },
-
-    { key: 'siliconflow', name: '硅基流动 Qwen', icon: ICON_SILICONFLOW, color: '#6E29F6' },
-
-    { key: 'openrouter', name: 'OpenRouter', icon: ICON_OPENROUTER, color: '#94A3B8' },
-
-    { key: 'tencent', name: '腾讯 MiMo', icon: ICON_TENCENT, color: '#0052D9' },
-
-    { key: 'radeon', name: 'Radeon Cloud', icon: ICON_RADEON, color: '#ED1C24' },
-
-    { key: 'deepseek', name: 'DeepSeek', icon: ICON_DEEPSEEK, color: '#5786FE' }
-
-  ];
 
 
 
@@ -12008,136 +11863,6 @@ dialog.ev-dialog::backdrop{
     'workersai-llama': { short: 'Llama-3.1', title: 'Llama-3.1-8B-fast' }
 
   };
-
-  var QUOTA_STORE = 'lifeos_quota_p_v1';
-
-  var quotaRows = {};
-
-
-
-  function quotaCacheAll() {
-
-    try { return JSON.parse(localStorage.getItem(QUOTA_STORE) || '{}') || {}; } catch (e) { return {}; }
-
-  }
-
-  function quotaCachePut(id, item) {
-
-    try {
-
-      var all = quotaCacheAll();
-
-      all[id] = { at: Date.now(), available: item.available, unit: item.unit, reachable: item.reachable };
-
-      localStorage.setItem(QUOTA_STORE, JSON.stringify(all));
-
-    } catch (e) {}
-
-  }
-
-
-
-  // 状态文案：完全由后端探测结果决定
-
-  function stateText(id, item) {
-
-    if (!item || item.reachable === false) return '不可用';
-
-    if (id === 'deepseek') {
-
-      if (item.available === null || item.available === undefined) return '可用';
-
-      return '余额: ' + item.available + (item.unit ? ' ' + item.unit : '');
-
-    }
-
-    return '免费可用';
-
-  }
-
-
-
-  function applyQuota(id, item) {
-
-    var row = quotaRows[id];
-
-    if (!row) return;
-
-    var ok = !!(item && item.reachable !== false);
-
-    row.dot.className = ok ? 'q-dot' : 'q-dot bad';
-
-    row.state.textContent = stateText(id, item);
-
-  }
-
-
-
-  // 先铺满：默认绿点 + 免费可用，DeepSeek 显示上次存下的余额
-
-  function buildQuotaRows() {
-
-    quotaList.textContent = '';
-
-    quotaRows = {};
-
-    var cache = quotaCacheAll();
-
-
-
-    QUOTA_PROVIDERS.forEach(function (p) {
-
-      var item = el('div', 'q-item');
-
-      var row = el('div', 'q-row');
-
-
-
-      var ico = el('span', 'q-icon');
-
-      ico.style.color = p.color || '';
-
-      ico.innerHTML = p.icon;
-
-      row.appendChild(ico);
-
-      row.appendChild(el('span', 'q-name', p.name));
-
-
-
-      var dot = el('span', 'q-dot');            // 默认绿
-
-      var state = el('span', 'q-state',
-
-        p.key === 'deepseek'
-
-          ? stateText('deepseek', cache[p.key] || { reachable: true })
-
-          : '免费可用');
-
-
-
-      row.appendChild(dot);
-
-      row.appendChild(state);
-
-      var sub = el('div', 'q-sub');
-
-      item.appendChild(row);
-
-      item.appendChild(sub);
-
-      quotaList.appendChild(item);
-
-
-
-      quotaRows[p.key] = { row: row, dot: dot, state: state, sub: sub };
-
-    });
-
-  }
-
-
 
   // ---------- 回忆录查漏补缺弹窗（2026-12-02） ----------
 
@@ -13035,141 +12760,7 @@ dialog.ev-dialog::backdrop{
 
   // 逐个请求、回来一个刷新一个，不互相等待
 
-  function loadQuota() {
-
-    if (!activeKey) {
-
-      quotaList.textContent = '';
-
-      quotaList.appendChild(el('p', 'quiet', '请先输入访问密钥。'));
-
-      return;
-
-    }
-
-
-
-    buildQuotaRows();   // 立刻有内容，不等网络
-
-
-
-    QUOTA_PROVIDERS.forEach(function (p) {
-
-      api('/m/api/quota?provider=' + p.key).then(function (d) {
-
-        var item = d.quota || {};
-
-        applyQuota(p.key, item);
-
-        quotaCachePut(p.key, item);
-
-      }).catch(function () {
-
-        applyQuota(p.key, { reachable: false });
-
-      });
-
-    });
-
-  }
-
-
-
-  function shortReset(s) {
-
-    s = String(s || '');
-
-    var m = s.match(/北京\s*([0-9]{2}:[0-9]{2})/);
-
-    if (m) return m[1] + ' 重置';
-
-    m = s.match(/([0-9]{2}:[0-9]{2})/);
-
-    if (m) return m[1] + ' 重置';
-
-    return s.replace(/^每日\s*/, '');
-
-  }
-
-  function freeQuotaText(m) {
-
-    var bits = [];
-
-    if (m.quota_kind === 'calls' && m.limit) bits.push(m.used + '/' + m.limit + ' 次');
-
-    else if (m.quota_kind === 'neurons' && m.limit) bits.push(m.used + '/' + m.limit + ' neurons');
-
-    else if (m.quota_kind === 'usage' && m.limit) bits.push(m.used + '/' + m.limit + ' points');
-
-    else bits.push('已调用 ' + m.used + ' 次');
-
-    if (m.quota_kind === 'calls' || m.quota_kind === 'neurons') {
-
-      var r = shortReset(m.reset_text);
-
-      if (r) bits.push(r);
-
-    } else if (m.state_text && m.state_text !== '可用') {
-
-      bits.push(m.state_text);
-
-    }
-
-    return bits.join(' · ');
-
-  }
-
   // 免费额度不再单独一张表：并进每个模型行的第二行，只留“已用/上限/重置”三项。
-
-  function loadFreeQuotaPlan() {
-
-    if (!activeKey) return;
-
-    api('/m/api/quota').then(function (d) {
-
-      var p = d.free_quota;
-
-      if (!p) return;
-
-      var by = {};
-
-      (p.models || []).forEach(function (m) {
-
-        var k = m.provider;
-
-        if (!k) return;
-
-        (by[k] = by[k] || []).push(m);
-
-      });
-
-      Object.keys(quotaRows).forEach(function (k) {
-
-        var sub = quotaRows[k].sub;
-
-        if (!sub) return;
-
-        var ms = by[k] || [];
-
-        var parts = [];
-
-        ms.forEach(function (m) {
-
-          var t = freeQuotaText(m);
-
-          if (t && parts.indexOf(t) < 0) parts.push(t);
-
-        });
-
-        sub.textContent = parts.join(' · ');
-
-      });
-
-    }).catch(function () {});
-
-  }
-
-
 
   // ---------- 健康：昨日同步提醒、一键上传、日报 ----------
 
@@ -13704,38 +13295,6 @@ dialog.ev-dialog::backdrop{
   if (btnRefresh) btnRefresh.addEventListener('click', function () { location.reload(); });
 
   // ---------- 今日成本：只留一行，和模型额度同一个面板 ----------
-
-  function loadCost() {
-
-    var box = $('costBox'); box.textContent = '';
-
-    if (!activeKey) { box.appendChild(el('p', 'quiet', '请先输入访问密钥。')); return; }
-
-    api('/m/api/cost').then(function (c) {
-
-      box.textContent = '';
-
-      var spent = Number(c.spent_today_rmb || 0), limit = Number(c.budget_rmb || 0.5);
-
-      var head = el('div', 'krow');
-
-      head.appendChild(el('div', 'kmain', '今日 ¥' + spent.toFixed(2) + ' / ¥' + limit.toFixed(2)));
-
-      head.appendChild(el('div', 'knum', (c.calls_today || 0) + ' 次'));
-
-      box.appendChild(head);
-
-    }).catch(function () {
-
-      box.textContent = '';
-
-      box.appendChild(el('p', 'quiet', '成本读不到'));
-
-    });
-
-  }
-
-
 
   function connect() {
 
@@ -14327,14 +13886,6 @@ dialog.ev-dialog::backdrop{
     box.textContent = '';
 
     renderMd(String(text || GUIDE_FALLBACK).slice(0, 40000), box);
-
-  }
-
-  function closeGuide() {
-
-    $('guideModal').classList.remove('on');
-
-    $('guideModal').setAttribute('aria-hidden', 'true');
 
   }
 
@@ -15615,6 +15166,60 @@ dialog.ev-dialog::backdrop{
 
     }
 
+    // 一次取回（U-064 后续）：首页 12 个板块合成 1 个请求。
+    // 每次打开都重取一次，不留跨次残留——预取块领完即删，避免把上次的旧块当成本次数据。
+
+    HOME_PREFETCH = null;
+
+    api('/m/api/home').then(function (d) {
+
+      HOME_PREFETCH = (d && d.blocks) || {};
+
+      tLoadAll();
+
+    }).catch(function () {
+
+      HOME_PREFETCH = null;
+
+      tLoadAll();
+
+    });
+
+  }
+
+  // 各板块的加载器。数据优先从预取里领（领到就不再发请求），领不到各自照旧。
+
+  function tLoadAll() {
+
+    tLoadSummary();
+
+    tLoadGaps();
+
+    tLoadInterview();
+
+    tLoadEvents();
+
+    tLoadSyn();
+
+    // U-049：一眼（天气 + 昨晚汇报）。独立失败，不拖累主链路
+    tLoadGlance();
+
+    tLoadFour();
+
+    tLoadDec();
+
+    tLoadSys();
+
+    tLoadPh();
+
+    rvLoad();
+
+    tLoadDigest();
+
+  }
+
+  function tLoadSummary() {
+
     kit('today/summary').then(function (d) {
 
       tSumCache = d;
@@ -15634,29 +15239,6 @@ dialog.ev-dialog::backdrop{
       $('thealthAnalysis').textContent = (e && e.message) || '';
 
     });
-
-    tLoadGaps();
-
-    tLoadInterview();
-
-    tLoadEvents();
-
-    tLoadSyn();
-
-    // U-049：一眼（天气 + 昨晚汇报）。独立接口、独立失败，不拖累主链路
-    tLoadGlance();
-
-    tLoadFour();
-
-    tLoadDec();
-
-    tLoadSys();
-
-    tLoadPh();
-
-    rvLoad();
-
-    tLoadDigest();
 
   }
 
@@ -15954,7 +15536,7 @@ dialog.ev-dialog::backdrop{
 
     if (!sec) return;
 
-    kit('system-health').then(function (d) {
+    api('/m/api/system-health').then(function (d) {
 
       if (!d || !d.ok) { sec.hidden = true; return; }
 
@@ -16080,7 +15662,7 @@ dialog.ev-dialog::backdrop{
 
     if (!focus) return;
 
-    kit('personal-health').then(function (d) {
+    api('/m/api/personal-health').then(function (d) {
 
       if (!d || !d.ok || !d.focus) { focus.hidden = true; loadHealthReport(); return; }
 

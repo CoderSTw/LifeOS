@@ -11,7 +11,7 @@ import { snapshotDocumentVersion, listDocumentVersions } from "./doc-version.js"
 // P1-1 新旧链路并行验证：上传大任务同时挂旧 ingest(pending) 与新 doc_ingest(queued)
 import { enqueueTask } from "./queue.js";
 // 2026-11-27：体检指标结构化事实层 + 自动归类（规则优先，判不出立即调模型，非夜间限定）
-import { ruleCategory, autoCategory, normalizeMetricKey, correctMetric, listMetrics } from "./health-metrics.js";
+import { autoCategory, correctMetric, listMetrics } from "./health-metrics.js";
 // 2026-11-29：手机上传统一入口（相机/照片/文件 → OCR/文本 → md → 手动确认细分）
 import { createIntake, intakeStatus, intakeConfirm, intakeTypes, intakePreview, intakeReanalyze, intakeDiscard, saveUnifiedNote } from "./mobile-intake.js";
 import { analyzeVision, visionModelId, probeOcrEngines, ocrModelId, ocrEngineConfig } from "./vision-intake.js";
@@ -48,8 +48,9 @@ import { makeHealth } from "./observability.js";
 // P1-9：fact_key 复读别名读侧收敛（「彭婷|彭婷|彭婷」→「彭婷」），不动库存值
 import { dedupFactKey } from "./junk-rules.js";
 import { computeAge, birthFromText } from "./personal-facts.js";
+import { getOrBuild } from "./snapshot.js";
 import {
-  indexBuildStep, indexStatus, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
+  indexBuildStep, indexStatusCached, indexDropDoc, chunkSearch, purgeChunks
 } from "./chunk-index.js";
 
 // 分段索引的三个薄封装：包一层 try/catch，迁移还没到位时也不要把整个设置页打挂。
@@ -2596,8 +2597,19 @@ async function cachedRead(env, key, ttlSec, producer) {
 //   ② 它了解到什么 —— 纯工程指标，用户读不出意义。
 // 保留的两句是真正需要他动手/留意的：要我确认什么、值得关注。
 // 函数名和 home/four 路由保持不变（前端、测试、module-map 都按这个路径调用），只是返回两条。
+// 2026-12-03 U-064：首页四问每次打开要跑 6 个 COUNT + 决策复盘 + 访谈题 + 系统健康，
+// 十几条查询里还有几张全表 COUNT。改成 10 分钟快照，其余时间读 1 行。
+// 确认/改判/记一笔这些写操作会标脏，所以「刚确认完」不会看到旧数字。
+const HOME_FOUR_TTL_S = 600;
+
 export async function homeFour(env) {
   const d = beijingDate(Date.now());
+  if (!env || !env.DB) return { ok: false, day: d, items: [] };
+  // key 不带日期：body 里已有 day，TTL 只有 10 分钟，跨天最多旧 10 分钟，不值得多一个键。
+  return getOrBuild(env, "home_four", HOME_FOUR_TTL_S, () => homeFourUncached(env, d));
+}
+
+async function homeFourUncached(env, d) {
   let cardsN = null, propN = null, gapN = null, dueN = 0, question = null, digestLine = "", sys = null, decPropN = 0;
   await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM confirm_cards WHERE status='pending' AND kind IN ('record_fact','user_report')").first().then((x) => { cardsN = Number(x && x.n); }).catch(() => {}),
@@ -2641,8 +2653,18 @@ export async function homeFour(env) {
 
 // 今天页的唯一聚合接口：一次拿齐今日一句、健康、待办、待确认、昨天运动、后台状态。
 // 全部只读；健康分析用确定性规则，不在打开页面时调模型。
+// 2026-12-03 U-064：今天页这块一次要跑十几个查询（健康/待办/记录/确认/引用…），
+// 以前每次打开都重算。健康数据一天只变一次、待办几分钟才动一次，5 分钟快照足够。
+// 这也是首页合并成单请求的前提——不加快照，合并后单请求的子请求数会顶到上限。
+const TODAY_SUMMARY_TTL_S = 300;
+
 export async function todaySummary(env, date) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) ? String(date) : beijingDate(Date.now());
+  if (!env || !env.DB) return { ok: false, day: d };
+  return getOrBuild(env, "today_summary:" + d, TODAY_SUMMARY_TTL_S, () => todaySummaryUncached(env, d));
+}
+
+async function todaySummaryUncached(env, d) {
   let quote = { ok: false }, health = { ok: false }, exercise = { ok: false };
   let reminders = { ok: false, todos: [], total: 0 };
   let cards = { ok: false, rows: [] };
@@ -2708,7 +2730,10 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
 
   try {
     if (action === "today" && method === "GET") return ok(await todayLine(env));
-    if (action === "home/four" && method === "GET") return ok(await cachedRead(env, "kit:home-four", 180, () => homeFour(env)));
+    // 这里原来还套了一层 KV cachedRead(180s)，而 homeFour 内部已有 D1 快照。
+    // 两层缓存的后果：写入时 markDirty 只清掉 D1 那层，KV 还会继续吐 3 分钟旧数据；
+    // 而且 KV 免费档一天只有 1000 次写。快照层已经够用，去掉这层。
+    if (action === "home/four" && method === "GET") return ok(await homeFour(env));
     if (action === "today/summary" && method === "GET") return ok(await todaySummary(env, q("date")));
     if (action === "reminders/today" && method === "GET") return ok(await todayReminders(env, q("date")));
     if (action === "reminders/done" && method === "POST") return ok(await completeReminder(env, body.id));

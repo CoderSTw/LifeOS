@@ -228,10 +228,6 @@ export function deriveOccurredAt(explicit, timeRange, content) {
 // 会被挡在默认检索之外——这是刻意的门禁，不是 bug。
 export const DOC_CANONICAL_SQL = "(canonical = 1 AND quality_state IN ('verified','canonical'))";
 
-export function canonicalSql(alias = "") {
-  const p = alias ? alias + "." : "";
-  return "(" + p + "canonical = 1 AND " + p + "quality_state IN ('verified','canonical'))";
-}
 
 // 系统状态快照：新标题比现有 canonical 旧时，不允许顶掉最新一份。
 export async function prepareMetaForInsert(env, meta, title) {

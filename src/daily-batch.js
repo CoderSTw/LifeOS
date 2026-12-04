@@ -22,6 +22,7 @@ import { RECALL_DIMS, LIFE_STAGES } from "./recall-gaps.js";
 import { normalizeWhoAndLog, refreshNameEquiv } from "./name-normalize.js";
 import { structuralJunk, isBadPersonName } from "./junk-rules.js";
 import { pushNotify } from "./web-push.js";
+import { getOrBuild } from "./snapshot.js";
 const junkVerdict = structuralJunk;   // 本地沿用旧名；对外导出统一走文件顶部 re-export
 
 // 这两个键与 modelscope-daily.js 同值：先前这里直接引用却没定义，
@@ -1195,10 +1196,22 @@ export async function todayCallsByModel(env, day) {
   } catch { return []; }
 }
 
+// 额度/每日看板：整页数据走快照（2026-12-03 U-064）。
+// 以前每次打开弹窗都把 48 小时 usage 明细重算一遍 + 4 条 daily_job 聚合 + 3 次 COUNT，
+// 点得越勤 D1 烧得越快。现在 2 小时算一次，其余时间读 1 行快照。
+// 为什么是 2 小时：Owner 明确「额度不需要实时，上午/下午/晚上各更新一次就够」。
+const DAILY_SNAPSHOT_TTL_S = 7200;
+
 export async function dailyOverview(env, opts = {}) {
   if (!env || !env.DB) return { ok: false, code: "db_missing" };
   const now = Number(opts.now) || Date.now();
   const day = beijingDate(now);
+  const snapKey = "daily:" + day + (opts.now ? ":h" : "");
+  return getOrBuild(env, snapKey, DAILY_SNAPSHOT_TTL_S,
+    () => dailyOverviewUncached(env, now, day), now);
+}
+
+async function dailyOverviewUncached(env, now, day) {
   let plan = { models: [], recommendations: [], summary: "", time_slots: [] };
   try { plan = await buildFreeQuotaPlan(env, now); } catch {}
   const jobs = await env.DB.prepare(
@@ -1485,6 +1498,8 @@ export async function dailyOverview(env, opts = {}) {
     // U-059：昨天（北京日）总调用数做对比；as_of 是本次快照的北京时间 HH:MM，
     // 免得跑批后数字没动被当成 bug。
     model_calls_yesterday: await todayModelCalls(env, beijingDate(Date.parse(day + "T00:00:00Z") - 8 * 3600 * 1000 - 3600 * 1000)),
-    as_of: new Date(now + 8 * 3600 * 1000).toISOString().slice(11, 16)
+    as_of: new Date(now + 8 * 3600 * 1000).toISOString().slice(11, 16),
+    // U-064：告诉前端这份数据多久更新一次，避免「怎么没变」被当成 bug。
+    refresh_ttl_min: Math.round(DAILY_SNAPSHOT_TTL_S / 60)
   };
 }

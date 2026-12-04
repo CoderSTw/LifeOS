@@ -120,11 +120,6 @@ export async function wfExpirePending(env, limit = 50) {
   return { expired: list.length, ids: list.map((x) => x.id) };
 }
 
-// 取消运行（人工）：只允许非终态。Workflow 实例的 terminate 由调用方另行处理。
-export async function wfCancel(env, id) {
-  return wfSetStatus(env, id, WF_STATUS.cancelled, "人工取消");
-}
-
 // 面板/接口读取用：最近运行列表（不返回证据内容，只返回进度元数据）。
 export async function wfListRuns(env, limit = 20) {
   if (!env || !env.DB) return [];

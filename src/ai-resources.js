@@ -221,9 +221,6 @@ export function quotaSourceLabel(src) {
   })[src] || "未知/待核实";
 }
 
-export function quotaIsExact(src) {
-  return src === "provider_api";
-}
 
 // 把本地用量套到资源上：只能代表经过 LifeOS Gateway 的调用，不代表账号总消耗。
 export function withLocalUsage(resource, usage) {

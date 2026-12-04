@@ -14,6 +14,7 @@ import { callModel } from "./model-router.js";
 import {
   deriveDocumentMeta, deriveOccurredAt, insertDocumentRow
 } from "./document-meta.js";
+import { markDirty } from "./snapshot.js";
 
 // ---------------------------------------------------------------- 细分类型注册表
 // 新增场景只加这里一项，不改上传主流程。
@@ -426,6 +427,13 @@ async function appendBlockFromExisting(env, row, intakeId, toType, observed) {
 }
 
 export async function intakeConfirm(env, body = {}) {
+  const r = await intakeConfirmInner(env, body);
+  // 2026-12-03 U-064：确认入库后档案库概览的计数要立刻更新，否则刚导入的看不到。
+  if (r && r.ok) await markDirty(env, ["archive_overview", "home_four"]);
+  return r;
+}
+
+async function intakeConfirmInner(env, body = {}) {
   let rows = [];
   if (Array.isArray(body.items) && body.items.length) {
     const wanted = {};

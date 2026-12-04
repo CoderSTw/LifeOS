@@ -15,6 +15,7 @@
 
 import { credibility, documentCredibility, CRED_LABEL } from "./credibility.js";
 import { detectFactIntent, factTerms } from "./personal-facts.js";
+import { getOrBuild } from "./snapshot.js";
 
 const ARCHIVE_LIMIT_MAX = 100;
 const PAGE_MAX = 200;
@@ -55,9 +56,6 @@ function like(s) { return "%" + String(s).replace(/[%_]/g, "") + "%"; }
 // 兼容旧导出：以前的"待确认"标签把 review_status='pending' 当成草稿，
 // 而全库 review_status 都是 pending（历史遗留），导致 126 条事件全被标成草稿待审。
 // 现在统一走 credibility()，只看 status / provenance / confidence / 冲突。
-export function confirmState(row) {
-  return credibility(row).state;
-}
 export function confirmLabel(row) {
   return credibility(row).label;
 }
@@ -79,7 +77,16 @@ export function createMobileArchive(deps) {
   };
 
   // ---------------- 概览与四层入口 ----------------
+  // 2026-12-03 U-064：这一屏要跑十几次全表 COUNT（事件/人物/地点/文档/证据/原话…）。
+  // 注意：这里**没有定时任务**，只在「你点开档案库」时才可能算一次；
+  // 30 分钟内重复进出直接读上次结果（打开→返回→再进 不会连算三遍）。
+  // 新增文档/事件会标脏 archive_overview，所以「刚导入的」立刻能看到。
+  const OVERVIEW_TTL_S = 1800;
   async function overview(env) {
+    const payload = await getOrBuild(env, "archive_overview", OVERVIEW_TTL_S, () => overviewUncached(env));
+    return json(payload);
+  }
+  async function overviewUncached(env) {
     const counts = await one(env,
       "SELECT (SELECT COUNT(*) FROM lifeos_event) AS events," +
       " (SELECT COUNT(*) FROM lifeos_person) AS persons," +
@@ -109,7 +116,7 @@ export function createMobileArchive(deps) {
       " updated_at, COALESCE(pin_rank,0) AS pin_rank FROM lifeos_document" +
       " WHERE deleted_at IS NULL AND pin_rank IS NOT NULL AND pin_rank > 0" + PIN_FIRST_ORDER + " LIMIT 10");
     const c = counts || {};
-    return json({
+    return {
       ok: true,
       generated_at: inboxNow(),
       counts: c,
@@ -137,7 +144,7 @@ export function createMobileArchive(deps) {
         note: "完整性只按云端现有记录统计；未列出的年份或类别不代表没有发生，只代表尚未整理进来。"
       },
       coverage_note: "统计口径=云端 D1 现有记录。"
-    });
+    };
   }
 
   // ---------------- 第一层：我的原话 ----------------

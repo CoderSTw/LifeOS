@@ -21,7 +21,7 @@
 // 全部用内存 fetch 桩可单测；不发真实请求的生产路径由 cron 调用。
 import { beijingDate } from "./health.js";
 import { callModel } from "./model-router.js";
-import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, isBadPersonName, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
+import { AUDIT_SYSTEM, auditVerdictFrom, parseJsonArray, INTENT_SAMPLES, digestSkipSql, junkVerdict, NARRATIVE_SYSTEM, NARRATIVE_TOPICS, NARRATIVE_SOURCE_PRIORITY_SQL, verifyNarrativeItems } from "./daily-batch.js";
 import { normalizeEventTitle } from "./junk-rules.js";
 import { chewMemoirChunk } from "./memoir-chew.js";
 import { classifyIntent } from "./intent.js";

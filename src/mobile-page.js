@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-05T09:55:00Z";
+export const MOBILE_BUILD = "2026-12-05T10:10:00Z";
 
 
 
@@ -5694,6 +5694,10 @@ dialog.ev-dialog::backdrop{
 
     var settleTimer = 0;
 
+    // 上一次键盘态写入的高度：用来挡 iOS 为露光标反复微调 offsetTop 造成的抖动。
+
+    var lastKbH = 0;
+
     // 设备屏幕在"当前朝向"下的高度：只用来挡住离谱值（跨设备脏值 / 旧版本残留），不做精确换算。
 
     // iOS 16+ 旋转时 screen.width/height 会跟着换，所以按当前长短边判定最稳。
@@ -5821,31 +5825,68 @@ dialog.ev-dialog::backdrop{
 
     }
 
+    // 键盘态该把 body 压到多高 = 「可视区下沿在布局坐标里的位置」。
+    // 注意是 offsetTop + height，**不是** height：
+    // iOS 为了露出光标会把整个可视区往上推（visualViewport.offsetTop 变正），
+    // 只按 height 压，dock 就会停在可视区上方一截——表现为「一点键盘输入框就跑到屏幕上面、快跑出去」
+    // （2026-12-05 Owner 第三轮反馈）。用 offsetTop + height 才能让 dock 永远贴着键盘上沿。
+
+    function kbH() {
+
+      if (!vv) return 0;
+
+      var b = (vv.offsetTop || 0) + (vv.height || 0);
+
+      var v = sane(b, 200);
+
+      if (!v) return 0;
+
+      // 不可能比"没键盘时的整屏"还高
+      if (baseH && v > baseH) return baseH;
+
+      return v;
+
+    }
+
     function openKb() {
 
       focused = true;
 
       document.body.classList.add('kbd-open');
 
-      if (vv && vv.height > 200) setH(vv.height, 200);
+      lastKbH = 0; // 强制先按当前可视区写一次，不等 4px 阈值
+
+      if (kbH()) setH(kbH(), 200);
 
     }
 
     // 键盘开着时一直跟着键盘上沿走。
-
-    // iOS 的 vv.height 常常比 focus 事件晚一拍才到，只靠 openKb 一次会漏（输入框被键盘压住）。
+    // iOS 的 vv.height / vv.offsetTop 都比 focus 事件晚，且会在 scroll 事件里继续变
+    // （不只是 resize），所以两个事件都要跟。
 
     function trackKb() {
 
       if (!focused) return;
 
-      if (vv && vv.height > 200) setH(vv.height, 200);
+      var h = kbH();
+
+      if (!h) return;
+
+      // 4px 以内不动：iOS 会为露光标反复微调 offsetTop，跟着抖会看到输入框上下跳。
+
+      if (lastKbH && Math.abs(h - lastKbH) < 4) return;
+
+      lastKbH = h;
+
+      setH(h, 200);
 
     }
 
     function closeKb() {
 
       focused = false;
+
+      lastKbH = 0;
 
       document.body.classList.remove('kbd-open');
 
@@ -5962,6 +6003,11 @@ dialog.ev-dialog::backdrop{
     window.addEventListener('resize', onViewport);
 
     if (vv && vv.addEventListener) vv.addEventListener('resize', onViewport);
+
+    // iOS 把可视区往上推的时候，offsetTop 是在 scroll 事件里变的（resize 不一定再发）。
+    // 不跟这个事件，dock 就会停在旧位置——「输入框跑到上面」的另一半原因。
+
+    if (vv && vv.addEventListener) vv.addEventListener('scroll', function () { if (focused) trackKb(); });
 
     // 旋转：等布局落定后按新朝向重设基准（此时高度变小是合法的）。
 

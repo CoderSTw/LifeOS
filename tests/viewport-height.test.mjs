@@ -245,4 +245,22 @@ t("13：诊断浮层要能在主屏 App 里打开（连点版本号 5 次）", (
   assert.ok(page.includes("layoutH=' + document.documentElement.clientHeight"), "诊断面板里有 layoutH");
 });
 
+t("14：iOS 把可视区整体上推（offsetTop>0）时 dock 要贴着键盘上沿，不能跑到屏幕上方", () => {
+  const env = makeEnv({ height: 844 });
+  env.vv.height = 500;
+  env.vv.offsetTop = 300;   // iOS 为了露出光标把可视区上推
+  env.fireDoc("focusin", { id: "input", tagName: "TEXTAREA" });
+  assert.equal(env.appH(), "800px", "body = offsetTop + height，dock 才落在可视区下沿");
+});
+
+t("15：offsetTop 在 scroll 事件里变化时也要立刻跟（resize 不一定再发）", () => {
+  const env = makeEnv({ height: 844 });
+  env.vv.height = 500;
+  env.fireDoc("focusin", { id: "input", tagName: "TEXTAREA" });
+  assert.equal(env.appH(), "500px");
+  env.vv.offsetTop = 120;
+  env.fireVV("scroll");
+  assert.equal(env.appH(), "620px", "scroll 里 offsetTop 变了要立刻跟");
+});
+
 console.log(`\nviewport-height: ${n - bad}/${n} passed`);

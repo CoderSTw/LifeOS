@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-05T03:20:00Z";
+export const MOBILE_BUILD = "2026-12-05T06:47:22Z";
 
 
 
@@ -3403,7 +3403,9 @@ html{interpolate-size:allow-keywords}
 
 }
 
-/* 模式联动：切到 AI 详答=蓝边淡蓝影，切到回忆=黄边淡黄影；默认极简灰。互斥由 JS 保证。 */
+/* 模式联动（2026-12-05 Owner 拍板三按钮）：记录=淡绿边，问答=淡蓝边，回忆=淡黄边。互斥由 JS 保证。 */
+
+.composer.record-on{border-color:var(--st-ok-line);box-shadow:0 1px 3px rgba(34,160,107,.05),0 4px 16px var(--st-ok-bg)}
 
 .composer.ai-on{border-color:rgba(77,107,254,.55);box-shadow:0 1px 3px rgba(77,107,254,.06),0 4px 16px var(--st-ask-bg)}
 
@@ -3429,7 +3431,8 @@ html{interpolate-size:allow-keywords}
 
 .composer-toggles{display:flex;align-items:center;gap:6px;min-width:0}
 
-/* AI 详答 / 回忆：输入区下沿两枚胶囊，放输入框前；ON 用主色实心，OFF 透明描边。 */
+/* 三模式胶囊（2026-12-05 Owner 拍板）：记录（绿）/ 问答（蓝）/ 回忆（黄），顺序固定；
+   ON 用浅底 + 对应深字 + 淡描边（走设计令牌 --st-*），OFF 透明描边；三选一互斥。 */
 
 .ai-toggle{
 
@@ -3443,7 +3446,9 @@ html{interpolate-size:allow-keywords}
 
 }
 
-.ai-toggle[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:var(--fw-strong)}
+.ai-toggle[aria-pressed="true"]{background:var(--st-ask-bg);border-color:var(--st-ask-line);color:var(--st-ask-ink);font-weight:var(--fw-strong)}
+
+.record-toggle[aria-pressed="true"]{background:var(--st-ok-bg);border-color:var(--st-ok-line);color:var(--st-ok-ink);font-weight:var(--fw-strong)}
 
 .ai-toggle:active{opacity:.75}
 
@@ -3453,11 +3458,11 @@ html{interpolate-size:allow-keywords}
 
 .composer.ai-on .send{box-shadow:0 0 0 3px rgba(77,107,254,.16)}
 
-/* 回忆模式（2026-11-22 Owner 定浅黄）：与详答互斥的第三个开关。
+/* 回忆模式（2026-11-22 Owner 定浅黄，2026-12-05 改浅底深字）：三选一的第三档。
 
-   ON 用琥珀实心 + composer 光晕换黄；按钮文案恒定，靠底色表达状态。 */
+   ON 用淡黄底 + 琥珀深字 + 淡描边 + composer 光晕换黄；按钮文案恒定，靠底色表达状态。 */
 
-.memo-toggle[aria-pressed="true"]{background:var(--yellow);border-color:var(--yellow);color:#fff;font-weight:var(--fw-strong)}
+.memo-toggle[aria-pressed="true"]{background:var(--st-wait-bg);border-color:var(--st-wait-line);color:var(--st-wait-ink);font-weight:var(--fw-strong)}
 
 /* ＋ 更多操作：和模式按钮同一行，固定方形胶囊，一眼能找到 */
 
@@ -3689,13 +3694,15 @@ dialog.ev-dialog::backdrop{
 
   <div class="composer" id="composer">
 
-    <textarea id="input" rows="2" maxlength="2000" placeholder="记一句，或问一句…" enterkeyhint="send"></textarea>
+    <textarea id="input" rows="2" maxlength="2000" placeholder="记一句，先存原话再整理…" enterkeyhint="send"></textarea>
 
     <div class="composer-foot">
 
       <span class="composer-toggles">
 
-        <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="AI 详答开关">AI 详答</button>
+        <button id="recordToggle" class="ai-toggle record-toggle" type="button" aria-pressed="true" aria-label="记录模式（默认）">记录</button>
+
+        <button id="aiToggle" class="ai-toggle" type="button" aria-pressed="false" aria-label="问答模式开关">问答</button>
 
         <button id="memoToggle" class="ai-toggle memo-toggle" type="button" aria-pressed="false" aria-label="回忆模式开关">回忆</button>
 
@@ -5041,6 +5048,8 @@ dialog.ev-dialog::backdrop{
 
   var chat = $('chat'), empty = $('empty'), input = $('input'), sendBtn = $('send');
 
+  var recordToggleBtn = $('recordToggle');
+
   var aiToggleBtn = $('aiToggle');
 
   var memoToggleBtn = $('memoToggle');
@@ -5067,6 +5076,10 @@ dialog.ev-dialog::backdrop{
 
   var maskPref = 'default';
 
+  // 输入模式三选一（2026-12-05 Owner 拍板）：record（绿，默认）/ ask（蓝）/ memo（黄）。
+  // inputMode 是单一事实源；aiMode / memoMode 是发送链路兼容的派生量，不单独赋值。
+  var inputMode = 'record';
+
   var aiMode = false;
 
   var memoMode = false;
@@ -5085,13 +5098,9 @@ dialog.ev-dialog::backdrop{
 
   try { maskPref = localStorage.getItem(MASK_STORE) || 'default'; } catch (e) {}
 
-  try { aiMode = localStorage.getItem(AI_MODE_STORE) === '1'; } catch (e) {}
-
-  try { memoMode = localStorage.getItem(MEMO_MODE_STORE) === '1'; } catch (e) {}
-
-  // 详答与回忆互斥（回忆优先级高）：老 localStorage 里两个都为 1 时不能双开。
-
-  if (memoMode) aiMode = false;
+  // 2026-12-05 Owner 拍板：一上来点亮的是「记录」，每次打开都从记录模式起步，
+  // 不再从 localStorage 恢复上次的问答/回忆状态（三按钮即选即用，不留隐式模式）。
+  // 兼容：老键仍写但不读，避免升级后停留在用户意料之外的模式里。
 
   try { sessionId = localStorage.getItem(SESSION_STORE) || ''; } catch (e) {}
 
@@ -6037,103 +6046,69 @@ dialog.ev-dialog::backdrop{
 
 
 
-  // AI 详答两态开关：只切内容深度，不切模型/角色（模型仍走自动免费池）。
+  // 三模式互斥切换（2026-12-05 Owner 拍板：记录 / 问答 / 回忆，默认记录）。
+  // 记录：原话进 inbox 后台整理；问答：AI 详答（混合档案+联网）；回忆：逐字进原版回忆录。
+  // 不自动弹键盘（沿用 2026-11-23 口径）：切完模式用户自己点输入框。
 
-  function renderAiToggle() {
+  function renderInputMode() {
 
-    if (!aiToggleBtn) return;
+    if (recordToggleBtn) recordToggleBtn.setAttribute('aria-pressed', inputMode === 'record' ? 'true' : 'false');
 
-    aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
+    if (aiToggleBtn) aiToggleBtn.setAttribute('aria-pressed', inputMode === 'ask' ? 'true' : 'false');
 
-    // 按图文案恒定：状态靠底色 + aria-pressed，不再把「· 开」拼进胶囊（2026-11-23）
-
-    input.placeholder = aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…';
-
-    var composer = $('composer');
-
-    if (composer) composer.classList.toggle('ai-on', aiMode);
-
-  }
-
-  // 回忆模式开关（2026-11-22）：与 AI 详答互斥。ON 时输入不再进对话/检索，
-
-  // 而是逐字追加进「lifeos 口述回忆录.md」原版（memoir/say），回执只报段数与字数。
-
-  function renderMemoToggle() {
-
-    if (!memoToggleBtn) return;
-
-    memoToggleBtn.setAttribute('aria-pressed', memoMode ? 'true' : 'false');
+    if (memoToggleBtn) memoToggleBtn.setAttribute('aria-pressed', inputMode === 'memo' ? 'true' : 'false');
 
     var composer = $('composer');
 
-    if (composer) composer.classList.toggle('memo-on', memoMode);
+    if (composer) {
 
-    if (aiToggleBtn) {
+      composer.classList.toggle('record-on', inputMode === 'record');
 
-      aiToggleBtn.setAttribute('aria-pressed', aiMode ? 'true' : 'false');
+      composer.classList.toggle('ai-on', inputMode === 'ask');
 
-      if (composer) composer.classList.toggle('ai-on', aiMode);
+      composer.classList.toggle('memo-on', inputMode === 'memo');
 
     }
 
-    input.placeholder = memoMode ? '想到哪写到哪，原话存进回忆录原版…'
+    // 文案恒定：状态靠浅底色 + aria-pressed，不拼「· 开」进胶囊（2026-11-23 口径）
 
-      : (aiMode ? '问一句，联网检索后详答…' : '记一句，或问一句…');
+    input.placeholder = inputMode === 'memo' ? '想到哪写到哪，原话存进回忆录原版…'
 
-  }
-
-  if (memoToggleBtn) {
-
-    memoToggleBtn.addEventListener('click', function () {
-
-      memoMode = !memoMode;
-
-      if (memoMode) aiMode = false;   // 互斥：进回忆就退出详答
-
-      try {
-
-        localStorage.setItem(MEMO_MODE_STORE, memoMode ? '1' : '0');
-
-        localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
-
-      } catch (e) {}
-
-      renderMemoToggle();
-
-      // 2026-11-23 Owner：切模式不自动弹键盘（和 AI 详答一致）。想输入时用户自会点输入框。
-
-    });
+      : (inputMode === 'ask' ? '问一句，联网检索后详答…' : '记一句，先存原话再整理…');
 
   }
 
-  if (aiToggleBtn) {
+  function setInputMode(mode) {
 
-    aiToggleBtn.addEventListener('click', function () {
+    if (mode !== 'record' && mode !== 'ask' && mode !== 'memo') return;
 
-      aiMode = !aiMode;
+    inputMode = mode;
 
-      if (aiMode) memoMode = false;   // 互斥：进详答就退出回忆
+    aiMode = mode === 'ask';
 
-      try {
+    memoMode = mode === 'memo';
 
-        localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
+    try {
 
-        localStorage.setItem(MEMO_MODE_STORE, memoMode ? '1' : '0');
+      // 兼容老键：写上但不读（冷启动恒记录，见上方初始化）
 
-      } catch (e) {}
+      localStorage.setItem(AI_MODE_STORE, aiMode ? '1' : '0');
 
-      renderAiToggle();
+      localStorage.setItem(MEMO_MODE_STORE, memoMode ? '1' : '0');
 
-      renderMemoToggle();
+    } catch (e) {}
 
-    });
+    renderInputMode();
 
   }
 
-  renderAiToggle();
+  if (recordToggleBtn) recordToggleBtn.addEventListener('click', function () { setInputMode('record'); });
 
-  renderMemoToggle();
+  if (aiToggleBtn) aiToggleBtn.addEventListener('click', function () { setInputMode(inputMode === 'ask' ? 'record' : 'ask'); });
+
+  if (memoToggleBtn) memoToggleBtn.addEventListener('click', function () { setInputMode(inputMode === 'memo' ? 'record' : 'memo'); });
+
+  renderInputMode();
 
 
 
@@ -8161,6 +8136,8 @@ dialog.ev-dialog::backdrop{
 
     var op = pendingOp;
 
+    // 保持既有行为：非问答态且像随手记就双写一份到随手记 md。
+    // （记录模式下 inbox + 随手记双写是否重复，记为待定问题，等 Owner 拍板再动）
     if (!aiMode && looksLikeNote(text)) {
 
       kit('note/save', {
@@ -8191,7 +8168,10 @@ dialog.ev-dialog::backdrop{
 
         session_id: sessionId, operation_id: op,
 
-        force_intent: aiMode ? '' : (opts.forceIntent || ''),
+        // 三按钮语义确定：点亮「记录」即强制 record（先存原话再后台整理）；
+        // 「问答」走 AI 详答链（mode=ai 已强制 ask）；「回忆」在上面独立 return 了。
+        // opts.forceIntent 留给「我理解成…」手动改判，优先级更高。
+        force_intent: aiMode ? '' : (opts.forceIntent || (inputMode === 'record' ? 'record' : '')),
 
         mode: aiMode ? 'ai' : 'normal'
 

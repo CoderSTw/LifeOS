@@ -40,15 +40,19 @@ t("A：冷启动不再读回上次对话（localStorage 恢复已停用）", () 
 
 
 
-t("B：回忆开关存在且浅黄，与详答互斥", () => {
+t("B：三模式按钮（记录/问答/回忆）存在且浅色，互斥单选（2026-12-05 换设计）", () => {
 
-  assert.ok(page.includes('id="memoToggle"'), "按钮存在");
+  assert.ok(page.includes('id="recordToggle"') && page.includes('id="aiToggle"') && page.includes('id="memoToggle"'), "三枚按钮都在");
 
-  assert.ok(page.includes(".memo-toggle[aria-pressed=\"true\"]{background:var(--yellow)"), "浅黄激活态");
+  assert.ok(page.includes(".record-toggle[aria-pressed=\"true\"]{background:var(--st-ok-bg)"), "记录浅绿激活态");
 
-  assert.ok(page.includes("if (memoMode) aiMode = false;"), "互斥1");
+  assert.ok(page.includes(".ai-toggle[aria-pressed=\"true\"]{background:var(--st-ask-bg)"), "问答浅蓝激活态");
 
-  assert.ok(page.includes("if (aiMode) memoMode = false;"), "互斥2");
+  assert.ok(page.includes(".memo-toggle[aria-pressed=\"true\"]{background:var(--st-wait-bg)"), "回忆浅黄激活态");
+
+  assert.ok(page.includes("inputMode = mode;") && page.includes("aiMode = mode === 'ask';") && page.includes("memoMode = mode === 'memo';"), "三选一互斥由 setInputMode 统一派生");
+
+  assert.ok(page.includes("var inputMode = 'record';"), "冷启动默认记录");
 
 });
 
@@ -154,17 +158,19 @@ t("D：横屏「今天」已换成运动入口，右下放射弧复用同一套 
 
 
 
-t("E：输入框两层结构全局统一（上文字 + 左下两胶囊 + 右下发送），去掉小字", () => {
+t("E：输入框两层结构全局统一（上文字 + 左下三胶囊 + 右下发送），去掉小字", () => {
 
-  // HTML：两层容器 + 两枚胶囊 + 独立发送钮，textarea 起步两行。
+  // HTML：两层容器 + 三枚胶囊（记录/问答/回忆）+ 独立发送钮，textarea 起步两行。
 
-  assert.ok(/<div class="composer-foot">[\s\S]{0,600}?<button id="send"/.test(page),
+  assert.ok(/<div class="composer-foot">[\s\S]{0,700}?<button id="send"/.test(page),
 
     "composer-foot 两层结构存在且含发送钮");
 
   assert.ok(/<textarea id="input" rows="2"/.test(page), "输入框起步两行");
 
-  assert.ok(page.includes('id="aiToggle"') && page.includes('id="memoToggle"'), "AI 详答/回忆两枚胶囊");
+  assert.ok(page.includes('id="recordToggle"') && page.includes('id="aiToggle"') && page.includes('id="memoToggle"'), "记录/问答/回忆三枚胶囊");
+
+  assert.ok(/<button id="recordToggle"[\s\S]{0,120}?aria-pressed="true"/.test(page), "记录默认点亮");
 
   // 两处 .composer CSS（基础 + 覆盖档）都要是纵向两层，不能留单行 flex。
 
@@ -212,13 +218,15 @@ t("F：横屏运动弧不被 rail 隐藏（真机不展开根因）+ rAF 双保�
 
 
 
-t("G：切回忆/详答不自动弹键盘", () => {
+t("G：切模式不自动弹键盘（记录/问答/回忆统一）", () => {
 
-  // 回忆 toggle 分支不再有 input.focus()（之前点回忆弹键盘、点详答不弹，不一致）。
+  // 2026-12-05：三按钮统一走 setInputMode，整块不含 input.focus()。
 
-  var memoBlock = page.slice(page.indexOf("memoToggleBtn.addEventListener"), page.indexOf("if (aiToggleBtn)"));
+  var modeBlock = page.slice(page.indexOf("function renderInputMode()"), page.indexOf("// ---------- 底部面板"));
 
-  assert.ok(!/input\.focus\(\)/.test(memoBlock), "回忆分支不自动聚焦输入框");
+  assert.ok(modeBlock.includes("function setInputMode(mode)"), "统一切换函数存在");
+
+  assert.ok(!/input\.focus\(\)/.test(modeBlock), "切模式不自动聚焦输入框");
 
 });
 

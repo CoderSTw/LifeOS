@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-05T09:25:00Z";
+export const MOBILE_BUILD = "2026-12-05T09:55:00Z";
 
 
 
@@ -5712,7 +5712,10 @@ dialog.ev-dialog::backdrop{
 
     }
 
-    // 高度合理范围过滤：太小（键盘收缩态 / 启动过渡态）直接判无效；离谱的大值压回屏幕高。
+    // 高度合理范围过滤：太小（键盘收缩态 / 启动过渡态）直接判无效。
+    // **不做"压回屏幕高"的收紧**——2026-12-05 就是这道闸把正确高度压小了：
+    // 某些机型/折叠屏 window.screen 报的不是当前窗口尺寸，一旦 vv.height 比它大，
+    // 正确的值会被压成 3/4 屏，下半截照样空白。上限只留一个很宽的兜底防垃圾值。
 
     function sane(h, min) {
 
@@ -5722,27 +5725,79 @@ dialog.ev-dialog::backdrop{
 
       if (!h || h < (min || 320)) return 0;
 
-      var cap = screenH();
+      var cap = Math.max(screenH(), layoutH());
 
-      if (cap && h > cap * 1.15) return Math.round(cap);
+      if (cap && h > cap * 1.6) return Math.round(cap * 1.6);
 
       return h;
 
     }
 
-    // 实时"没键盘时应该是多高"：优先 visualViewport.height（PWA 里等于真实可视区）。
+    // 布局视口高度 = documentElement.clientHeight。
+    // 这是"body 该正好铺满"的权威数字：不受 dvh/vh 卡住影响，也不受 iOS 缩放影响。
 
-    // 不用 Math.max(innerHeight, vv.height)：Safari 里 innerHeight 是"工具栏收起"的大视口，
+    function layoutH() {
 
-    // 取大反而会让 body 比可视区高、底部被切掉。
+      var d = document.documentElement;
 
-    function liveH() {
+      return (d && d.clientHeight) || 0;
 
-      var v = sane(vv && vv.height);
+    }
 
-      if (v) return v;
+    // 主屏图标打开的独立 App（没有浏览器工具栏，布局视口与可视区理应一致）。
 
-      return sane(window.innerHeight) || 0;
+    function isStandalone() {
+
+      try {
+
+        if (window.navigator && window.navigator.standalone === true) return true;
+
+        if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return true;
+
+      } catch (e) {}
+
+      return false;
+
+    }
+
+    // 无键盘时的基准高度。
+    // 独立 App 里取「布局视口 / 可视区」的较大值：任何一边被 iOS 卡在收缩值
+    // （dvh 卡住、启动过渡态、screen 报错尺寸），另一边仍然是对的，取大就不会只剩半屏/3/4 屏。
+    // 浏览器里两者可能不等（工具栏收起的大视口），仍以可视区 vv.height 为准。
+
+    function baseNow() {
+
+      var v = sane(vv && vv.height) || sane(window.innerHeight) || 0;
+
+      if (!isStandalone()) return v;
+
+      var l = sane(layoutH());
+
+      if (l && v) return Math.max(l, v);
+
+      return l || v || 0;
+
+    }
+
+    // 兜底自检：没有键盘时 body 必须铺满布局视口，短了就是下半截空白——直接补上。
+
+    function verifyFill() {
+
+      if (focused) return;
+
+      var l = sane(layoutH());
+
+      if (!l) return;
+
+      var bh = document.body.getBoundingClientRect().height;
+
+      if (bh > 0 && bh < l - 8) {
+
+        baseH = l;
+
+        setH(l);
+
+      }
 
     }
 
@@ -5846,7 +5901,7 @@ dialog.ev-dialog::backdrop{
 
       if (focused) return;
 
-      var h = liveH();
+      var h = baseNow();
 
       if (!h) return;
 
@@ -5858,6 +5913,10 @@ dialog.ev-dialog::backdrop{
 
       if (rotated || !baseW) baseW = w;
 
+      // 变矮一律不跟（除旋转）：键盘收缩、iOS 启动过渡态、dvh 卡住都是"变矮"，
+      // 都不是真基准。这里刻意不加"两边都变矮就认"的分支——iOS 26/27 卡住时
+      // 布局视口和可视区会一起变小，一认就把半屏 bug 放回来了。
+
       if (rotated || !baseH || h > baseH + 24) {
 
         baseH = h;
@@ -5865,6 +5924,8 @@ dialog.ev-dialog::backdrop{
         setH(baseH);
 
       }
+
+      verifyFill();
 
     }
 
@@ -5924,9 +5985,17 @@ dialog.ev-dialog::backdrop{
 
     // 顺手清掉，避免以后又被读回来。
 
-    baseH = liveH() || 0;
+    baseH = baseNow() || 0;
 
     setH(baseH);
+
+    // 首帧之后、以及 300ms 后各补一次自检：iOS 冷启动的视口常常晚一两拍才稳定。
+
+    if (window.requestAnimationFrame) requestAnimationFrame(verifyFill);
+
+    setTimeout(verifyFill, 300);
+
+    setTimeout(verifyFill, 900);
 
     try { localStorage.removeItem('lifeos_viewport_base_h'); } catch (e) {}
 
@@ -13746,6 +13815,43 @@ dialog.ev-dialog::backdrop{
 
   $('verLine').textContent = 'v2.0';
 
+  // 视口诊断入口（2026-12-05）：主屏 App 里没法敲 ?diag=1，所以设置页底部
+  // 连点版本号 5 次（1.5 秒内）即开关诊断浮层——写 localStorage 标记后重载。
+
+  (function () {
+
+    var vl = $('verLine');
+
+    if (!vl || !vl.addEventListener) return;
+
+    var n = 0, last = 0;
+
+    vl.addEventListener('click', function () {
+
+      var now = Date.now();
+
+      if (now - last > 1500) n = 0;
+
+      last = now;
+
+      if (++n < 5) return;
+
+      n = 0;
+
+      try {
+
+        if (localStorage.getItem('lifeos_diag') === '1') localStorage.removeItem('lifeos_diag');
+
+        else localStorage.setItem('lifeos_diag', '1');
+
+      } catch (e) { return; }
+
+      location.reload();
+
+    });
+
+  })();
+
 
 
   // 键盘弹出时把最后一条消息顶上来，别让输入框盖住内容
@@ -14981,7 +15087,18 @@ dialog.ev-dialog::backdrop{
 
     var q = loc.search || '', h = loc.hash || '';
 
-    if (q.indexOf('diag=1') < 0 && h.indexOf('diag') < 0) return;
+    // 两个入口：?diag=1（电脑/浏览器），或设置页底部连点版本号 5 次（主屏 App 里没法敲 URL）。
+    // 后者写 localStorage 标记再重载；浮层「关闭」会把标记清掉。
+
+    if (q.indexOf('diag=1') < 0 && h.indexOf('diag') < 0) {
+
+      var forced = false;
+
+      try { forced = localStorage.getItem('lifeos_diag') === '1'; } catch (e) {}
+
+      if (!forced) return;
+
+    }
 
 
 
@@ -15127,9 +15244,10 @@ dialog.ev-dialog::backdrop{
 
         ['visualViewport', Math.round(vv.width || 0) + '×' + Math.round(vv.height || 0) + '  scale=' + (vv.scale || 1) + '  off=' + Math.round(vv.offsetLeft || 0) + ',' + Math.round(vv.offsetTop || 0)],
 
-        // 半屏 bug（2026-12-05）排查用：--app-h 就是 body 高度，和 vv.height 差太多就是布局错了。
+        // 半屏/3-4 屏 bug（2026-12-05）排查用：--app-h 就是 body 高度，
+        // 和 layoutH（布局视口，body 该铺满的地方）差太多就是布局错了。
 
-        ['--app-h', (document.body.style.getPropertyValue('--app-h') || '(unset)') + '  bodyH=' + Math.round(document.body.getBoundingClientRect().height)],
+        ['--app-h', (document.body.style.getPropertyValue('--app-h') || '(unset)') + '  bodyH=' + Math.round(document.body.getBoundingClientRect().height) + '  layoutH=' + document.documentElement.clientHeight + '  scale=' + ((window.visualViewport && window.visualViewport.scale) || 1)],
 
         ['safe T/R/B/L', sa.join(' / ')],
 
@@ -15244,6 +15362,10 @@ dialog.ev-dialog::backdrop{
       window.removeEventListener('resize', render);
 
       if (window.visualViewport) visualViewport.removeEventListener('resize', render);
+
+      // 连点版本号打开的那种，关掉时把标记一起清掉，下次打开不会再冒出来。
+
+      try { localStorage.removeItem('lifeos_diag'); } catch (e) {}
 
     });
 

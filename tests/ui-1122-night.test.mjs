@@ -240,8 +240,11 @@ t("F：键盘回退白条——JS 接管 body 高度(--app-h)破 iOS 26/27 dvh �
 
   // 2026-12-05 半屏 bug：基准高度改为「只抬不降」，且不再采信 localStorage 里的旧值
   // （旧实现把键盘收缩值当基准存起来，冷启动无条件读回 → body 半个屏）。
+  // 同日第二轮：主屏 App 里取「布局视口 / 可视区」较大值，防止只剩 3/4 屏。
 
-  assert.ok(page.includes("baseH = liveH() || 0;"), "冷启动基准高度取实时视口");
+  assert.ok(page.includes("baseH = baseNow() || 0;"), "冷启动基准高度取实时视口");
+
+  assert.ok(page.includes("if (l && v) return Math.max(l, v);"), "主屏 App 取布局视口与可视区较大值");
 
   assert.ok(page.includes("if (rotated || !baseH || h > baseH + 24) {"), "基准只抬不降（除旋转），防键盘收缩值污染");
 

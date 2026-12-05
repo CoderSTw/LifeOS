@@ -59,7 +59,7 @@ t("5：三种模式的发送语义各自确定", () => {
 });
 
 t("6：构建号已 bump（UI 改动必须刷新 iOS 缓存）", () => {
-  assert.ok(page.includes('export const MOBILE_BUILD = "2026-12-05T09:25:00Z"'), "构建号为本次半屏 bug 修复版本");
+  assert.ok(page.includes('export const MOBILE_BUILD = "2026-12-05T09:55:00Z"'), "构建号为本次半屏 bug 修复版本");
 });
 
 console.log(`\ninput-mode: ${n - bad}/${n} passed`);

@@ -238,9 +238,14 @@ t("F：键盘回退白条——JS 接管 body 高度(--app-h)破 iOS 26/27 dvh �
 
   assert.ok(page.includes("setProperty('--app-h'"), "JS 动态设置 --app-h");
 
-  assert.ok(/var baseH = \(vv && vv\.height\) \|\| window\.innerHeight/.test(page), "记录无键盘基准高度");
+  // 2026-12-05 半屏 bug：基准高度改为「只抬不降」，且不再采信 localStorage 里的旧值
+  // （旧实现把键盘收缩值当基准存起来，冷启动无条件读回 → body 半个屏）。
 
-  assert.ok(/if \(focused \|\| !vv\) return;/.test(page), "只在无键盘时更新基准（防收缩值污染）");
+  assert.ok(page.includes("baseH = liveH() || 0;"), "冷启动基准高度取实时视口");
+
+  assert.ok(page.includes("if (rotated || !baseH || h > baseH + 24) {"), "基准只抬不降（除旋转），防键盘收缩值污染");
+
+  assert.ok(!page.includes("localStorage.getItem('lifeos_viewport_base_h')"), "不再采信持久化的旧基准");
 
   assert.ok(page.includes("var stages = [0, 80, 300]"), "失焦后多档延时兜底恢复");
 

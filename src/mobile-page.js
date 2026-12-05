@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-05T08:52:00Z";
+export const MOBILE_BUILD = "2026-12-05T09:25:00Z";
 
 
 
@@ -5682,19 +5682,69 @@ dialog.ev-dialog::backdrop{
 
     var focused = false;
 
-    var baseH = (vv && vv.height) || window.innerHeight || 0;
+    // 基准宽度：只有宽度真的变了（旋转 / 分屏 / 折叠）才允许"基准高度"变小。
 
-    var BASE_KEY = 'lifeos_viewport_base_h';
+    // 宽度没变而高度变矮，只可能是键盘弹出或 iOS 启动/工具栏过渡态——都不是真基准。
 
-    try {
+    var baseW = window.innerWidth || 0;
 
-      var saved = parseInt(localStorage.getItem(BASE_KEY), 10);
+    // 基准高度 = 没有键盘时 body 应该是多高。0 表示还没校准过。
 
-      // 只接受合理值：太小的（可能是上次键盘态存的收缩值）丢弃
+    var baseH = 0;
 
-      if (saved > 300) baseH = saved;
+    var settleTimer = 0;
 
-    } catch (e) {}
+    // 设备屏幕在"当前朝向"下的高度：只用来挡住离谱值（跨设备脏值 / 旧版本残留），不做精确换算。
+
+    // iOS 16+ 旋转时 screen.width/height 会跟着换，所以按当前长短边判定最稳。
+
+    function screenH() {
+
+      var s = window.screen || {};
+
+      var sw = s.width || 0, sh = s.height || 0;
+
+      if (!sw || !sh) return 0;
+
+      var portrait = (window.innerWidth || 0) <= (window.innerHeight || 0);
+
+      return portrait ? Math.max(sw, sh) : Math.min(sw, sh);
+
+    }
+
+    // 高度合理范围过滤：太小（键盘收缩态 / 启动过渡态）直接判无效；离谱的大值压回屏幕高。
+
+    function sane(h, min) {
+
+      h = Math.round(h || 0);
+
+      // min 默认 320：冷启动/基准高度的下限。键盘态另传 200（小屏 + 键盘会低到 300 出头）。
+
+      if (!h || h < (min || 320)) return 0;
+
+      var cap = screenH();
+
+      if (cap && h > cap * 1.15) return Math.round(cap);
+
+      return h;
+
+    }
+
+    // 实时"没键盘时应该是多高"：优先 visualViewport.height（PWA 里等于真实可视区）。
+
+    // 不用 Math.max(innerHeight, vv.height)：Safari 里 innerHeight 是"工具栏收起"的大视口，
+
+    // 取大反而会让 body 比可视区高、底部被切掉。
+
+    function liveH() {
+
+      var v = sane(vv && vv.height);
+
+      if (v) return v;
+
+      return sane(window.innerHeight) || 0;
+
+    }
 
 
 
@@ -5704,13 +5754,15 @@ dialog.ev-dialog::backdrop{
 
     }
 
-    function setH(h) {
+    function setH(h, min) {
 
-      document.body.style.setProperty
+      // 无效高度一律不写：宁可保持上一次的值，也不能把 body 写成 0 / 键盘收缩值。
 
-        ? document.body.style.setProperty('--app-h', h ? (h + 'px') : '')
+      var v = sane(h, min);
 
-        : (document.body.style.height = h ? (h + 'px') : '');
+      if (!v) return;
+
+      document.body.style.setProperty('--app-h', v + 'px');
 
     }
 
@@ -5720,7 +5772,19 @@ dialog.ev-dialog::backdrop{
 
       document.body.classList.add('kbd-open');
 
-      setH(vv ? vv.height : 0);
+      if (vv && vv.height > 200) setH(vv.height, 200);
+
+    }
+
+    // 键盘开着时一直跟着键盘上沿走。
+
+    // iOS 的 vv.height 常常比 focus 事件晚一拍才到，只靠 openKb 一次会漏（输入框被键盘压住）。
+
+    function trackKb() {
+
+      if (!focused) return;
+
+      if (vv && vv.height > 200) setH(vv.height, 200);
 
     }
 
@@ -5752,6 +5816,10 @@ dialog.ev-dialog::backdrop{
 
       });
 
+      // 收尾后再按实时视口校准一次：键盘动画彻底结束后的 vv.height 才是真值。
+
+      scheduleSettle(360);
+
     }
 
     function onFocusIn(e) { if (isChatInput(e.target)) openKb(); }
@@ -5764,19 +5832,35 @@ dialog.ev-dialog::backdrop{
 
 
 
-    // 只在没有键盘时更新基准高度（旋转/工具栏收放/分屏也会变，需要跟着更新）。
+    // 校准基准高度：**只抬不降**。
 
-    function rememberBase() {
+    // 变矮几乎只有两种可能——键盘弹出（任何输入框，不止聊天框）、iOS 启动/工具栏过渡态。
 
-      if (focused || !vv) return;
+    // 这两种都不能当基准：旧版把键盘收缩值当基准，还写进 localStorage，
 
-      var h = vv.height;
+    // 冷启动无条件采信 → body 被锁成半个屏，下半截全空白（2026-12-05 Owner 报的 bug）。
 
-      if (h > 300 && Math.abs(h - baseH) > 24) {
+    // 只有 rotated（宽度真变了）才允许把基准改小。
+
+    function settle(rotated) {
+
+      if (focused) return;
+
+      var h = liveH();
+
+      if (!h) return;
+
+      var w = window.innerWidth || 0;
+
+      // 宽度对不上就是旋转/分屏：即使调用方没说是旋转，这里也认。
+
+      if (!rotated && baseW && w && Math.abs(w - baseW) > 40) rotated = true;
+
+      if (rotated || !baseW) baseW = w;
+
+      if (rotated || !baseH || h > baseH + 24) {
 
         baseH = h;
-
-        try { localStorage.setItem(BASE_KEY, String(h)); } catch (e) {}
 
         setH(baseH);
 
@@ -5784,13 +5868,67 @@ dialog.ev-dialog::backdrop{
 
     }
 
-    window.addEventListener('resize', rememberBase);
+    // 视口变化是连串事件（键盘动画 ~250ms、iOS 工具栏收放），等它安静下来再取真值。
 
-    if (vv && vv.addEventListener) vv.addEventListener('resize', rememberBase);
+    function scheduleSettle(delay) {
 
-    // 冷启动：把基准高度写进 CSS 变量，保证第一帧就对齐真实视口。
+      if (settleTimer) clearTimeout(settleTimer);
+
+      settleTimer = setTimeout(function () {
+
+        settleTimer = 0;
+
+        settle(false);
+
+      }, delay || 140);
+
+    }
+
+    function onViewport() {
+
+      if (focused) { trackKb(); return; }
+
+      // 宽度的记账放在 settle() 里做，这里只决定等待时长（旋转要等布局落定）。
+
+      var w = window.innerWidth || 0;
+
+      var rotated = !!(baseW && w && Math.abs(w - baseW) > 40);
+
+      scheduleSettle(rotated ? 320 : 140);
+
+    }
+
+    window.addEventListener('resize', onViewport);
+
+    if (vv && vv.addEventListener) vv.addEventListener('resize', onViewport);
+
+    // 旋转：等布局落定后按新朝向重设基准（此时高度变小是合法的）。
+
+    window.addEventListener('orientationchange', function () {
+
+      setTimeout(function () { baseW = 0; settle(true); }, 320);
+
+    });
+
+    // 回到前台 / 从 bfcache 回来：iOS 常把视口高度留成旧值，校准一次。
+
+    window.addEventListener('pageshow', function () { setTimeout(function () { settle(false); }, 60); });
+
+    document.addEventListener('visibilitychange', function () {
+
+      if (!document.hidden) setTimeout(function () { settle(false); }, 80);
+
+    });
+
+    // 冷启动：实时视口就是真值。localStorage 里的旧基准不再采信（它正是半屏 bug 的传染源），
+
+    // 顺手清掉，避免以后又被读回来。
+
+    baseH = liveH() || 0;
 
     setH(baseH);
+
+    try { localStorage.removeItem('lifeos_viewport_base_h'); } catch (e) {}
 
   })();
 
@@ -14988,6 +15126,10 @@ dialog.ev-dialog::backdrop{
         ['orientation', orient + (so.angle != null ? ' ' + so.angle + 'deg' : '')],
 
         ['visualViewport', Math.round(vv.width || 0) + '×' + Math.round(vv.height || 0) + '  scale=' + (vv.scale || 1) + '  off=' + Math.round(vv.offsetLeft || 0) + ',' + Math.round(vv.offsetTop || 0)],
+
+        // 半屏 bug（2026-12-05）排查用：--app-h 就是 body 高度，和 vv.height 差太多就是布局错了。
+
+        ['--app-h', (document.body.style.getPropertyValue('--app-h') || '(unset)') + '  bodyH=' + Math.round(document.body.getBoundingClientRect().height)],
 
         ['safe T/R/B/L', sa.join(' / ')],
 

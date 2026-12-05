@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-04T03:09:21Z";
+export const MOBILE_BUILD = "2026-12-05T03:20:00Z";
 
 
 
@@ -4751,6 +4751,8 @@ dialog.ev-dialog::backdrop{
 
     <button id="tabAgent" class="task-tab" type="button" role="tab" aria-selected="false">Agent 任务</button>
 
+    <button id="tabInbox" class="task-tab" type="button" role="tab" aria-selected="false">整理</button>
+
   </div>
 
   <div id="taskList" class="drawer-body"><p class="quiet">加载中…</p></div>
@@ -9111,6 +9113,168 @@ dialog.ev-dialog::backdrop{
 
 
 
+  // ---------- X-004（2026-12-05）整理流水：一句话记录从「已保存」到「已整理」的过程 ----------
+
+  // 数据 = /m/api/inbox/stats（与桌面 /api/inbox/stats 同一实现，走手机密钥）。
+
+  // 口径：进度全部来自 lifeos_inbox 的真实状态（pending/processing/awaiting_ai/
+
+  // awaiting_user/organized/failed/deleted），不让模型编百分比。
+
+  var INBOX_STATE = {
+
+    pending: ['等待整理', ''], processing: ['正在整理', ''], awaiting_ai: ['等模型空闲', 'wait'],
+
+    awaiting_user: ['等你确认', 'wait'], organized: ['已整理', 'done'],
+
+    failed: ['整理失败', 'err'], deleted: ['已撤销', 'err']
+
+  };
+
+  var inboxData = null, inboxLoading = false;
+
+  function inboxFetch(force) {
+
+    if (inboxData && !force) return Promise.resolve(inboxData);
+
+    if (inboxLoading) return Promise.resolve(null);
+
+    inboxLoading = true;
+
+    return api('/m/api/inbox/stats').then(function (d) {
+
+      inboxLoading = false;
+
+      inboxData = (d && d.ok) ? d : null;
+
+      return inboxData;
+
+    }).catch(function () { inboxLoading = false; return null; });
+
+  }
+
+  function inboxTimeShort(iso) {
+
+    var t = String(iso || '').replace('T', ' ');
+
+    return t.length >= 16 ? t.slice(5, 16) : t;
+
+  }
+
+  function renderInboxFlow() {
+
+    taskList.textContent = '';
+
+    taskList.appendChild(el('p', 'quiet', '整理流水加载中…'));
+
+    inboxFetch(false).then(function (d) {
+
+      if (taskTab !== 'inbox') return;
+
+      taskList.textContent = '';
+
+      if (!d) { taskList.appendChild(el('p', 'quiet', '读取失败，下拉页签再试一次。')); return; }
+
+      var c = d.by_status || {};
+
+      // 顶部计数条：真实数字，来自 GROUP BY status
+
+      var sum = el('div', 'agent-task');
+
+      var line = [];
+
+      if (c.pending) line.push('等待 ' + c.pending);
+
+      if (c.processing) line.push('正在整理 ' + c.processing);
+
+      if (c.awaiting_ai) line.push('等模型 ' + c.awaiting_ai);
+
+      if (c.awaiting_user) line.push('等你确认 ' + c.awaiting_user);
+
+      if (c.failed) line.push('失败 ' + c.failed);
+
+      sum.appendChild(el('div', 'at-goal', line.length ? line.join(' · ') : '都整理完了'));
+
+      var meta = '共 ' + (d.total || 0) + ' 条（不含已撤销）· ';
+
+      meta += d.ai_configured ? '云端每 10 分钟整理一次' : '模型暂不可用，原话已安全保存';
+
+      if (d.last_processed_at) meta += ' · 上次整理 ' + inboxTimeShort(d.last_processed_at);
+
+      sum.appendChild(el('div', 'at-meta', meta));
+
+      taskList.appendChild(sum);
+
+      var recent = (d.recent || []).filter(function (x) { return x.status !== 'deleted'; });
+
+      if (!recent.length) { taskList.appendChild(el('p', 'quiet', '还没有记录。在首页说一句，这里就能看到它的整理过程。')); return; }
+
+      recent.forEach(function (x) {
+
+        var row = el('div', 'agent-task');
+
+        var top = el('div', 'at-top');
+
+        top.appendChild(el('div', 'at-goal', x.preview || '(空记录)'));
+
+        var st = INBOX_STATE[x.status] || [x.status, ''];
+
+        top.appendChild(el('span', 'at-badge ' + st[1], st[0]));
+
+        row.appendChild(top);
+
+        var bits = [inboxTimeShort(x.received_at), x.source_platform || 'mobile'];
+
+        if (x.status === 'pending' || x.status === 'awaiting_ai') bits.push('第 ' + (Number(x.attempts) || 0) + ' 次尝试');
+
+        if (x.processed_at) bits.push('整理于 ' + inboxTimeShort(x.processed_at));
+
+        row.appendChild(el('div', 'at-meta', bits.join(' · ')));
+
+        if (x.status === 'failed' && x.error) row.appendChild(el('div', 'at-note', '原因：' + String(x.error).slice(0, 120)));
+
+        if (x.status === 'failed') {
+
+          var btn = el('button', 'mini-btn', '重新整理'); btn.type = 'button';
+
+          btn.onclick = function () {
+
+            btn.disabled = true; btn.textContent = '提交中…';
+
+            api('/m/api/inbox/retry', { method: 'POST', body: JSON.stringify({ inbox_id: x.inbox_id }) })
+
+              .then(function (r) {
+
+                if (r && r.ok) { tToast('已放回待整理队列'); inboxData = null; if (taskTab === 'inbox') renderInboxFlow(); }
+
+                else { btn.disabled = false; btn.textContent = '重新整理'; tToast('没提交上，稍后再试'); }
+
+              })
+
+              .catch(function () { btn.disabled = false; btn.textContent = '重新整理'; tToast('网络不对，稍后再试'); });
+
+          };
+
+          row.appendChild(btn);
+
+        }
+
+        taskList.appendChild(row);
+
+      });
+
+      var tip = el('p', 'quiet', '失败不影响原话：每条记录保存那一刻就已经安全了。');
+
+      tip.style.marginTop = '10px';
+
+      taskList.appendChild(tip);
+
+    });
+
+  }
+
+
+
   function renderTasks() {
 
     taskList.textContent = '';
@@ -9120,6 +9284,8 @@ dialog.ev-dialog::backdrop{
     if (taskTab === 'confirm') { renderCards(); return; }
 
     if (taskTab === 'center') { renderCenter(); return; }
+
+    if (taskTab === 'inbox') { renderInboxFlow(); return; }
 
     var list = allTasks.filter(function (t) {
 
@@ -9349,7 +9515,7 @@ dialog.ev-dialog::backdrop{
 
     taskTab = tab;
 
-    [['tabConfirm', 'confirm'], ['tabCenter', 'center'], ['tabOpen', 'open'], ['tabDone', 'done'], ['tabAgent', 'agent']].forEach(function (x) {
+    [['tabConfirm', 'confirm'], ['tabCenter', 'center'], ['tabOpen', 'open'], ['tabDone', 'done'], ['tabAgent', 'agent'], ['tabInbox', 'inbox']].forEach(function (x) {
 
       var b = $(x[0]), on = x[1] === tab;
 
@@ -9364,6 +9530,7 @@ dialog.ev-dialog::backdrop{
     // Agent 页签单独取数（P2-4），不触发旧任务队列的 loadTasks。
 
     if (tab === 'agent') { agentData = null; renderTasks(); return; }
+    if (tab === 'inbox') { inboxData = null; renderTasks(); return; }
 
     if (tab !== 'confirm' && Date.now() - lastTaskFetch > 8000) { loadTasks(); return; }
 
@@ -9943,7 +10110,7 @@ dialog.ev-dialog::backdrop{
 
   var ARCHIVE_GROUPS = [
 
-    { key: 'mine', name: '我的记录', items: ['回忆录原件', '回忆录', '画像', '时间线', '锤子便签', '便签', '口述'] },
+    { key: 'mine', name: '我的记录', items: ['回忆录原件', '回忆录', '个人认知', '画像', '时间线', '锤子便签', '便签', '口述'] },
 
     { key: 'raw', name: '导入素材', items: ['微信', '图片OCR', 'OCR', '手机记录', '手机上传', '小红书数据', '小红书', '交易数据', '账单', '财务', '健康', '地理', '足迹', '照片深度', '照片元数据', 'Google分析', 'Google过目', 'Apple老账号', '深化档案', '精神世界', '日常记录'] },
 
@@ -11795,6 +11962,7 @@ dialog.ev-dialog::backdrop{
   $('tabDone').addEventListener('click', function () { setTaskTab('done'); });
 
   $('tabAgent').addEventListener('click', function () { setTaskTab('agent'); });
+  $('tabInbox').addEventListener('click', function () { setTaskTab('inbox'); });
 
   $('resClose').addEventListener('click', closeResultModal);
 

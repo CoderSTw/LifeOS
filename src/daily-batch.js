@@ -23,6 +23,8 @@ import { normalizeWhoAndLog, refreshNameEquiv } from "./name-normalize.js";
 import { structuralJunk, isBadPersonName } from "./junk-rules.js";
 import { pushNotify } from "./web-push.js";
 import { getOrBuild } from "./snapshot.js";
+// X-001（2026-12-05）：认知档案夜间兜底重建（0 模型调用，纯 SQL）。
+import { rebuildCognitionDoc } from "./cognition-doc.js";
 const junkVerdict = structuralJunk;   // 本地沿用旧名；对外导出统一走文件顶部 re-export
 
 // 这两个键与 modelscope-daily.js 同值：先前这里直接引用却没定义，
@@ -940,6 +942,104 @@ async function jobWeeklyRecap(env, ctx) {
   return { status: "ok", calls: ctx.state.calls, rows: 1, detail: '{"lines":' + mine.length + '}' };
 }
 
+// —— X-001（2026-12-05）：认知档案夜间兜底重建 ——
+// 主触发是小抄写动作（kit 里同步重建）；这条只兜两种漏网：
+//   ① 写时重建恰好失败（D1 抖动）留下的旧版；② 7 天没动过小抄但档案被人工更正过。
+// 0 模型调用；rebuildCognitionDoc 内容不变时跳过写入（unchanged），绝不空写。
+async function jobCognitionDoc(env, ctx) {
+  // 每 10 分钟都会带这份名单，日锁让兜底重建一天只干一次（主触发在小抄写路径）。
+  const guard = "dq:cognition:" + ctx.day;
+  try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"day_done"}' }; } catch {}
+  const r = await rebuildCognitionDoc(env);
+  if (!r || !r.ok) return { status: "error", calls: 0, rows: 0, detail: JSON.stringify(r || {}).slice(0, 160) };
+  try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 90000 }); } catch {}
+  if (r.unchanged) return { status: "ok", calls: 0, rows: 0, detail: '{"reason":"unchanged"}' };
+  return { status: "ok", calls: 0, rows: 1, detail: '{"items":' + (r.items || 0) + ',"created":' + !!r.created + "}" };
+}
+
+// —— X-003（2026-12-05）：月度总结（叙事），一月一次 ——
+// 照 weekly_recap 的范式（带依据、宁可少写、免费链、KV 月锁）：
+// 输入=上月用户原话（chat_logs user 行，与日常记录同源）；
+// 产出=documents 里「月度总结/YYYY-MM.md」一份连续档案（logical_key 幂等）。
+// 只在每月 1~5 号的 06:00 大预算批尝试；当月不算（数据没合拢）。
+const MONTH_RECAP_SYS = [
+  "你在给一个人写他上一个月的个人月度总结。输入是他这个月亲口记下的话（原话片段）。",
+  "只输出一个 JSON 对象，不要代码块、不要解释：",
+  '{"summary":"两三句话，≤110字，写这个月真正发生了什么","bullets":["3~6条，每条一个月内的具体事件或变化，带日子就写日子"],"mood":"从原话里看得出的状态基调，看不出一句话就写 说不准","watch":"值得下月留意或跟进的一件事，没有就空串"}',
+  "红线：只依据给的原话，不编造、不推测没发生的事；原话少就少写（bullets 可以只有 1 条）；",
+  "不做医学/心理诊断，不评判人品；涉及具体数字和人名照抄原话，不改写。"
+].join("\n");
+
+function prevMonth(nowMs) {
+  const d = new Date(Number(nowMs) + 8 * 3600000); // 北京时间
+  const y = d.getUTCFullYear(), m = d.getUTCMonth(); // m: 0-based，当前月
+  const py = m === 0 ? y - 1 : y, pm = m === 0 ? 12 : m; // 上月
+  return { ym: py + "-" + String(pm).padStart(2, "0"), y: py, m: pm };
+}
+
+export async function buildMonthRecap(env, ctx, opts = {}) {
+  const now = Number(opts.now) || Date.now();
+  const bjDay = new Date(now + 8 * 3600000).getUTCDate();
+  if (opts.force !== true && bjDay > 5) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"not_month_start"}' };
+  const { ym, y, m } = prevMonth(now);
+  const guard = "dq:monthrecap:" + ym;
+  try { if (env.KV && await env.KV.get(guard)) return { status: "skipped", calls: 0, rows: 0, detail: '{"reason":"month_done"}' }; } catch {}
+  const start = y + "-" + String(m).padStart(2, "0") + "-01 00:00:00";
+  const endUtc = (m === 12 ? (y + 1) + "-01-01" : y + "-" + String(m + 1).padStart(2, "0") + "-01") + " 00:00:00";
+  // chat_logs.created_at 是 UTC datetime：取「上月 1 号(北京) 前 8h ~ 本月 1 号(北京) 前 8h」。
+  // 用 substr 截日期近似（±1 天误差可接受，叙事场景不卡精度）。
+  const rows = await env.DB.prepare(
+    "SELECT content FROM chat_logs WHERE role='user' AND created_at >= datetime(?1,'-8 hours') " +
+    "AND created_at < datetime(?2,'-8 hours') ORDER BY id LIMIT 400"
+  ).bind(start, endUtc).all().catch(() => ({ results: [] }));
+  const lines = (rows.results || []).map((x) => String(x.content || "").trim()).filter(Boolean);
+  if (lines.length < 5) {
+    // 上月几乎没记：也留一行档，说明没素材（档案要诚实，不能凭空跳过让月度断档无痕）
+    const body = "# " + ym + " 月度总结\n\n这个月记录太少（" + lines.length + " 条原话），没有可总结的内容。";
+    await writeMonthDoc(env, ym, body);
+    try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 40 * 86400 }); } catch {}
+    return { status: "ok", calls: 0, rows: 1, detail: '{"reason":"thin","lines":' + lines.length + "}" };
+  }
+  const r = await ctx.call(env, {
+    messages: [
+      { role: "system", content: MONTH_RECAP_SYS },
+      { role: "user", content: "【" + ym + " 的原话（共 " + lines.length + " 条，可能截断）】\n" +
+        JSON.stringify(lines.slice(0, 120)) }
+    ],
+    maxTokens: 700, temperature: 0.3, timeoutMs: 25000, role: "small", task: "batch_summary"
+  });
+  if (!r || !r.ok) return { status: (r && r.over_limit) ? "partial" : "error", calls: ctx.state.calls, rows: 0, detail: "{}" };
+  const j = parseJsonObject(r.text) || {};
+  const bits = [j.summary, (j.bullets || []).map((b) => "- " + String(b).trim()).join("\n"),
+    j.mood ? ("基调：" + String(j.mood).trim()) : "", j.watch ? ("要留意：" + String(j.watch).trim()) : ""];
+  const body = "# " + ym + " 月度总结\n\n" + bits.filter(Boolean).join("\n").slice(0, 3000) +
+    "\n\n---\n依据：" + ym + " 全月 " + lines.length + " 条原话记录（chat_logs）。\n";
+  const w = await writeMonthDoc(env, ym, body);
+  try { if (env.KV) await env.KV.put(guard, nowIso(), { expirationTtl: 40 * 86400 }); } catch {}
+  return { status: "ok", calls: ctx.state.calls, rows: 1, detail: '{"ym":"' + ym + '","lines":' + lines.length + ',"doc":' + JSON.stringify(w && w.doc_id || "") + "}" };
+}
+
+async function writeMonthDoc(env, ym, body) {
+  const logical = "月度总结|" + ym;
+  const now = new Date().toISOString();
+  const old = await env.DB.prepare("SELECT doc_id FROM documents WHERE logical_key=?1 LIMIT 1").bind(logical).first();
+  if (old && old.doc_id) {
+    await env.DB.prepare("UPDATE documents SET title=?, content=?, body_bytes=?, updated=?, updated_at=? WHERE doc_id=?")
+      .bind(ym + " 月度总结", body, new TextEncoder().encode(body).length, now, now, old.doc_id).run().catch(() => {});
+    return { doc_id: old.doc_id, created: false };
+  }
+  const docId = "doc_monthrecap_" + ym.replace("-", "");
+  await env.DB.prepare(
+    "INSERT INTO documents (doc_id,path,title,category,sha256,body_md,body_bytes,created,updated,source," +
+    "content,status,created_at,updated_at,logical_key,layer,authority,canonical,quality_state)" +
+    " VALUES (?1,?2,?3,'月度总结','','',?4,?5,?5,'daily_batch',?6,'active',?5,?5,?7,'derived','L2',1,'ok')"
+  ).bind(docId, "月度总结/" + ym + ".md", ym + " 月度总结",
+    new TextEncoder().encode(body).length, now, body, logical).run().catch(() => {});
+  return { doc_id: docId, created: true };
+}
+
+async function jobMonthRecap(env, ctx) { return buildMonthRecap(env, ctx); }
+
 // 断点游标：这一轮被预算打断后，下一轮从第几件**轮转 job** 接着跑。
 //   ① 拦腰打断在某件还没干完的 job 里（它报了 budget_cut）：游标退回这一件，下一轮从它接着干。
 //      以前一律"越过它"，于是每 10 分钟都要先白跑一遍前面那些"今天已完成"的 job
@@ -1041,6 +1141,9 @@ const JOBS = [
   // P3 主动访谈：重算 lifeos_gap 四因子 priority（信息价值×缺口重要性×可回答性×当前相关性），
   // 0 模型调用纯 SQL；回答处理走 interview/answer 端点（先存原话）。
   { name: "interview_refresh", run: jobInterviewRefresh },
+  // X-001：认知档案夜间兜底重建（0 模型调用）；X-003：月初才干的月度总结（免费链 1 次）。
+  { name: "cognition_doc", run: jobCognitionDoc },
+  { name: "month_recap", run: jobMonthRecap },
 ];
 
 // 访谈 priority 刷新：懒加载避免顶部引入 interview→recall-gaps 依赖链拖累批处理加载。

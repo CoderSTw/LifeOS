@@ -52,6 +52,8 @@ import { AI_MODEL_POOL } from "./ai-providers.js";
 import { healthIngest, healthStatus, healthAnalyze, healthLatest, healthIngestAutoExport, healthIngestSamples, healthTodaySummary, beijingDate } from "./health.js";
 import { nightReport, weatherToday } from "./glance.js";
 import { saveIdea, saveObservation, createFactCandidate, isStateText, reclassifyRecord, isQuestionLike, isOpinionLike, parseTodoFree, claimDateLabel, factCandidateWorthy, applyCorrection, recentLifeBlock, recordInsight, recentRecords } from "./records.js";
+// X-002（2026-12-05）混合问答：个人建议门禁 + 认知摘要注入。
+import { cognitionBrief, isPersonalAdviceQuestion } from "./cognition-doc.js";
 import { importQuotes } from "./quotes.js";
 import {
   parseReminder, createReminder, formatReminderWhen, parseCancelCandidate,
@@ -976,7 +978,12 @@ async function inboxStats(env) {
     pending: byStatus.pending || 0,
     awaiting_ai: byStatus.awaiting_ai || 0,
     organized: byStatus.organized || 0,
-    needs_review: byStatus.needs_review || 0,
+    // X-004（2026-12-05）状态词表口径修正：代码实际写入的是 awaiting_user
+    // （organizeInboxItem / reclassifyRecord，线上 4 条全是这个词），迁移注释里的
+    // needs_review 从未被写入过——以前这行永远返回 0，是个真 bug。
+    // needs_review 字段保留（老调用方兼容），值与 awaiting_user 合并。
+    awaiting_user: byStatus.awaiting_user || 0,
+    needs_review: (byStatus.awaiting_user || 0) + (byStatus.needs_review || 0),
     failed: byStatus.failed || 0,
     last_processed_at: last ? last.last_processed : null,
     last_received_at: last ? last.last_received : null,
@@ -5979,13 +5986,30 @@ const AI_DEEP_REASONING_PAD = 2000;   // 只给思考型模型额外加的 think
 const AI_DEEP_TIMEOUT_MS = 120000;
 
 // 流式与非流式共用这一份 prep：prompt 和 meta 只写一次，避免两个分支日后漂移。
+// X-002（2026-12-05）混合问答：个人建议类问题（"我适合买什么平板"）在联网深答的
+// 同时注入个人认知摘要与近期近况，把外部信息和他自己的情况放在一起答。
+// 判定纯规则 0 token（cognition-doc.isPersonalAdviceQuestion）；非建议类维持原口径
+// （不查档案）。注入源全部是已确认或有对照来源的小抄/综合，四档证据标注写进 system。
 async function aiDeepPrep(env, content, maskNote) {
+  let personal = false, personalBlock = "";
+  try {
+    if (isPersonalAdviceQuestion(content)) {
+      const brief = await cognitionBrief(env, content);
+      const life = await recentLifeBlock(env);
+      const bits = [brief, life ? ("【近期近况（系统整理，时效见内容）】\n" + String(life).slice(0, 900)) : ""].filter(Boolean);
+      if (bits.length) { personal = true; personalBlock = bits.join("\n\n"); }
+    }
+  } catch { /* 档案读失败退回纯通用详答，绝不阻断 */ }
   const ws = await webSearch(env, content);
   const system = [
     "今天是 " + bjToday() + "（Asia/Shanghai）。涉及时间、版本、“最新/目前”的判断，以这一天为准。",
     "【当前角色】" + maskNote, "",
-    "现在是 AI 详答模式：用户要有深度、可核查的长回答，不是寒暄，也不是查他的个人档案。",
-    "不要假装翻过他的档案，不要编造他档案里的内容。你没有保存权限：不要说“已记录 / 已保存 / 已记住”。",
+    personal
+      ? "现在是 AI 详答 · 混合模式：用户要的是结合他个人情况的深度建议。你手上有两类材料：他的【个人认知摘要/近期近况】（来自他自己的档案）和【联网资料】（外部世界）。回答必须两边都用：先按他的习惯、预算、历史决策过滤外部选项，再给结论。"
+      : "现在是 AI 详答模式：用户要有深度、可核查的长回答，不是寒暄，也不是查他的个人档案。",
+    personal
+      ? "证据分级（铁律）：把依据明确标成四档——已确认事实（他亲手确认的小抄）、档案推断（标注了「档案推断」的条目，引用时必须说明未逐条确认）、外部资料（联网资料编号 [n]）、AI 推断（你的判断，要明说这是推断）。绝不把推断写成他的明确偏好，绝不编造他档案里没有的东西；档案没覆盖的维度就说「档案里没记录，按一般情况……」。"
+      : "不要假装翻过他的档案，不要编造他档案里的内容。你没有保存权限：不要说“已记录 / 已保存 / 已记住”。",
     ws.ok
       ? "下面【联网资料】是刚检索到的外部资料，编号就是引用号。事实性内容必须依据这些资料，并在句末用 [1] [2] 标注编号；"
         + "资料没覆盖的部分，明说“资料里没查到”，再给你的判断并标注这是推断。不要编造资料里没有的名称、数字、日期或链接。"
@@ -5997,11 +6021,13 @@ async function aiDeepPrep(env, content, maskNote) {
     "这是多轮对话：延续上文，用户追问时不要从头重复已经说过的内容。"
   ].join("\n");
   const messages = [{ role: "system", content: system }];
+  if (personal) messages.push({ role: "system", content: personalBlock });
   if (ws.ok) messages.push({ role: "system", content: "【联网资料】\n" + searchContext(ws.results) });
   return {
     ws, messages,
     meta: {
       mode: "ai",
+      personal,
       web: {
         ok: !!ws.ok, provider: ws.provider || null, n: (ws.results || []).length,
         code: ws.code || null, ms: ws.ms || 0, credits: ws.credits || 0, cached: !!ws.cached,
@@ -6273,7 +6299,9 @@ async function aiChatStream(request, env) {
   // AI 详答模式不接受改判——改判成 query/record 就等于把外部回答塞进档案流水线。
   const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
-  const understanding = aiMode ? "AI 详答 · 通用知识（不查档案）" : understandingLine(cls, content);
+  const understanding = aiMode
+    ? (isPersonalAdviceQuestion(content) ? "AI 详答 · 档案+联网（混合）" : "AI 详答 · 通用知识（不查档案）")
+    : understandingLine(cls, content);
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
@@ -6794,7 +6822,9 @@ async function aiChatRouter(request, env) {
   // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
   const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
   if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
-  const understanding = aiMode ? "AI 详答 · 通用知识（不查档案）" : understandingLine(cls, content);
+  const understanding = aiMode
+    ? (isPersonalAdviceQuestion(content) ? "AI 详答 · 档案+联网（混合）" : "AI 详答 · 通用知识（不查档案）")
+    : understandingLine(cls, content);
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
@@ -7461,7 +7491,7 @@ export default {
               .then((r) => console.log("modelscope_checkin", JSON.stringify({ ok: r.ok, code: r.code, earned: r.earned, bind: r.bind, already: r.already })))
               .catch((e) => console.log("modelscope_checkin_err", String(e).slice(0, 200))));
             ctx.waitUntil(runDailyBatch(env, {
-              jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
+              jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh", "cognition_doc", "month_recap"],
               budget: 60
             }).then((r) => console.log("daily_batch", JSON.stringify({
               day: r.day, calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status)
@@ -7474,7 +7504,7 @@ export default {
       if (!bigRun) {
         try {
           ctx.waitUntil(runDailyBatch(env, {
-            jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
+            jobs: ["insights", "proposals", "proposal_audit", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh", "cognition_doc", "month_recap"],
             budget: 8
           })
             .then((r) => { if (r.calls) console.log("daily_slice", JSON.stringify({ calls: r.calls, results: (r.results || []).map((x) => x.job + ":" + x.status) })); })
@@ -7845,6 +7875,16 @@ async function handleRequest(request, env, requestId) {
         });
       }
       if (path === "/m/api/inbox" && method === "POST") return mobileInbox(request, env);
+      // X-004（2026-12-05）：整理流水进任务抽屉——与 /api/inbox/* 同实现，走手机密钥。
+      if (path === "/m/api/inbox/stats" && method === "GET") return inboxStats(env);
+      // retry 用固定路径 + body 传 id（不拼动态 URL：route-consistency 测按字面路径核对路由表）。
+      if (path === "/m/api/inbox/retry" && method === "POST") {
+        const rb = await readJsonBody(request);
+        if (!rb.ok) return err("invalid_json", 400);
+        const rid = String(rb.value.inbox_id || "").trim();
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(rid)) return err("bad_inbox_id", 400);
+        return inboxRetry(env, rid);
+      }
       if (path === "/m/api/ask" && method === "POST") return mobileAsk(request, env);
       if (path === "/m/api/assistant/chat" && method === "POST") return assistantChat(request, env);
       if (path === "/m/api/assistant/execute" && method === "POST") return assistantExecute(request, env);
@@ -7962,7 +8002,7 @@ async function handleRequest(request, env, requestId) {
         const b = await readJsonBody(request).catch(() => ({ ok: true, value: {} }));
         const v = (b && b.value) || {};
         return json(await runDailyBatch(env, {
-          jobs: Array.isArray(v.jobs) ? v.jobs : ["proposal_audit", "insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh"],
+          jobs: Array.isArray(v.jobs) ? v.jobs : ["proposal_audit", "insights", "proposals", "gaps", "followups", "weekly_recap", "record_extract", "intent_hardening", "doc_digest", "interview_refresh", "cognition_doc", "month_recap"],
           budget: v.budget != null ? Number(v.budget) : 8
         }));
       }

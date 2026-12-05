@@ -16,6 +16,8 @@ import { autoCategory, correctMetric, listMetrics } from "./health-metrics.js";
 import { createIntake, intakeStatus, intakeConfirm, intakeTypes, intakePreview, intakeReanalyze, intakeDiscard, saveUnifiedNote } from "./mobile-intake.js";
 import { analyzeVision, visionModelId, probeOcrEngines, ocrModelId, ocrEngineConfig } from "./vision-intake.js";
 import { triageProposals, bucketCounts, pickBatch, BUCKET_CN, BUCKET_ORDER } from "./triage.js";
+// X-001（2026-12-05）：个人认知可读档案——小抄写动作成功后同步重建（纯派生视图，0 模型调用）。
+import { rebuildCognitionDoc } from "./cognition-doc.js";
 import {
   deriveDocumentMeta, prepareMetaForInsert, insertDocumentRow, DOC_CANONICAL_SQL, deriveOccurredAt
 } from "./document-meta.js";
@@ -2775,25 +2777,54 @@ export async function handleKit(request, env, url) {  const raw = url.pathname.r
     if (action === "search" && method === "GET") return ok(await archiveSearch(env, q("q"), { includeRaw: q("include_raw") === "1" }));
     if (action === "correct" && method === "POST") return ok(await correctionSave(env, body));
     if (action === "facts" && method === "GET") return ok(await pinnedList(env));
-    if (action === "facts" && method === "POST") return ok(await pinnedSet(env, body));
+    // X-001（2026-12-05）：小抄任何写动作（新增/编辑/停用/回滚/改名）成功后，
+    // 同步重建「个人认知」可读档案（纯 SQL 2 读 1 写、0 模型调用，失败不阻断）。
+    if (action === "facts" && method === "POST") {
+      const r = await pinnedSet(env, body);
+      // 子模块返回的是 Response（自带 404/409 状态码），只有 JSON 成功体才触发重建。
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch { /* 派生视图失败不影响小抄 */ } }
+      return ok(r);
+    }
     if (action === "facts/history" && method === "GET") return ok(await pinnedHistory(env, q("key")));
-    if (action === "facts/rollback" && method === "POST") return ok(await pinnedRollback(env, body));
+    if (action === "facts/rollback" && method === "POST") {
+      const r = await pinnedRollback(env, body);
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
+    }
     if (action === "facts/conflicts" && method === "GET") return ok(await factConflicts(env));
     if (action === "proposals" && method === "GET") return ok(await proposalsList(env, { size: Number(q("size")), offset: Number(q("offset")) }));
-    if (action === "proposals/decide" && method === "POST") return ok(await proposalDecide(env, body));
-    if (action === "proposals/decide-batch" && method === "POST") return ok(await proposalsDecideBatch(env, body));
+    // X-001：采纳/驳回候选可能改变小抄当前值，处置后重建认知档案（同上，静默降级）。
+    if (action === "proposals/decide" && method === "POST") {
+      const r = await proposalDecide(env, body);
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
+    }
+    if (action === "proposals/decide-batch" && method === "POST") {
+      const r = await proposalsDecideBatch(env, body);
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
+    }
+    // X-001：认知档案手动重建端点（小抄页「刷新档案」用；幂等，无变化时不写）。
+    if (action === "cognition/rebuild" && method === "POST") return ok(await rebuildCognitionDoc(env));
     // P1-5 确认中心：三表逻辑视图（数据原位不动，处置桥接回现有函数）
     if (action === "confirmations/list" && method === "GET") {
       return ok(await confirmationsList(env, kitBridge(env), { limit: Number(q("limit")) || 10 }));
     }
     if (action === "confirmations/decide" && method === "POST") {
-      return ok(await confirmationDecide(env, kitBridge(env), body));
+      const r = await confirmationDecide(env, kitBridge(env), body);
+      // 确认卡采纳也可能写小抄（pinnedSet），同样触发认知档案重建。
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
     }
     if (action === "confirmations/adopt-low-risk" && method === "POST") {
-      return ok(await adoptLowRiskBatch(env, kitBridge(env), body));
+      const r = await adoptLowRiskBatch(env, kitBridge(env), body);
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
     }
     if (action === "confirmations/undo-batch" && method === "POST") {
-      return ok(await undoConfirmBatch(env, kitBridge(env), body));
+      const r = await undoConfirmBatch(env, kitBridge(env), body);
+      if (!(r instanceof Response)) { try { await rebuildCognitionDoc(env); } catch {} }
+      return ok(r);
     }
     if (action === "confirmations/stats" && method === "GET") {
       return ok(await confirmationsStats(env, kitBridge(env)));

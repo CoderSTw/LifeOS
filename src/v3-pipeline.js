@@ -1,9 +1,8 @@
 // ============================================================
 // LifeOS v3 执行层（pipeline）
 //
-// 分类完之后的四条出路都在这里：
+// 分类完之后的三条出路都在这里（2026-12-05 task 意图退役，派任务链路已删）：
 //   recordUtterance — 记一笔（L0 先落地，异步整理，幂等）
-//   taskIntake      — 派任务（模型出方案 → 悬赏池，幂等）
 //   session*        — 跨设备会话（手机说一半，电脑接着看）
 //   costPanel       — 成本面板（每天付费额度看得见才敢花）
 //   hybridBoost     — 分段索引给关键词召回加一路（Phase 2）
@@ -220,79 +219,6 @@ export async function drainBufferedRecords(env, max = 20) {
     else failed++;
   }
   return { ok: true, drained, failed, remaining: keys.length - drained };
-}
-
-// ---------------------------------------------------------------- 派任务
-export const TASK_PLAN_SYSTEM = [
-  "你是 LifeOS 的任务规划助手。用户会用一句话描述要让电脑执行的任务。",
-  "先判断任务类型（检索档案 / 整理数据 / 生成文档 / 代码 / 其他），再给出可执行方案。",
-  "只输出 Markdown，最多 500 字，严格用这四段：",
-  "## 任务理解",
-  "一句话复述目标，并列出需要哪些输入、权限或缺失信息。",
-  "## 执行步骤",
-  "1. ...（可执行、可核对）",
-  "## 产出",
-  "明确交付物：文件路径/格式/结论/数据表。",
-  "## 风险",
-  "可能缺什么；不要编造。",
-  "不要寒暄，不要调用工具。"
-].join("\n");
-
-// 幂等：system_tasks 没有唯一键，用 KV 存「规范化原文 → 任务号」一天。
-// 选 KV 不选新表：这是短期防重复提交，不是业务事实，不该进权威库。
-export async function taskIntake(env, args = {}, opts = {}) {
-  const content = normalizeText(args.content);
-  if (!content) return { ok: false, code: "empty_content" };
-  const op = await sha256HexLocal(content);
-  const cacheKey = "task:op:" + op;
-  if (env.KV && !args.force) {
-    const hit = await env.KV.get(cacheKey);
-    const id = Number(hit);
-    if (id) {
-      const row = await env.DB.prepare("SELECT * FROM system_tasks WHERE id = ?1").bind(id).first();
-      if (row) return { ok: true, duplicate: true, task: row, plan: row.plan_preview || "", op };
-    }
-  }
-
-  let plan = "";
-  let modelLabel = "none";
-  let degraded = false;
-  if (!args.skipPlan && opts.callModel) {
-    const r = await opts.callModel(env, {
-      messages: [{ role: "system", content: TASK_PLAN_SYSTEM },
-        { role: "user", content: content.slice(0, 2000) }],
-      maxTokens: 900, temperature: 0.2, timeoutMs: 30000,
-      // 2026-11-19：出方案只用免费强模型。原先默认 prefer:"deepseek" 指向付费档，
-      // 又没传 freeOnly，等于派一次任务就可能扣一分钱（Owner 硬规则：只有 AI 详答能付费）。
-      prefer: args.prefer || "radeon-deepseek",
-      freeOnly: true
-    });
-    if (r && r.ok) {
-      plan = String(r.text || "").trim();
-      modelLabel = r.label || r.model || "free";
-      degraded = !!r.degraded;
-    }
-  }
-  // 没方案也要把任务收下：话不能丢，桌面端能看到原始诉求自己判断。
-  if (!plan) plan = "## 任务理解\n（这次没生成方案，原文如下）\n\n" + content.slice(0, 800);
-
-  const title = content.replace(/\s+/g, " ").slice(0, 60);
-  const payload = { request: content, plan, model: modelLabel,
-    source: args.source || "mobile_task_chat", op };
-  let row;
-  try {
-    row = await env.DB.prepare(
-      "INSERT INTO system_tasks (type, level, title, description, status, payload, created_at) " +
-      "VALUES (?1, 'green', ?2, ?3, 'pending', ?4, datetime('now')) RETURNING *"
-    ).bind(String(args.type || "mobile_task"), title, content.slice(0, 2000),
-      JSON.stringify(payload)).first();
-  } catch (e) {
-    return { ok: false, code: "task_create_failed", detail: String(e).slice(0, 200) };
-  }
-  if (env.KV && row && row.id) {
-    try { await env.KV.put(cacheKey, String(row.id), { expirationTtl: 86400 }); } catch {}
-  }
-  return { ok: true, duplicate: false, task: row, plan, model: modelLabel, degraded, op };
 }
 
 // ---------------------------------------------------------------- 跨设备会话

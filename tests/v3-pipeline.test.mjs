@@ -30,8 +30,7 @@ t("规范化：全角空格、连续空白、外层引号都清掉", () => {
   assert.equal(normalizeUtterance("「记一条」"), "记一条");
 });
 
-t("四类意图：任务优先于查询，问句优先于日记", () => {
-  assert.equal(ruleClassify("把 2026 年账单按类别汇总成一张表").intent, "task");
+t("三类意图：问句优先于日记（2026-12-05 task 意图退役）", () => {
   assert.equal(ruleClassify("我母亲叫什么名字").intent, "query");
   assert.equal(ruleClassify("今天下午在排练厅过了两遍词").intent, "record");
   assert.equal(ruleClassify("你觉得我该不该回去读书").intent, "ask");
@@ -51,7 +50,7 @@ t("记录四类：往事/当下/妙想/待办", () => {
   assert.match(understandingLine(a, "今天在排练厅过了两遍词"), /记录 · 当下/);
 });
 
-t("普通知识/短写作留在聊天；只有交付物硬信号才算任务", () => {
+t("普通知识/短写作留在聊天（task 意图已退役，交付物句子不再派单）", () => {
   assert.equal(ruleClassify("什么是量子力学").intent, "ask");
   assert.equal(ruleClassify("为什么天是蓝的").intent, "ask");
   assert.equal(ruleClassify("帮我写一段文案").intent, "ask");
@@ -61,10 +60,10 @@ t("普通知识/短写作留在聊天；只有交付物硬信号才算任务", (
   assert.equal(ruleClassify("帮我写个方案").intent, "ask");
   assert.equal(ruleClassify("今天是几号").intent, "ask");
   assert.equal(ruleClassify("我多少岁了").intent, "query");
-  // 明确的交付物才算 task
-  assert.equal(ruleClassify("把 2026 年账单按类别整理成一张 Excel 表").intent, "task");
-  assert.equal(ruleClassify("把这些记录导出成 csv 文件").intent, "task");
-  assert.equal(ruleClassify("帮我写个统计脚本").intent, "task");
+  // task 意图已退役：交付物句子不再派单，按普通问答处理
+  assert.equal(ruleClassify("把 2026 年账单按类别整理成一张 Excel 表").intent, "ask");
+  assert.equal(ruleClassify("把这些记录导出成 csv 文件").intent, "ask");
+  assert.equal(ruleClassify("帮我写个统计脚本").intent, "ask");
   assert.equal(ruleClassify("我今年运势怎么样").intent, "query");
 });
 
@@ -107,21 +106,6 @@ t("模型判成 record 也不许吃掉硬问句", async () => {
   });
   assert.equal(r.intent, "query");
   assert.equal(r.source, "rule_override_model");
-});
-
-t("模型判成 task 但没有交付物硬信号，必须降级为 ask（#14/#15 教训）", async () => {
-  const bad = await classifyIntent({ KV: null }, "今天是几号", {
-    force: true,
-    callModel: async () => ({ ok: true, text: '{"intent":"task","keywords":["今天"]}', model: "glm", provider: "zhipu" })
-  });
-  assert.equal(bad.intent, "ask", "无硬信号的 task 不能保留");
-  assert.equal(bad.source, "task_gate");
-  const good = await classifyIntent({ KV: null }, "把这些记录导出成 csv 文件", {
-    force: true,
-    callModel: async () => ({ ok: true, text: '{"intent":"task","keywords":["导出","csv"]}', model: "glm", provider: "zhipu" })
-  });
-  assert.equal(good.intent, "task", "有硬信号的 task 必须保留");
-  assert.equal(good.source, "model");
 });
 
 // 2026-11-18 线上意图复核抓到两例：「帮我写个方案」「今天是几号」被模型升级成 query，

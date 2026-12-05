@@ -35,9 +35,9 @@ const NARRATIVE_CURSOR = "dq:ms:topic-cursor";
 // 意图复核样本集：句子 → 期望意图（record 再看子类）。
 // 这批就是线上门禁口径的活体回归；每天用免费模型跑一遍，掉到阈值以下就在「每日额度」里报出来。
 export const INTENT_SAMPLES = [
-  { t: "把 2026 年支付宝账单按类别整理成一张 Excel 表", want: "task" },
-  { t: "把这些记录导出成 csv 文件", want: "task" },
-  { t: "帮我写个统计脚本", want: "task" },
+  { t: "把 2026 年支付宝账单按类别整理成一张 Excel 表", want: "ask" },
+  { t: "把这些记录导出成 csv 文件", want: "ask" },
+  { t: "帮我写个统计脚本", want: "ask" },
   { t: "帮我写个方案", want: "ask" },
   { t: "写一份报告", want: "ask" },
   { t: "翻译这段话：hello world", want: "ask" },

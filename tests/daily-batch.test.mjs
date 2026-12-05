@@ -195,12 +195,12 @@ await t("dailyOverview 读得到今天的 job 行与额度模型清单", async (
   assert.equal(typeof ov.totals.calls, "number");
 });
 
-await t("意图复核样本集与门禁口径一致：问句/日期不是 task，交付物才是 task", async () => {
-  const taskWant = INTENT_SAMPLES.filter((s) => s.want === "task").map((s) => s.t);
+await t("意图复核样本集与门禁口径一致：task 已退役，交付物句子按 ask 回归", async () => {
   const askWant = INTENT_SAMPLES.filter((s) => s.want === "ask").map((s) => s.t);
-  assert.ok(taskWant.includes("把这些记录导出成 csv 文件"));
-  assert.ok(askWant.includes("今天是几号"), "「今天是几号」绝不能被当成 task 样本");
-  assert.ok(askWant.includes("帮我写个方案"), "光「写个方案」不该是 task 样本");
+  assert.ok(!INTENT_SAMPLES.some((s) => s.want === "task"), "样本集不再有 task 意图");
+  assert.ok(askWant.includes("今天是几号"), "「今天是几号」按 ask");
+  assert.ok(askWant.includes("帮我写个方案"), "光「写个方案」按 ask");
+  assert.ok(askWant.includes("把这些记录导出成 csv 文件"), "交付物句子退役后按 ask");
 });
 
 await t("候选预检：只写 audit_json，绝不改 status；判不出来的留着下一轮", async () => {

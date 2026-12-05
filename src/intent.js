@@ -6,7 +6,6 @@
 //   query  —— 查我自己的档案（要检索、要有出处）
 //   record —— 记一笔（原话落库，不打断、不追问）
 //   ask    —— 要观点/陪伴/建议（不检索档案，直接对话）
-//   task   —— 要电脑干的活儿（生成方案 → 进悬赏池，不在手机里硬答）
 //
 // 成熟方案对照（2026-11-05 查证）：
 //   · RouteLLM / FrugalGPT：先便宜后贵，本层用「规则优先、免费模型兜底」实现同一目标。
@@ -21,13 +20,12 @@ import { maskForRouter } from "./redact.js";
 import { parseReminder } from "./reminders.js";
 import { beijingDate } from "./health.js";
 
-export const INTENTS = ["query", "record", "ask", "task", "remind", "correct"];
+export const INTENTS = ["query", "record", "ask", "remind", "correct"];
 
 export const INTENT_LABELS = {
   query: "查询",
   record: "记录",
   ask: "问答",
-  task: "问答 · 执行",
   remind: "记录 · 待办",
   correct: "更正"
 };
@@ -93,30 +91,11 @@ export function normalizeUtterance(text) {
 }
 
 // ---------------- 确定性判据 ----------------
-// task = 要交给电脑慢慢做的「交付物」。必须命中硬信号，否则一律不当 task。
-// 2026-11-14 实测：「今天是几号」「我多少岁了」「帮我写个方案」被免费模型判成 task，
-// 建了 system_tasks #14/#15。根因是旧 TASK_RE 里有光杆「任务」和宽泛「写份方案」，
-// 且模型结果无门禁。现在 task 必须过 taskHard()，模型判 task 但没硬信号一律降级。
-const TASK_HARD_RE = [
-  // 明确的文件 / 表格 / 脚本类交付物
-  /(导出|下载|打包|压缩|转成|转换)\s*(成|为)?\s*(一)?(份|个|张)?\s*(文件|表格|excel|csv|pdf|md|markdown|zip|清单)/i,
-  /把.{0,28}(表|清单|报告|汇总|csv|xlsx|excel|pdf|md|markdown|账单|流水|数据)/i,
-  /(整理|汇总|统计|归纳|做成|生成|输出|导出)\s*(一)?(份|张|个)?\s*.{0,10}(表|表格|excel|csv|报告|清单|pdf|md|markdown)/i,
-  /(写|生成|做)\s*(一)?(个|份)?\s*.{0,6}(程序|脚本|代码|工具|网页|页面|app)/i,
-  // 用户明确说要派给电脑执行
-  /(交给电脑|派给电脑|让电脑(做|跑|执行)|建(个|立)?(任务)|派(个|立)?任务|排(个|入)?任务队列)/
-];
 // 光要一份「方案/总结/文档」而没有文件/表格信号，是聊天里先问清楚，不是电脑交付物。
 const SOFT_WRITE_RE = /(写|做|出|整|来|想)\s*(一)?(个|份|篇|下)?\s*(方案|计划|规划|报告|总结|汇报|提纲|大纲|文档|材料|稿子|发言稿|周报|月报)/;
 
 // 短写作/翻译/润色是聊天能力，不是交给电脑的交付物。
 const WRITE_RE = /(写|改|润色|翻译|总结|续写|起个|想个).{0,16}(文案|句子|一段|短文|标题|祝福|邮件|话术|名字|开头|结尾|朋友圈|这段话|这段|这句|这段文字|这段内容|以下|下面)/;
-
-// task 唯一硬门禁：命中交付物信号才算 task。给分类器与主链路共用，避免两处口径漂移。
-export function taskHardSignal(text) {
-  const s = String(text == null ? "" : text);
-  return TASK_HARD_RE.some((re) => re.test(s));
-}
 
 const QUERY_RE = [
   /(什么|啥|哪|多少|多大|多高|几岁|几个|几位|多久|多钱|几|谁|是否|有没有|是不是|怎么|为什么|咋)/,
@@ -213,10 +192,8 @@ export function ruleClassify(text) {
   // 2026-11-19 实测这句被带上"我今年的"判成 query，白跑检索后回了段没用的东西。
   const methodQuestion = /(怎么|如何|怎样|咋).{0,14}(加入|导入|上传|分析|使用|操作|录入|整理|弄)/.test(s);
   const writeChat = WRITE_RE.test(s);
-  const hardTask = taskHardSignal(s);
   const softWrite = SOFT_WRITE_RE.test(s);
   const hits = [];
-  if (hardTask) hits.push("task");
   const isQuestion = QUERY_RE.some((re) => re.test(s)) || personalQuery || QUESTION_TAIL_RE.test(s);
   const isAsk = ASK_RE.some((re) => re.test(s));
   const possess = POSSESSIVE_RE.test(s);
@@ -234,11 +211,9 @@ export function ruleClassify(text) {
     (/^(我|俺|咱)(觉得|认为|感觉|看|估计)/.test(s.trim())
       || /^(我|俺|咱)(打算|计划|决定|以后|今后|再也不会?|再也不|准备)/.test(s.trim()));
 
-  // 判定顺序刻意是「任务 > 查询 > 聊观点 > 记一笔」：
-  // 任务必须过硬信号（"把账单整理成表"），光「写份方案」先当聊天问清楚，问句式其次。
+  // 判定顺序刻意是「查询 > 聊观点 > 记一笔」（2026-12-05 task 意图退役）。
   let intent = "record";
-  if (hardTask) intent = "task";
-  else if (softWrite && !isQuestion && !isAsk) intent = "ask";
+  if (softWrite && !isQuestion && !isAsk) intent = "ask";
   else if (writeChat) intent = "ask";
   else if (howTo) intent = "ask";
   else if (methodQuestion) intent = "ask";
@@ -250,14 +225,21 @@ export function ruleClassify(text) {
   // 陈述句 = 记录，不再交给模型改命（2026-11-19 十条实测吞掉两条）：
   // 「段奇闻应该算是我谈的第一个女朋友…」被判 query、「灵魂共鸣真的很重要」被判 ask，
   // 两句都只留在对话流水里，档案里根本没进去。只要没有疑问词、不是在要建议/要我写东西/
-  // 派活儿，它就是一句记录，规则给 0.85 直接落库，省掉一次免费模型往返。
+  // 要它写东西，它就是一句记录，规则给 0.85 直接落库，省掉一次免费模型往返。
   const requesty = /(帮我|给我|替我|告诉你|告诉我|讲讲|说说|解释|介绍|翻译|聊聊|推荐|来一?个)/.test(s);
   // 「结合体检报告和昨天的数据给个结论」这种没有问号的分析请求，是在要答案，不是在记事情。
   // 2026-11-20 审计：这句被陈述句规则判成 record，直接写进起居注（测试后已撤销）。
   const analysisReq = /(结合|对比|分析一下|分析下|总结一下|评估|给个?(结论|建议|判断|分析|方案|思路)|给点建议|怎么样|该不该|要不要|有没有必要)/.test(s);
-  const declarative = !isQuestion && !isAsk && !writeChat && !howTo && !methodQuestion && !softWrite && !hardTask && !requesty && !analysisReq;
+  // 交付物请求（整理成表/导出成文件/写个脚本）：task 意图退役后不再派单，但也不是「记一笔」，
+  // 归到 ask 当普通问答回答。只用于挡 declarative，不产生任何任务。
+  const deliverableReq = /(导出|下载|打包|转成|转换)\s*(成|为)?\s*(一)?(份|个|张)?\s*(文件|表格|excel|csv|pdf|md|markdown|zip|清单)/i.test(s)
+    || /把.{0,28}(表|清单|报告|汇总|csv|xlsx|excel|pdf|md|markdown|账单|流水|数据)/i.test(s)
+    || /(整理|汇总|统计|归纳|做成|生成|输出|导出)\s*(一)?(份|张|个)?\s*.{0,10}(表|表格|excel|csv|报告|清单|pdf|md|markdown)/i.test(s)
+    || /(写|生成|做)\s*(一)?(个|份)?\s*.{0,6}(程序|脚本|代码|工具|网页|页面|app)/i.test(s);
+  const declarative = !isQuestion && !isAsk && !writeChat && !howTo && !methodQuestion && !softWrite && !requesty && !analysisReq && !deliverableReq;
   if (declarative) intent = "record";
   else if (analysisReq && !recordMark && !opinionStatement) intent = "ask";
+  else if (deliverableReq) intent = "ask";
   // 「结合我的体检报告…给个结论」要走查档案：那条路有体检守卫，直接说清有没有本人报告 + 昨日数据。
   // 走 ask 会白等免费模型 20~30 秒（2026-11-20 实测）。怎么入库/manual 问题仍归 ask。
   // 守卫 declarative/opinionStatement：「我的体检报告去年就做好了」是陈述句，该落库成起居注，
@@ -268,8 +250,7 @@ export function ruleClassify(text) {
 
   // 置信度：多条判据一致才高。低置信才值得花钱问免费模型。
   let confidence = 0.55;
-  if (intent === "task") confidence = 0.9;
-  else if (intent === "query" && isQuestion && possess) confidence = 0.88;
+  if (intent === "query" && isQuestion && possess) confidence = 0.88;
   else if (intent === "query" && personalQuery) confidence = 0.82;
   else if (intent === "query" && personalRef) confidence = 0.82;
   else if (intent === "query" && personalFactQ) confidence = 0.85;
@@ -285,21 +266,19 @@ export function ruleClassify(text) {
   else if (intent === "record" && recordMark >= 1 && !isQuestion && !isAsk) confidence = 0.85;
   else if (intent === "query" || intent === "ask") confidence = 0.72;
 
-  return { intent, confidence, record_kind: intent === "record" ? rk.kind : undefined, record_date: intent === "record" ? rk.date : undefined, is_state: intent === "record" ? rk.state : undefined, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, methodQuestion, declarative, task: hits[0] === "task" } };
+  return { intent, confidence, record_kind: intent === "record" ? rk.kind : undefined, record_date: intent === "record" ? rk.date : undefined, is_state: intent === "record" ? rk.state : undefined, why: { isQuestion, isAsk, possess, personalRef, recordMark, long, writeChat, methodQuestion, declarative } };
 }
 
 // ---------------- 免费模型的分类提示词 ----------------
 const CLASSIFY_SYSTEM = [
   "你要做两件事：判断这句话的意图，并给出更好的检索词。",
   "只输出一个 JSON 对象，不要 markdown 代码块，不要解释。",
-  '格式：{"intent":"query|record|ask|task|remind","keywords":["词1","词2"],"rewritten":"更完整的一句指令"}',
+  '格式：{"intent":"query|record|ask|remind","keywords":["词1","词2"],"rewritten":"更完整的一句指令"}',
   "",
   "intent 定义：",
   "query=用户要我从他的个人档案里找出既有事实（人名/时间/金额/地点/关系/经历）。",
   "record=用户在陈述自己的一天、想法、计划，不需要我查任何东西。",
   "ask=用户要我的看法、建议、情绪陪伴或通用知识，答案不在他的档案里。",
-  "task=用户要我产出一个交付物（表格/报告/汇总/导出/脚本），需要电脑慢慢做。",
-  "写一段文案/翻译/润色/起标题属于 ask，不是 task；只有要文件、表格、报告、脚本才算 task。",
   "remind=用户明确说“提醒我/别忘了/记得要”，要记一条带日期的一次性待办。",
   "",
   "keywords：3~5 个「档案原文里可能真的出现」的词，含同义词与人名书面写法。",
@@ -308,7 +287,6 @@ const CLASSIFY_SYSTEM = [
   "拿不准 query 还是 record 时选 record（多存一条无损，误判成查询会白跑检索）。",
   "普通知识/通用问题（什么是…、为什么…、怎么理解…）且没有“我的/我今年/我的档案”等个人指向时选 ask，不要选 query。",
   "「帮我写个方案/计划/总结/发言稿」要的是我现写一段内容，不是从他档案里翻既有事实 → ask；只有答案本来就存在于他的记录里才是 query。",
-  "拿不准 ask 还是 task 时：这句话要的是「一段回答」还是「一个文件/表格/成型的产出」？后者才是 task。",
   "用户在陈述自己经历、想法、身体感受或计划（哪怕句中有「应该/可能/很重要」这类词），一律 record，不要判 query 或 ask。",
   "「怎么把体检报告加入档案/怎么分析」是在问操作方法 → ask；「结合我的体检报告和健康数据给个结论」是要我翻他的档案 → query（并只看档案里真实存在的报告）。"
 ].join("\n");
@@ -385,7 +363,7 @@ export async function classifyIntent(env, text, opts = {}) {
   // v6：键必须带原文哈希。2026-11-06 曾把 `+ simpleHash(normalized)` 误写进行尾注释，
   // 使 cacheKey 退化成常量，一小时内全站共用第一次的理解结果（问 2023 年经历却答「团团是谁」）。
   // 回归测试：tests/v3-pipeline.test.mjs「不同提问必须落在不同 KV 键」。
-  // v7：task 改成必须过硬信号门禁；旧缓存里被判成 task 的句子必须作废，否则会继续误建任务。
+  // v7：task 改成必须过硬信号门禁（v17 起 task 意图已退役，旧缓存一律作废）。
   // v8：加了 query 门禁（无档案指向的写作/时间类问句不许被升级成查档案）。
   // v9：门禁条件改成"档案指向 + 自足问句"双判据（不再要求规则置信 ≥0.8），
   //     并加了反方向门禁（规则笃定是查档案时，模型不许降回 ask）。
@@ -394,7 +372,7 @@ export async function classifyIntent(env, text, opts = {}) {
   // v12：陈述句直接落地为 record（不再交给模型改命），「的时候/那次」不再当问句信号。
   //      十条真实语料实测：段奇闻那句被判 query、灵魂共鸣被判 ask，都没进档案。
   // v13：更正句（不是X是Y / 把X改成Y）单独成类，去改已有档案而不是再存一条。
-  const cacheKey = "intent:v16:" + simpleHash(normalized);
+  const cacheKey = "intent:v17:" + simpleHash(normalized);
   if (env && env.KV) {
     try {
       const hit = await env.KV.get(cacheKey, "json");
@@ -433,10 +411,10 @@ export async function classifyIntent(env, text, opts = {}) {
     : [];
   // 第二意见（2026-11-19）：只有模型给出「会触发动作」的意图、且和规则判断不一致时，
   // 才多问另一个免费模型一次。两个模型不一致时保守处理：规则说记录就记录，
-  // 否则按问答（宁可少跑一次检索，也不要乱查档案或乱建任务）。他说的「多模型发散」花在这里。
+  // 否则按问答（宁可少跑一次检索，也不要乱查档案）。他说的「多模型发散」花在这里。
   const modelIntent = String(j.intent);
   let vote = null;
-  if (!opts.noSecond && !opts.force && ["query", "task", "remind"].includes(modelIntent) && modelIntent !== rule.intent) {
+  if (!opts.noSecond && !opts.force && ["query", "remind"].includes(modelIntent) && modelIntent !== rule.intent) {
     try {
       const r2 = await opts.callModel(env, {
         messages: [
@@ -461,18 +439,11 @@ export async function classifyIntent(env, text, opts = {}) {
       keywords: Array.from(new Set(fallbackKeywords(normalized).concat(kws))).slice(0, 6),
       model: r.model || null, provider: r.provider || null, ms };
   }
-  // task 硬门禁：模型判成 task 但句子里没有交付物信号 → 一律降级为 ask。
-  // 「今天是几号 / 我多少岁 / 帮我写个方案」都是这一类被模型带跑的例子。
-  // 真正的交付物（"把账单导出成 Excel"）有硬信号，保持 task 不变。
   let finalIntent = String(j.intent);
   let source = "model";
   if (vote && vote !== modelIntent) {
     finalIntent = rule.intent === "record" ? "record" : "ask";
     source = "vote_split";
-  }
-  if (finalIntent === "task" && !taskHardSignal(normalized)) {
-    finalIntent = "ask";
-    source = "task_gate";
   }
   // query 门禁（2026-11-18 线上复核抓到两例）：「帮我写个方案」「今天是几号」被模型升级成 query，
   // 于是一句"给我一份方案"/"报个日期"白跑一趟档案检索，答案还变成"没查到"。
@@ -557,7 +528,7 @@ export function understandingLine(c, text) {
   const head = c.intent === "query" ? "查询"
     : c.intent === "ask" ? "问答"
     : c.intent === "remind" ? "记录 · 待办"
-    : "问答 · 执行";
+    : "问答";
   return topic ? head + " · " + topic : head;
 }
 

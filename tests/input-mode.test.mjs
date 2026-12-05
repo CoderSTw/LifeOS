@@ -50,13 +50,16 @@ t("4：三选一由 setInputMode 统一派生", () => {
 t("5：三种模式的发送语义各自确定", () => {
   assert.ok(page.includes("kit('memoir/say'"), "回忆走原版回忆录独立通道");
   assert.ok(page.includes("if (memoMode) {"), "回忆分支在模型链之前 return");
-  assert.ok(page.includes("force_intent: aiMode ? '' : (opts.forceIntent || (inputMode === 'record' ? 'record' : ''))"), "记录强制 record，问答空，手动改判优先");
-  assert.ok(page.includes("mode: aiMode ? 'ai' : 'normal'"), "问答仍走 AI 详答链");
-  assert.ok(idx.includes('if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }'), "服务端接受强制意图");
+  assert.ok(page.includes("force_intent: opts.forceIntent || (aiMode ? '' : (inputMode === 'record' ? 'record' : ''))"), "记录强制 record，问答空，手动改判优先（I-010）");
+  assert.ok(page.includes("confirm_no: opts.confirmNo ? true : false"), "问句确认卡选「否」不再弹第二次（I-009）");
+  assert.ok(page.includes("mode: opts.forceIntent ? 'normal' : (aiMode ? 'ai' : 'normal')"), "问答走 AI 详答链，手动改判走 normal（I-010）");
+  assert.ok(idx.includes("function resolveForcedIntent(cls, content, forced, aiMode, gateSaysQuestion, confirmNo)"), "服务端有统一强制意图闸");
+  assert.ok(idx.includes('parseReminder(content)') && idx.includes('"record_remind_gate"'), "记录模式识别提醒（I-001）");
+  assert.ok(idx.includes("needsModeConfirm") && idx.includes("mode_confirm"), "记录模式问句弹确认卡（I-009）");
 });
 
 t("6：构建号已 bump（UI 改动必须刷新 iOS 缓存）", () => {
-  assert.ok(page.includes('export const MOBILE_BUILD = "2026-12-05T06:47:22Z"'), "构建号为本次三按钮版本");
+  assert.ok(page.includes('export const MOBILE_BUILD = "2026-12-05T07:45:31Z"'), "构建号为本次语义升级版本");
 });
 
 console.log(`\ninput-mode: ${n - bad}/${n} passed`);

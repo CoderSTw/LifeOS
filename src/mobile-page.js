@@ -102,7 +102,7 @@ export const MOBILE_ICON = [
 
 // 2026-12-03 U-054：每日额度弹窗整理——页签砍到额度/明细两个，调试开关进高级折叠区，删岗位牌（上一版 U-055）
 
-export const MOBILE_BUILD = "2026-12-05T06:47:22Z";
+export const MOBILE_BUILD = "2026-12-05T07:45:31Z";
 
 
 
@@ -3463,6 +3463,10 @@ html{interpolate-size:allow-keywords}
    ON 用淡黄底 + 琥珀深字 + 淡描边 + composer 光晕换黄；按钮文案恒定，靠底色表达状态。 */
 
 .memo-toggle[aria-pressed="true"]{background:var(--st-wait-bg);border-color:var(--st-wait-line);color:var(--st-wait-ink);font-weight:var(--fw-strong)}
+
+/* I-009 模式确认卡：记录模式遇到问句时的「是/否」一行，浅蓝底与问答态呼应 */
+
+.mode-confirm{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px solid var(--st-ask-line)}
 
 /* ＋ 更多操作：和模式按钮同一行，固定方形胶囊，一眼能找到 */
 
@@ -7340,7 +7344,8 @@ dialog.ev-dialog::backdrop{
 
   // 参照 ChatGPT / Claude 的意图回显，加上「一处可点 = 一次纠正」的最小闭环。
 
-  var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答', task: '任务' };
+  // 三按钮是主入口；「我理解成…」只作出错时的手动改判兜底（2026-12-05，task 已退役）
+  var INTENT_RETRY = { query: '查询', record: '记录', ask: '问答' };
 
   var RECORD_RETRY = { past: '往事', now: '当下', idea: '妙想', todo: '待办' };
 
@@ -7375,8 +7380,6 @@ dialog.ev-dialog::backdrop{
     }
 
     if (it === 'query') return { cls: 'query', label: '查询' };
-
-    if (it === 'task') return { cls: 'kind-task', label: '任务' };
 
     if (it === 'ask') return { cls: 'ask', label: '问答' };
 
@@ -7602,13 +7605,13 @@ dialog.ev-dialog::backdrop{
 
         } else {
 
-          var cur = uinfo.cls === 'kind-task' ? 'task' : uinfo.cls;
+          var cur = uinfo.cls === 'kind-task' ? 'correct' : uinfo.cls;
 
-          ['query', 'record', 'ask', 'task'].forEach(function (v) {
+          ['query', 'record', 'ask'].forEach(function (v) {
 
             if (v === cur) return;
 
-            menuOpt(INTENT_RETRY[v], v === 'task' ? 'kind-task' : v, function () {
+            menuOpt(INTENT_RETRY[v], v, function () {
 
               if (v === 'record') {
 
@@ -7623,6 +7626,11 @@ dialog.ev-dialog::backdrop{
               if (!lastQ) { setConn('这句太久了，重新问一次就能改判。'); return; }
 
               menuClose();
+
+              // 改判即换模式：同步三按钮状态，避免按钮还亮着问答、实际按查询跑。
+              if (v === 'ask') setInputMode('ask');
+              else if (v === 'record') setInputMode('record');
+              // query 没有对应按钮：保持当前按钮态，但发送走 normal 链（见 handleSend 的 mode）。
 
               handleSend(lastQ, { forceIntent: v });
 
@@ -7822,22 +7830,6 @@ dialog.ev-dialog::backdrop{
 
     if (info.note) b.appendChild(el('div', 'answer-note', info.note));
 
-    // 任务方案：默认折起来，想看再点开，别把对话流撑爆。
-
-    if (info.plan) {
-
-      var det = document.createElement('details');
-
-      var sum = el('summary', 'cite', '查看任务方案（' + (info.task_id ? '#' + info.task_id : '') + '）');
-
-      var pre = el('div', 'cc-quote', info.plan);
-
-      det.appendChild(sum); det.appendChild(pre);
-
-      b.appendChild(det);
-
-    }
-
     answerBody = body;
 
     // 底栏只留：分类标签 · 已存时间 · ⋯。
@@ -7881,6 +7873,50 @@ dialog.ev-dialog::backdrop{
     } else if (menuBox) {
 
       b.appendChild(menuBox);
+
+    }
+
+    // I-009：记录模式遇问句——后端不落库，这里弹「是 / 否」两个按钮让 Owner 拍板。
+    // 「是」= 切到问答模式把这句话重跑一遍（原话没落库，不会存两份）；「否」= 仍按记录存。
+    if (info.modeConfirm && !revoked) {
+
+      var cf = el('div', 'mode-confirm');
+
+      var yes = el('button', 'mini-btn on', '是，切到问答');
+
+      var no = el('button', 'mini-btn', '否，仍按记录');
+
+      yes.type = 'button'; no.type = 'button';
+
+      yes.addEventListener('click', function () {
+
+        setInputMode('ask');
+
+        var q = String(info.modeConfirm.text || lastQ || '');
+
+        // 上一次请求没落库，但 op 已用过；换一个新的，避免被幂等键当成重复。
+        pendingOp = '';
+
+        if (q) handleSend(q);
+
+      });
+
+      no.addEventListener('click', function () {
+
+        var q = String(info.modeConfirm.text || lastQ || '');
+
+        cf.remove();
+
+        // confirmNo 告诉后端「用户已看过提示、坚持按记录存」，别再弹第二次。
+        pendingOp = '';
+
+        if (q) handleSend(q, { forceIntent: 'record', confirmNo: true });
+
+      });
+
+      cf.appendChild(yes); cf.appendChild(no);
+
+      b.appendChild(cf);
 
     }
 
@@ -8136,9 +8172,9 @@ dialog.ev-dialog::backdrop{
 
     var op = pendingOp;
 
-    // 保持既有行为：非问答态且像随手记就双写一份到随手记 md。
-    // （记录模式下 inbox + 随手记双写是否重复，记为待定问题，等 Owner 拍板再动）
-    if (!aiMode && looksLikeNote(text)) {
+    // 2026-12-05 Owner 拍板：记录只存一份——记录模式原话已进 inbox，不再双写随手记 md。
+    // 问答模式仍不写；非三按钮的旧调用路径（无 inputMode 全局态）保持原双写行为。
+    if (!aiMode && inputMode !== 'record' && looksLikeNote(text)) {
 
       kit('note/save', {
 
@@ -8168,12 +8204,16 @@ dialog.ev-dialog::backdrop{
 
         session_id: sessionId, operation_id: op,
 
-        // 三按钮语义确定：点亮「记录」即强制 record（先存原话再后台整理）；
-        // 「问答」走 AI 详答链（mode=ai 已强制 ask）；「回忆」在上面独立 return 了。
-        // opts.forceIntent 留给「我理解成…」手动改判，优先级更高。
-        force_intent: aiMode ? '' : (opts.forceIntent || (inputMode === 'record' ? 'record' : '')),
+        // 三按钮语义确定：点亮「记录」即强制 record；「问答」走 AI 详答；「回忆」独立通道。
+        // I-010：opts.forceIntent（「我理解成…」手动改判兜底）优先级最高，问答模式也认，
+        // 因为 Owner 拍板改判作为「觉得判错了」时的兜底要保留。
+        force_intent: opts.forceIntent || (aiMode ? '' : (inputMode === 'record' ? 'record' : '')),
 
-        mode: aiMode ? 'ai' : 'normal'
+        // I-009：用户看过「是否切换」提示并选「否」后，后端不要再弹第二次。
+        confirm_no: opts.confirmNo ? true : false,
+
+        // 手动改判时按 normal 链跑，避免 aiMode 把 query/record 分支的检索与落库跳过。
+        mode: opts.forceIntent ? 'normal' : (aiMode ? 'ai' : 'normal')
 
       })
 
@@ -8251,7 +8291,7 @@ dialog.ev-dialog::backdrop{
 
         cites: (d.chunk_refs && d.chunk_refs.length ? d.chunk_refs : d.sources) || [],
 
-        plan: d.plan || '', task_id: d.task_id || 0 };
+        modeConfirm: d.mode_confirm || null };
 
       addAi(d.answer || '（没有生成内容）', d.sources, meta, false, info);
 

@@ -160,9 +160,9 @@ test("照片被判重复时明说，不再静默当成功", () => {
   assert.match(html, /if \(created && created\.skipped\) \{[\s\S]{0,200}throw new Error\('这份内容之前已经上传过/);
 });
 
-test("普通对话记一句自动进统一随手记，问句与回忆模式不进来", () => {
+test("随手记双写：2026-12-05 起记录模式不双写（只留 inbox 一份），问句与回忆仍不进来", () => {
   assert.match(html, /function looksLikeNote\(text\)/);
-  assert.match(html, /if \(!aiMode && looksLikeNote\(text\)\)/);
+  assert.match(html, /if \(!aiMode && inputMode !== 'record' && looksLikeNote\(text\)\)/);
   assert.match(html, /kit\('note\/save'/);
   assert.match(html, /source: '对话'/);
   assert.match(html, /if \(memoMode\) \{/, "回忆模式独立通道仍在");

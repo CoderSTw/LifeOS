@@ -87,7 +87,7 @@ import { personalHealth } from "./personal-health.js";
 import { benchmarkNarrative, benchmarkDigest, benchmarkTask, benchmarkMatrix, benchmarkTaskRules, BENCH_KEYS_ALL, BENCH_TASKS } from "./model-benchmark.js";
 import { reconcileSources } from "./cross-source.js";
 import {
-  recordUtterance, taskIntake, sessionSave, sessionSaveAnswer, markSessionDeleted, sessionLoad, sessionList,
+  recordUtterance, sessionSave, sessionSaveAnswer, markSessionDeleted, sessionLoad, sessionList,
   costPanel, hybridBoost, drainBufferedRecords
 } from "./v3-pipeline.js";
 import {
@@ -106,6 +106,38 @@ import { handleQueueBatch, enqueueTask, requeueStalled, queueOverview, replayTas
 // P1-3 Web Push：订阅管理 + RFC8291 加密外发 + 频控（免费，VAPID 自签）
 import { saveSubscription, removeSubscription, pushNotify, pushStatus, pushOutboundProbe } from "./web-push.js";
 import { SW_PUSH_JS } from "./sw-push.js";
+
+// 三按钮语义（2026-12-05 Owner 拍板）：记录模式强制 record，但要给两个硬信号让路——
+//   ①「提醒我/别忘了」→ 直接建提醒（不接 task，任务意图已退役）；
+//   ②问句 → 不先落库，返回 needsConfirm，前端弹「判断为问答，是否切换？」是/否卡。
+// 文件和 JSON 两条链共用这一份，避免口径漂移。
+function resolveForcedIntent(cls, content, forced, aiMode, gateSaysQuestion, confirmNo) {
+  const f = INTENTS.includes(forced) ? forced : "";
+  // I-010：问答模式下点「我理解成查询/记录」是手动改判兜底，要尊重——
+  // 把硬编码的 ask 换回真实分类结果，再走下面的强制逻辑。
+  if (aiMode && !f) return { cls, needsConfirm: false };
+  if (f === "record") {
+    const rem = parseReminder(content);
+    if (rem.matched) {
+      return { cls: { ...cls, intent: "remind", source: "record_remind_gate",
+        reminder: rem, record_kind: "todo", record_date: rem.today }, needsConfirm: false };
+    }
+    // 用户已看过「是否切换问答」并选「否」：尊重他的判断，按记录存，不再弹第二次。
+    if (confirmNo) { cls.intent = "record"; cls.source = "user_confirmed_record"; return { cls, needsConfirm: false }; }
+    if (isQuestionText(content) || gateSaysQuestion) return { cls, needsConfirm: true };
+  }
+  if (f) {
+    // aiMode 的 cls 是简化对象，改判成 record 时补齐记录分支需要的字段。
+    if (aiMode && f === "record") {
+      const rk = ruleClassify(content);
+      cls.record_kind = rk.record_kind || "now";
+      cls.record_date = rk.record_date || undefined;
+      cls.is_state = false;
+    }
+    cls.intent = f; cls.source = "user_forced";
+  }
+  return { cls, needsConfirm: false };
+}
 
 // 档案库接口的依赖装配（函数声明已提升，可在此安全引用）
 const archive = createMobileArchive({
@@ -4603,71 +4635,6 @@ async function tasksList(env, url) {
   }
 }
 
-// POST /m/api/tasks/plan —— 手机任务对话：免费强模型理解任务，生成方案并写入悬赏池
-async function tasksPlan(request, env) {
-  const rl = await mobileRateLimit(env, request, "task_plan", 6);
-  if (!rl.allowed) return err("rate_limited", 429, { retry_after_seconds: rl.retry_after_seconds || 60 });
-
-  const parsed = await readJsonBody(request);
-  if (!parsed.ok) return err("invalid_json", 400);
-  const content = String(parsed.value.content || "").trim();
-  if (!content) return err("content_required", 400);
-  if (content.length > 2000) return err("content_too_long", 413, { max: 2000 });
-
-  const system = [
-    "你是 LifeOS 的任务规划助手。用户会用一句话描述要让电脑执行的任务。",
-    "先判断任务类型（检索档案 / 整理数据 / 生成文档 / 代码 / 其他），再给出可执行方案。",
-    "只输出 Markdown，最多 500 字，严格用这四段：",
-    "## 任务理解",
-    "一句话复述目标，并列出需要哪些输入、权限或缺失信息。",
-    "## 执行步骤",
-    "1. ...（可执行、可核对）",
-    "## 产出",
-    "明确交付物：文件路径/格式/结论/数据表。",
-    "## 风险",
-    "可能缺什么；不要编造。",
-    "不要寒暄，不要调用工具。"
-  ].join("\n");
-
-  let r;
-  try {
-    r = await callModel(env, {
-      messages: [{ role: "system", content: system }, { role: "user", content }],
-      maxTokens: 900,
-      temperature: 0.2,
-      timeoutMs: 30000,
-      // 2026-11-19：任务出方案也只走免费强模型（原先 prefer:"deepseek" 是付费档且没传 freeOnly）
-      prefer: "radeon-deepseek",
-      freeOnly: true
-    });
-  } catch (e) {
-    return err("plan_failed", 502, { detail: String(e).slice(0, 200) });
-  }
-  if (!r || !r.ok) return err("plan_failed", 502, { detail: (r && (r.detail || r.code)) || "no_model" });
-  const plan = String(r.text || "").trim();
-  if (!plan) return err("empty_plan", 502);
-
-  const title = content.replace(/\s+/g, " ").slice(0, 60);
-  const payload = {
-    request: content,
-    plan,
-    model: r.label || r.model || "deepseek",
-    source: "mobile_task_chat"
-  };
-  try {
-    const row = await env.DB
-      .prepare(
-        "INSERT INTO system_tasks (type, level, title, description, status, payload, created_at) " +
-        "VALUES ('mobile_task', 'green', ?, ?, 'pending', ?, datetime('now')) RETURNING *"
-      )
-      .bind(title, content, JSON.stringify(payload))
-      .first();
-    return json({ ok: true, task: row, plan, model: payload.model, degraded: !!r.degraded }, 201);
-  } catch (e) {
-    return err("create_failed", 500, { detail: String(e).slice(0, 200) });
-  }
-}
-
 // ---------------------------------------------------------------- v3 入口小接口
 // POST /m/api/intent —— 只分类不执行。给「我理解成…」这条预视图和验收脚本用。
 async function intentPreview(request, env) {
@@ -6249,7 +6216,10 @@ async function aiChatStream(request, env) {
   // 这里和 aiChatRouter 共用同一份，避免两处各写一份之后互相漂移。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
   const gateSaysQuestion = looksLikeFactQuestion(content) && !isMetricValueQuestion(content);
-  if (!aiMode && gateSaysQuestion) {
+  // 记录模式（force_intent=record）下问句不秒回，统一走 I-009 的「是否切换问答」确认卡，
+  // 否则用户点「记录」说问句会莫名其妙直接得到答案，按钮语义就糊了。
+  const recordModeNow = String(parsed.value.force_intent || "").trim() === "record";
+  if (!aiMode && gateSaysQuestion && !recordModeNow) {
     const h = await tryFactAnswer(env, content);
     if (h) return reply(h);
   }
@@ -6298,10 +6268,18 @@ async function aiChatStream(request, env) {
   // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
   // AI 详答模式不接受改判——改判成 query/record 就等于把外部回答塞进档案流水线。
   const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
-  if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
+  const resolved = resolveForcedIntent(cls, content, forced, aiMode, gateSaysQuestion, !!parsed.value.confirm_no);
+  const needsModeConfirm = resolved.needsConfirm;
   const understanding = aiMode
     ? (isPersonalAdviceQuestion(content) ? "AI 详答 · 档案+联网（混合）" : "AI 详答 · 通用知识（不查档案）")
     : understandingLine(cls, content);
+
+  // I-009：记录模式的问句——先不落库，弹「判断为问答，是否切换？」让 Owner 拍板。
+  if (needsModeConfirm) {
+    return reply({ ok: true, type: "mode_confirm", intent: "record", understanding: "判断为问答 · 待确认",
+      answer: "判断为问答，是否切换？", mode_confirm: { detected: "ask", text: content,
+        yes: "切换到问答并重跑这句", no: "仍按记录保存" }, sources: [], keywords: cls.keywords });
+  }
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
@@ -6345,26 +6323,6 @@ async function aiChatStream(request, env) {
     });
   }
 
-  if (cls.intent === "task") {
-    // 大任务不在手机里硬答：出方案 → 进悬赏池 → 电脑端领取执行。
-    const t = await taskIntake(env, {
-      content, source: "mobile_chat_task", prefer: "radeon-deepseek"
-    }, { callModel });
-    if (!t.ok) {
-      return reply({ ok: false, type: "task", intent: "task", error: t.code,
-        msg: "任务没提交成功，可以再发一次。" });
-    }
-    return reply({
-      ok: true, type: "task", intent: "task", understanding,
-      task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
-      answer: t.duplicate
-        ? "这个任务已经在「待完成」里了（#" + (t.task && t.task.id) + "），没有重复提交。"
-        : "已当成任务收进「待完成」#" + (t.task && t.task.id) + "，电脑端会领取执行。",
-      sources: [], keywords: cls.keywords,
-      model_used: t.model, model_label: t.model
-    });
-  }
-
   // 输入契约：问答/查询也在「模型调用之前」先落 L0（captureOnly：只进输入账本，不建日常记录）。
   // 这样模型中途挂了、请求被中断，原话也已经保住了。记录分支自己落库，不会重复。
   const sessionIdForSync = String(parsed.value.session_id || "default").slice(0, 64);
@@ -6395,6 +6353,12 @@ async function aiChatStream(request, env) {
 
   // ask：要的是观点和陪伴，不是档案。硬塞检索会凑出无关来源，也白烧 token。
   if (cls.intent === "ask") {
+    // I-004（2026-12-05 Owner 拍板）：问答按钮 = 查档案 + AI 详答结合，优先档案。
+    // 个人事实类问句先走小抄/档案快答（0 token、带出处），命中即回；答不了才落下面的 AI 详答。
+    if (aiMode && gateSaysQuestion) {
+      const pinHit = await tryFactAnswer(env, content).catch(() => null);
+      if (pinHit) return reply(pinHit);
+    }
     // AI 详答档：联网 + 长文 + 120s，走同一份免费链（通用链只追加在末尾，不插队）。
     if (aiMode) {
       const prep = await aiDeepPrep(env, content, maskNote);
@@ -6774,7 +6738,9 @@ async function aiChatRouter(request, env) {
   // 门禁与 aiChatStream 共用 lifeos-kit.js 里的同一份 looksLikeFactQuestion。
   // 这个布尔值后面还要用来给意图判据兜底，所以提成变量，只算一次。
   const gateSaysQuestion = looksLikeFactQuestion(content) && !isMetricValueQuestion(content);
-  if (!aiMode && gateSaysQuestion) {
+  // 与 stream 链同口径：记录模式的问句留给 I-009 确认卡，不在这里秒回。
+  const recordModeNow = String(parsed.value.force_intent || "").trim() === "record";
+  if (!aiMode && gateSaysQuestion && !recordModeNow) {
     const pinnedHit = await tryFactAnswer(env, content);
     if (pinnedHit) return replyJson(pinnedHit);
   }
@@ -6821,10 +6787,18 @@ async function aiChatRouter(request, env) {
   if (cls.intent === "record" && gateSaysQuestion) { cls.intent = "query"; cls.source = "gate_override"; }
   // 用户点了「我理解成…」手动改判：以他的判断为准，不再问模型。
   const forced = aiMode ? "" : String(parsed.value.force_intent || "").trim();
-  if (INTENTS.includes(forced)) { cls.intent = forced; cls.source = "user_forced"; }
+  const resolved = resolveForcedIntent(cls, content, forced, aiMode, gateSaysQuestion, !!parsed.value.confirm_no);
+  const needsModeConfirm = resolved.needsConfirm;
   const understanding = aiMode
     ? (isPersonalAdviceQuestion(content) ? "AI 详答 · 档案+联网（混合）" : "AI 详答 · 通用知识（不查档案）")
     : understandingLine(cls, content);
+
+  // I-009：记录模式的问句（JSON 链同一口径）——先不落库，等前端确认。
+  if (needsModeConfirm) {
+    return replyJson({ ok: true, type: "mode_confirm", intent: "record", understanding: "判断为问答 · 待确认",
+      answer: "判断为问答，是否切换？", mode_confirm: { detected: "ask", text: content,
+        yes: "切换到问答并重跑这句", no: "仍按记录保存" }, sources: [], keywords: cls.keywords });
+  }
 
   if (cls.intent === "remind") {
     const rr = await handleReminder(env, cls, content, understanding);
@@ -6884,20 +6858,13 @@ async function aiChatRouter(request, env) {
     });
   }
 
-  // ---------- 2b) TASK：出方案 → 进悬赏池，不在对话里硬答 ----------
-  if (cls.intent === "task") {
-    const t = await taskIntake(env, { content, source: "api_chat_task" }, { callModel });
-    if (!t.ok) return err(t.code || "task_failed", 502, { detail: t.detail || "" });
-    return replyJson({
-      ok: true, type: "task", intent: "task", understanding,
-      task_id: t.task && t.task.id, plan: t.plan, duplicate: !!t.duplicate,
-      answer: "已收进「待完成」#" + (t.task && t.task.id) + "，电脑端会领取执行。",
-      model_used: t.model, degraded: !!t.degraded
-    });
-  }
-
-  // ---------- 2c) ASK：要观点不要档案，跳过检索 ----------
+  // ---------- 2b) ASK：要观点不要档案，跳过检索 ----------
   if (cls.intent === "ask") {
+    // I-004（JSON 链同口径）：问答先查小抄/档案，能答就 0 token 秒回。
+    if (aiMode && gateSaysQuestion) {
+      const pinHit2 = await tryFactAnswer(env, content).catch(() => null);
+      if (pinHit2) return replyJson(pinHit2);
+    }
     // AI 详答档（非流式兜底，与流式同一份 prep）。Owner 2026-11-18：免费链全失败后允许付费兜底，
     // callModel 内部已有日预算护栏（付费档超预算自动跳过），所以这里放开 freeOnly。
     if (aiMode) {
@@ -7810,7 +7777,6 @@ async function handleRequest(request, env, requestId) {
       }
       if (path === "/m/api/tasks/list" && method === "GET") return tasksList(env, url);
       if (path === "/m/api/tasks/delete" && method === "POST") return tasksDelete(request, env);
-      if (path === "/m/api/tasks/plan" && method === "POST") return tasksPlan(request, env);
       // P1-2 后台任务统一管理：手机端可见队列积压/今日账本（只读，复用现有表）
       if (path === "/m/api/queue/overview" && method === "GET") return json(await queueOverview(env));
       // P1-3 Web Push：订阅登记（手机端注册 ServiceWorker 后上报）、状态查询、管理端测试推送

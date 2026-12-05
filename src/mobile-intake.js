@@ -246,6 +246,9 @@ async function removeBlockFromDoc(env, docId, intakeId) {
     const next = (content.slice(0, a) + content.slice(b + endMark.length)).replace(/^\n{3,}/, "\n\n").trim();
     const now = nowIso();
     if (!next) {
+      // 软删空壳写 sha256=''（列 NOT NULL）。生产库 uq_documents_sha256 必须是
+      // **部分唯一索引**（migration 0064）：全列唯一时空壳之间互撞，
+      // 第二个待确认文档清空必炸，条目永远删不掉（2026-12-05 横幅 bug 根因）。
       const res = await run(env,
         "UPDATE documents SET content='', body_bytes=0, sha256='', deleted_at=?, updated=?, updated_at=? WHERE doc_id=? AND content=?",
         now, now, now, docId, content);
@@ -600,6 +603,12 @@ export async function intakeDiscard(env, body = {}) {
       failed++;
       results.push({ intake_id: r.intake_id, ok: false, reason: String(e && e.message || e).slice(0, 120) });
     }
+  }
+  // 2026-12-05 横幅删不掉 bug：一条没删成也返回 ok:true，前端弹「已删除」，
+  // 15 秒轮询一刷新横幅又回来——用户只能反复删、反复看它出现。如实报错。
+  if (ids.length && discarded === 0 && failed > 0) {
+    return fail("discard_failed",
+      "云端没能删掉这条（" + s(results[0] && results[0].reason, 120) + "），请重试");
   }
   return { ok: true, discarded, failed, results };
 }

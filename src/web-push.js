@@ -91,7 +91,10 @@ function pkcs8Scalar(pkcs8) {
 async function es256Sign(privateKeyCrypto, dataBytes) {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKeyCrypto, dataBytes);
   const der = new Uint8Array(sig);
-  if (der.length === 64 && der[0] !== 0x30) return der; // raw 格式（Node）
+  // raw r||s 恰好 64 字节；DER 编码的 P-256 签名 68–72 字节，永远不会是 64。
+  // 原先还要求 der[0] !== 0x30：r 首字节恰好是 0x30 时（约 0.4% 概率）raw 被误判
+  // 成 DER，解析炸 bad_der_int——web-push 测试偶发失败就是这个（2026-12-05 排查横幅 bug 时顺带钉死）。
+  if (der.length === 64) return der; // raw 格式（Node）
   let o = 0;
   if (der[o] !== 0x30) throw new Error("bad_der_sig");
   o++;

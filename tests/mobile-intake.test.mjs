@@ -218,6 +218,56 @@ test("识别不准可直接删除：摘掉待确认 md 块，横幅消失，已�
   assert.equal(finalAfter.content, finalBefore.content, "正式档案一字不动");
 });
 
+test("撞全列唯一索引时 discard 必须如实报错，不能假成功", async () => {
+  // 回归 2026-12-05 横幅删不掉 bug：旧索引（migration 0064 之前）是全列唯一，
+  // 第二个待确认文档清空写 sha256='' 必撞 → 删除失败但前端曾弹「已删除」。
+  const env = envOf();
+  // 模拟 migration 0020 的旧全列唯一索引（memDb 默认无此索引）
+  env.DB.db.exec("CREATE UNIQUE INDEX uq_documents_sha256 ON documents(sha256)");
+  const mk = await createIntake(env, {
+    content: "旧条目", title: "image.jpg", source: "camera",
+    source_kind: "image_ocr", batch_id: "b1", observed_at: "2026-11-30"
+  });
+  const d0 = await intakeDiscard(env, { intake_id: mk.intake_id });
+  assert.equal(d0.discarded, 1, "第一个空壳能删（此时库里还没有 ''）");
+
+  const made = await createIntake(env, {
+    content: "新条目 随手一拍", title: "image.jpg", source: "camera",
+    source_kind: "image_ocr", batch_id: "b2", observed_at: "2026-12-05"
+  });
+  const out = await intakeDiscard(env, { intake_id: made.intake_id });
+  // fail() 返回的是 Response（kit 的 ok() 直接透传），断言状态码与错误体
+  assert.ok(out instanceof Response, "撞索引导致一条都没删成时必须返回失败响应");
+  assert.equal(out.status, 400);
+  const payload = await out.json();
+  assert.equal(payload.error, "discard_failed");
+  const item = one(env, "SELECT * FROM mobile_intake_items WHERE intake_id=?", made.intake_id);
+  assert.equal(item.status, "waiting_confirm", "失败不能被误标 discarded");
+});
+
+test("空壳文档不再互撞：连续删除两个待确认文档都能成功", async () => {
+  const env = envOf();
+  // 镜像 migration 0064 的部分唯一索引：'' 不参与唯一性
+  env.DB.db.exec(
+    "CREATE UNIQUE INDEX uq_documents_sha256 ON documents(sha256) WHERE COALESCE(sha256,'') <> ''");
+  const a = await createIntake(env, {
+    content: "甲 拍的一张", title: "a.jpg", source: "camera",
+    source_kind: "image_ocr", batch_id: "bx1", observed_at: "2026-10-05"
+  });
+  const b = await createIntake(env, {
+    content: "乙 拍的一张", title: "b.jpg", source: "camera",
+    source_kind: "image_ocr", batch_id: "bx2", observed_at: "2026-11-05"
+  });
+  const da = await intakeDiscard(env, { intake_id: a.intake_id });
+  assert.equal(da.discarded, 1, "第一条删除成功");
+  const db = await intakeDiscard(env, { intake_id: b.intake_id });
+  assert.equal(db.discarded, 1, "第二条删除也成功（两个 sha256='' 空壳共存）");
+  const empties = rows(env, "SELECT doc_id FROM documents WHERE sha256='' AND COALESCE(deleted_at,'')<>''");
+  assert.equal(empties.length, 2, "部分唯一索引允许空壳行并存");
+  const status = await intakeStatus(env);
+  assert.equal(status.summary.waiting_confirm, 0, "横幅彻底清空");
+});
+
 test("重复内容幂等，不会重复建条目", async () => {
   const env = envOf();
   const body = {

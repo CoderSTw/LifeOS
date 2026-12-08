@@ -162,6 +162,19 @@ manifest.restore_drill = {
 };
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
 
+// 同时写一份固定位置的演练记录（2026-12-08）：
+//   演练可能跑在「从 GitHub 取回的副本目录」里（remote-fetch-xxx），那个目录不在
+//   BASE 的标准备份目录列表中，storage_report 扫不到 → 报告显示「恢复演练：无」。
+//   写一份 BASE/last-restore-drill.json，报告优先读它，读不到再回退 manifest。
+try {
+  fs.writeFileSync(path.join(BASE, "last-restore-drill.json"), JSON.stringify({
+    ...report,
+    backup_id: report.backup_id,
+    drilled_dir: dir,
+    backup_source: /^lifeos-backups[\\/]remote-fetch-/.test(dir) ? "github-release" : "local"
+  }, null, 2), "utf8");
+} catch {}
+
 if (!KEEP) {
   try { fs.rmSync(tmp, { force: true }); } catch {}
 } else {

@@ -43,4 +43,7 @@ run("scripts/backup_github_release.mjs", { fatal: false });
 // 4) 本地明文清理：失败只告警
 run("scripts/prune_local_backups.mjs", { fatal: false });
 
+// 5) 恢复演练：每次链跑完都真恢复一遍，证明备份可用（不通过只告警，不影响备份本身）
+run("scripts/restore_drill.mjs", { fatal: false });
+
 console.log("=== chain ok ===");

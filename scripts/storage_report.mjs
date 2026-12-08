@@ -113,7 +113,16 @@ try {
 
 const latest = backups[0] || null;
 const backupAgeDays = latest ? (Date.now() - Date.parse(latest.created_at)) / 86400000 : null;
-const latestDrill = latest && latest.restore_drill ? latest.restore_drill : null;
+// 恢复演练状态：优先读 BASE/last-restore-drill.json（2026-12-08 新增）。
+//   演练常跑在「从 GitHub 取回的副本目录」里，那个目录不在标准备份目录列表中，
+//   只扫 manifest 会永远显示「无」——正是本项目此前 manifest.restore_drill 一直是 null 的原因。
+//   读不到再回退到最新备份目录 manifest 里自带的 restore_drill。
+let latestDrill = null;
+try {
+  const drillFile = path.join(BASE, "last-restore-drill.json");
+  if (fs.existsSync(drillFile)) latestDrill = JSON.parse(fs.readFileSync(drillFile, "utf8"));
+} catch {}
+if (!latestDrill && latest && latest.restore_drill) latestDrill = latest.restore_drill;
 const drillAgeDays = latestDrill ? (Date.now() - Date.parse(latestDrill.checked_at)) / 86400000 : null;
 const backupTotalBytes = backups.reduce((s, b) => s + b.sql_bytes, 0);
 
@@ -192,7 +201,7 @@ if (JSON_OUT) {
   console.log("  KV：" + kvInfo.keys + " key" + (kvInfo.current ? "，当前索引 " + kvInfo.current.v + " / " + kvInfo.current.n + " 篇" : "") +
     (kvInfo.versions ? "，历史版本 " + Object.keys(kvInfo.versions).length + " 个" : ""));
   console.log("  备份：" + (latest ? latest.backup_id + "（" + mb(latest.sql_bytes) + "，age " + backupAgeDays.toFixed(1) + " 天）" : "无"));
-  console.log("  恢复演练：" + (latestDrill ? (latestDrill.ok ? "通过" : "失败") + "（" + drillAgeDays.toFixed(1) + " 天前）" : "无"));
+  console.log("  恢复演练：" + (latestDrill ? (latestDrill.ok ? "通过" : "失败") + "（" + drillAgeDays.toFixed(1) + " 天前" + (latestDrill.backup_source ? "，来源 " + latestDrill.backup_source : "") + "）" : "无"));
   console.log("  备份总数 " + backups.length + " / 合计 " + mb(backupTotalBytes));
   console.log("  原始层：" + raw.dir + " / " + raw.files + " 文件 " + mb(raw.bytes) +
     " / 清单 " + (raw.manifest ? raw.manifest_age_days.toFixed(1) + " 天前" : "缺失") + " / " + raw.status);

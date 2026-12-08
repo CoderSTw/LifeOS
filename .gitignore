@@ -16,9 +16,20 @@
 .wrangler/
 wrangler.toml.local
 
-# --- 真实生产配置（含真实资源 ID，按账号绑定，不入库）---
-# 入库的是 wrangler.production.jsonc.example（纯占位符模板）
-wrangler.production.jsonc
+# --- 真实生产配置 ---
+# 2026-12-08 变更：wrangler.production.jsonc **改为入库**。
+# 理由：
+#   1) 该文件不含任何密钥——只有资源标识（D1 UUID / KV ID / Queue 名）和
+#      公开值（VAPID 公钥）。真凭证走 `wrangler secret put` 存在 Cloudflare
+#      Secret Store，从未进过这个文件。
+#   2) 这些资源 ID 早已在多个已跟踪文件里（docs/HANDOFF_2026-11-04.md、
+#      src/cloudflare-usage.js、scripts/build_deck.mjs、scripts/storage_report.mjs
+#      等），原先「不入库」这条规则对它们本就是空文。
+#   3) 不入库 = 换电脑 / 换 agent / 新 codespace clone 完拿不到生产配置，
+#      部署不了——这是「换台设备开不了工」的根本原因。
+# 安全网：node scripts/check-production-config.mjs（校验无占位符 / 无密钥 / main 存在）
+# 迁移到别的 CF 账号时用 wrangler.production.jsonc.example 模板。
+# 仍不入库的：本地 D1/KV/R2 运行态、单机专项配置
 wrangler._structcheck.jsonc
 mvp-bootstrap.sql
 # Phase 3C：无 R2 的本地专项测试配置（本地 id，含代理/本机信息，不入库）

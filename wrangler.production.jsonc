@@ -1,0 +1,181 @@
+{
+  // ============================================================
+  // LifeOS Cloud Test - 生产部署配置（已入库，2026-12-08）
+  //
+  // 为什么这个文件现在在仓库里：
+  //   1) 它**不含任何密钥**。只有资源标识（D1 UUID / KV ID / Queue 名）
+  //      和公开值（VAPID 公钥）。真正的凭证走 `wrangler secret put`
+  //      存在 Cloudflare Secret Store，从未进过这个文件、也没进过 git。
+  //   2) 这些资源 ID 早已存在于多个已跟踪文件里（docs/HANDOFF_2026-11-04.md、
+  //      src/cloudflare-usage.js、scripts/build_deck.mjs、scripts/storage_report.mjs
+  //      等），.gitignore 里「真实配置不入库」这条对它们本就是空文。
+  //   3) 不入库 = 任何新环境（换电脑、换 agent、新 codespace）clone 完
+  //      都拿不到生产配置，部署不了。这是「换台设备开不了工」的根本原因。
+  //
+  // 部署命令（与 AGENTS.md 一致）：
+  //   node node_modules/wrangler/bin/wrangler.js deploy -c wrangler.production.jsonc
+  //
+  // 校验命令（确认本文件没有混入密钥）：
+  //   node scripts/check-production-config.mjs
+  //
+  // 若要迁移到另一个 Cloudflare 账号：
+  //   复制 wrangler.production.jsonc.example，替换所有 <FILL:...> 占位符，
+  //   再执行上面的校验命令。
+  // ============================================================
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  "name": "lifeos-mvp",
+  "main": "src/entry.js",
+  "compatibility_date": "2026-10-30",
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // 来源：wrangler d1 create <name> 输出的 database_id
+      "database_name": "lifeos-v2",
+      "database_id": "c670fc40-e7aa-4965-8b08-db0ed0ef3e56"
+    }
+    // 注意：DB_RESTORE 绑定已从生产配置移除（审计 B8）。
+    // 若生产环境确需恢复演练，请单独建库并单独加绑定，不要与业务库混用。
+  ],
+
+  // ---- V5 第 1 步：Workers AI 绑定（免费模型池）----
+  // 通过绑定调用无需 API Key，也不产生额外付费服务；免费额度见官方定价页。
+  "ai": {
+    "binding": "AI"
+  },
+
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      // 来源：wrangler kv namespace create KV 输出的 id（32 位十六进制）
+      "id": "e2e555d63e894f40b7c45788b31158ff"
+    }
+  ],
+
+  // ---- R2（可选组件，Phase 3C）----
+  // D1 + KV 即 MVP 核心；R2 仅在未来需要在线保存不可替代的大文件时接入。
+  // 部署脚本在 R2 不可用时会把下面 START/END 之间的整段删除，
+  // 生成一份不含 r2_buckets 的生产配置（Worker 代码对 R2 缺失已做降级）。
+  
+
+  // ---- P1-1 Queues（2026-11-24）：事件驱动后台任务 ----
+  // 真相在 D1 system_tasks；消息只带 {job_id, chunk_id, task_type, priority, created_at}。
+  // 主队列 lifeos-jobs（id 12ca167c82714e23ab3566c70819cae9），DLQ lifeos-jobs-dlq
+  //（id ad3bdbbfa651444dbc0a21c808a208b7）：消费失败到上限后进 DLQ，人工重放。
+  // 免费额度 10,000 队列操作/天；producer 与 consumer 同在本 Worker（lifeos-mvp）。
+  "queues": {
+    "producers": [
+      {
+        "binding": "LIFEOS_QUEUE",
+        "queue": "lifeos-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "lifeos-jobs",
+        "type": "worker",
+        "max_batch_size": 5,
+        "max_batch_timeout": 30,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "dead_letter_queue": "lifeos-jobs-dlq"
+      }
+    ]
+  },
+
+  // 环境标识：/health 会原样返回该值
+  "vars": {
+    "ENVIRONMENT": "production",
+    // KV 精确倒排开关：0=走原 LIKE 链路；1=先走 deck（105 分片，约 2.5 MB）
+    "DOC_PROFILE_ENABLED": "1",
+    // 每次上传允许写入的最新夜晚数。稳态值 = 3（切边旧夜不覆盖）。
+    // 2026-11-13 为回填 REM 修复前的历史夜晚临时设为 6，回填已核对完成，
+    // 现恢复 "3"：只写最近三个夜晚，更早的夜晚不再被每次上传覆盖。
+    "HEALTH_SLEEP_NIGHTS": "3",
+    // P1-3 Web Push：VAPID 公钥（公开值，订阅端当 applicationServerKey 用）。
+    // 对应私钥在 secret VAPID_PRIVATE_KEY 里，绝不出现在代码/日志/Git。
+    "VAPID_PUBLIC_KEY": "BD5lxgAfrhwTPczOp_HEI_Qn_iJAzM-6sRWW51ZYa1VF_7ZE_qf4y4xbd0HS2YYuFK5INVnM8RiEl8HNZpkQ2Iw"
+  },
+
+  // 可观测性（审计 B12）
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+
+  // Cron Trigger：2026-11-18 Owner 拍板，只保留一个 10 分钟 cron。
+  //   */10 * * * *：承载全部定时任务——Inbox 整理、免费额度批处理（06:00 那轮自动放大预算）、
+  //                 魔搭签到（06:00）、魔搭花完（22:00–06:00）、索引维护（21:00 后每天一次）、
+  //                 认证日志清理、缓存重建、补传缓冲、洞察与任务。周一全量洞察刷新已取消（0 0 * * 1 删除）。
+  // 自定义域名（2026-11-20）：workers.dev 在国内被墙，绑定自有域名后国内手机可直连。
+  // wrangler deploy 会自动在 wangleidejia.asia zone 下创建 DNS 记录并绑到本 Worker。
+  "routes": [
+    { "pattern": "lifeos.wangleidejia.asia", "custom_domain": true }
+  ],
+
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
+
+  // ---- P2-2 Workflows（2026-11-24）：记忆入库流水线 durable 编排 ----
+  // Free 档内使用（POC 实测不计请求时长；实例步骤在免费额度内）。
+  // class_name 必须在 bundle 入口（src/entry.js）有导出——POC 踩坑记录。
+  // 绑定名 MEMORY_INTAKE 与 src/memory-intake.js 里 env.MEMORY_INTAKE 一致。
+  "workflows": [
+    {
+      "binding": "MEMORY_INTAKE",
+      "name": "lifeos-memory-intake",
+      "class_name": "MemoryIntakeFlow"
+    },
+    {
+      "binding": "AGENT_TASKS",
+      "name": "lifeos-agent-tasks",
+      "class_name": "AgentTaskFlow"
+    }
+  ],
+
+  // 原生限流（审计 B10）：120 次 / 60 秒
+  // namespace_id 是"你自己给这个限流器起的编号"，不是需要去云端创建的资源，
+  // 不需要任何 create 命令，填一个固定数字即可（同一个 Worker 内唯一）。
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    }
+  ]
+
+  // ------------------------------------------------------------
+  // 环境变量 vs Secrets
+  //   ENVIRONMENT 已在上方 vars 中写死为 "production"，不需要额外操作。
+  //
+  //   本配置在 d1 认证模式下 **不需要任何 Secret**：
+  //     凭证全部存放在 D1 的 auth_clients / auth_credentials 表，
+  //     不在环境变量里放任何 Token。
+  //
+  //   只有当你确实要回退到旧静态模式时才需要：
+  //     wrangler secret put AUTH_TOKENS -c wrangler.production.jsonc
+  //     wrangler secret put AUTH_TOKEN_MODE -c wrangler.production.jsonc
+  //   注意：ENVIRONMENT=production 时 AUTH_MODE 被代码强制为 d1，
+  //         静态模式在生产环境**不会生效**（防止误配导致 P1 静默失效）。
+  //
+  // Phase 3B / P1：生产环境走 AUTH_MODE=d1。
+  //   首次部署后必须先"播种"一个 admin 客户端，之后所有客户端通过
+  //   POST /api/admin/clients 创建。播种方法见 Cloud_MVP首次启动操作手册.md 第 5 步。
+  //
+  // 绝对不要在生产配置里写 ALLOW_FAULT_INJECTION=true。
+  // 代码在 ENVIRONMENT=production 时会强制忽略该变量（审计 B4）。
+  // ------------------------------------------------------------
+}

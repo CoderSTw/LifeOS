@@ -1,6 +1,16 @@
 # LifeOS-Cloud Agent 规则（所有 AI 必读）
 
-## 0. 单一事实源：未完成想法清单
+## 0. 接手任何任务前：先读这三份文件
+
+**顺序固定，不要跳：**
+
+1. **`docs/STATE.md`** ← 当前状态快照。现状、已验证事实、踩过的坑、常用命令、待做项。
+   **不要凭会话记忆回答，不要重新从头调研。** 这里已经记着「NAS 只有 988 MB 内存跑不了开发环境」
+   「`.example` 里 `main` 曾错写成 `src/index.js`」「D1 rows read 按行数算不按字节算」等结论。
+2. **本文件（AGENTS.md）** ← 项目铁律与收尾流程。
+3. **`docs/BACKLOG.md`** ← 未完成想法清单（唯一事实源）。
+
+## 0.1 单一事实源：未完成想法清单
 
 本项目所有「想做但还没做」「讨论中被中断」「以后再继续」的点，必须写进 `docs/BACKLOG.md`。  
 云端可读镜像：https://www.workbuddy.ai/space/d/8TGLY0yjBcGmwugJHidLEm  
@@ -30,6 +40,10 @@
 - 改完即部署是已授权流程，部署是收尾动作的一部分，不要再单独问一轮。
 - 部署命令（Windows）：
   `node node_modules/wrangler/bin/wrangler.js deploy -c wrangler.production.jsonc`
+- **`wrangler.production.jsonc` 已入库（2026-12-08）**，换设备/换 agent clone 完即可用，
+  **不要再从别处拷配置、不要手工填 ID**。它只含资源标识与公开值，不含密钥。
+  改完可用 `node scripts/check-production-config.mjs` 校验（无占位符 / 无密钥 / main 存在）。
+  要迁到别的 CF 账号才需要 `wrangler.production.jsonc.example` 模板。
 - 迁移命令：
   `node node_modules/wrangler/bin/wrangler.js d1 migrations apply lifeos-v2 --remote -c wrangler.production.jsonc`
 - 部署后必须回读：

@@ -49,7 +49,14 @@ if (sha !== manifest.sql_sha256) throw new Error("备份 SHA-256 与 manifest �
 const tmp = path.join(os.tmpdir(), "lifeos-restore-" + Date.now() + ".sqlite");
 console.log("1/4 恢复到临时 SQLite：" + tmp);
 const db = new DatabaseSync(tmp);
+// 性能（2026-12-08）：导出的 SQL 有 4.7 万条 INSERT，逐条 fsync 要 17 分钟。
+// 关掉同步并把整个导入包在一个事务里，几分钟能跑完；演练要能当日常巡检用才划算。
+db.exec("PRAGMA journal_mode = OFF");
+db.exec("PRAGMA synchronous = OFF");
+db.exec("PRAGMA cache_size = -262144");
+db.exec("BEGIN");
 db.exec(fs.readFileSync(sqlPath, "utf8"));
+db.exec("COMMIT");
 
 console.log("2/4 integrity_check + 行数对账…");
 const integrity = db.prepare("PRAGMA integrity_check").get();
@@ -94,14 +101,25 @@ const rows = db.prepare(
   "SELECT doc_id, sha256, content FROM documents WHERE COALESCE(deleted_at,'')='' ORDER BY doc_id"
 ).all();
 const dh = crypto.createHash("sha256");
-let bodyOk = 0, bodyBad = 0, bodyEmpty = 0;
+let bodyOk = 0, bodyBad = 0, bodyEmpty = 0, bodyNoHash = 0;
 const badExamples = [];
+const noHashExamples = [];
 for (const r of rows) {
   const body = String(r.content || "");
   dh.update(String(r.doc_id) + ":" + String(r.sha256 || "") + "\n");
   if (!body) { bodyEmpty++; continue; }
+  const expected = String(r.sha256 || "").toLowerCase();
+  // 库里本来就可能没写 sha256（例如系统自动生成的 doc_cognition_main）：
+  // 这种文档没有可比对的基准值，只能核对「密文与明文一致」，不能判为哈希不符。
+  // 2026-12-08 修复：此前会把 expected="" 当成不匹配，误报 1 篇 body_hash_bad，
+  // 实际本地备份与异地副本逐字节一致，是校验口径问题不是备份损坏。
+  if (!expected) {
+    bodyNoHash++;
+    if (noHashExamples.length < 5) noHashExamples.push({ doc_id: r.doc_id, content_bytes: Buffer.byteLength(body, "utf8") });
+    continue;
+  }
   const h = crypto.createHash("sha256").update(body, "utf8").digest("hex");
-  if (h === String(r.sha256 || "").toLowerCase()) bodyOk++;
+  if (h === expected) bodyOk++;
   else {
     bodyBad++;
     if (badExamples.length < 5) badExamples.push({ doc_id: r.doc_id, expected: r.sha256, actual: h });
@@ -125,7 +143,7 @@ const report = {
   content_digest: contentDigest,
   manifest_content_digest: manifest.content_digest,
   content_digest_match: digestMatch,
-  body_hash: { ok: bodyOk, bad: bodyBad, empty: bodyEmpty, examples: badExamples },
+  body_hash: { ok: bodyOk, bad: bodyBad, empty: bodyEmpty, no_sha256: bodyNoHash, examples: badExamples, no_sha256_examples: noHashExamples },
   elapsed_ms: Date.now() - t0,
   ok: integrityValue === "ok" && diffs.length === 0 && digestMatch && bodyBad === 0
 };

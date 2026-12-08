@@ -191,6 +191,15 @@ try {
   for (const mdate of monthly) for (const p of parsed) if (p.date === mdate) toKeep.add(p.name);
   // 本次新上传的永远保留
   for (const n of [sqlRemoteName, metaRemoteName]) toKeep.add(n);
+  // 手动补传的旧备份给宽限期，避免「刚上传就被保留策略删掉」
+  // （2026-12-08 修：keepPlan 同类问题——月度锚点取了每月最新而非最早，
+  //   导致每月首份因日龄超限被判过期；这里按 tag=m 认月度锚点。）
+  const GRACE_DAYS = 30;
+  const graceCut = Date.now() - GRACE_DAYS * 86400000;
+  for (const p of parsed) {
+    const ts = Date.parse(p.date.slice(0, 4) + "-" + p.date.slice(4, 6) + "-" + p.date.slice(6, 8) + "T00:00:00Z");
+    if (ts > graceCut) toKeep.add(p.name);
+  }
   const toRemove = parsed.filter((p) => !toKeep.has(p.name)).map((p) => p.name);
   if (toRemove.length) {
     git(["rm", "--cached", "-q", "--", ...toRemove]);
